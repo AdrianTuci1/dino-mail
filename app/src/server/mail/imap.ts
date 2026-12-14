@@ -5,6 +5,14 @@
  * mailboxes, fetch envelopes, body structures and body sections, append drafts,
  * change flags, move mail, expunge and receive real-time updates over IDLE.
  *
+ * Message categories (`message_tags`, the plus-addressing tags the reader also
+ * edits by hand) are IMAP keywords: they are listed in SELECT/FETCH FLAGS,
+ * searchable with SEARCH KEYWORD/UNKEYWORD, stored with STORE +FLAGS/-FLAGS and
+ * carried by APPEND/COPY/MOVE. Keywords are the normalised tag atoms
+ * (`[a-z0-9._-]`, max 32 chars), so no `$` prefix is added; system flags
+ * (`\Seen`, ...) keep their own side storage and are never touched by a
+ * keyword-only STORE.
+ *
  * Implemented extensions: UIDPLUS, MOVE, IDLE, NAMESPACE, UNSELECT, ID, ENABLE,
  * SORT and THREAD (RFC 5256: ORDEREDSUBJECT/REFERENCES, ARRIVAL/DATE/FROM/SIZE/
  * SUBJECT + REVERSE), CONDSTORE and QRESYNC (RFC 7162: MODSEQ, HIGHESTMODSEQ,

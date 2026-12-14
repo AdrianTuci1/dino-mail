@@ -262,6 +262,49 @@ function isGzipFile(filePath) {
   }
 }
 
+/** Reads the first bytes of a stream, then tears the pipeline down. */
+function readPrefix(stream, size = 2) {
+  return new Promise((resolve, reject) => {
+    let data = Buffer.alloc(0);
+    const finish = () => {
+      stream.destroy();
+      resolve(data.subarray(0, size));
+    };
+    stream.on('data', chunk => {
+      data = Buffer.concat([data, chunk]);
+      if (data.length >= size) finish();
+    });
+    stream.on('end', () => resolve(data.subarray(0, size)));
+    stream.on('error', reject);
+  });
+}
+
+/**
+ * How many gzip layers wrap the file: 0 = plain NDJSON, 1 = normal .gz.
+ *
+ * A Workers deployment can hand back an already-gzipped export that the edge
+ * compresses a second time (observed with `wrangler dev`: `GET /api/admin/backup`
+ * returns two gzip layers). The restore script tolerates that instead of failing
+ * on binary garbage, and the docs note it as an export-side gap.
+ */
+async function gzipLayers(filePath) {
+  let layers = 0;
+  while (layers < 3) {
+    const base = createReadStream(filePath);
+    let source = base;
+    for (let index = 0; index < layers; index += 1) source = source.pipe(createGunzip());
+    try {
+      const prefix = await readPrefix(source, 2);
+      if (prefix.length < 2 || prefix[0] !== 0x1f || prefix[1] !== 0x8b) break;
+      layers += 1;
+    } finally {
+      source.destroy();
+      base.destroy();
+    }
+  }
+  return layers;
+}
+
 /** True when `tar -tzf` can list the file, i.e. it is a tar.gz archive. */
 function isTarGz(filePath) {
   if (!isGzipFile(filePath)) return false;
@@ -286,16 +329,19 @@ function classifyInput(filePath) {
   return isTarGz(filePath) ? 'tar' : 'ndjson';
 }
 
-/** Streams the lines of an NDJSON file (plain or gzipped). */
+/** Streams the lines of an NDJSON file (plain, gzipped, or double-gzipped). */
 async function* readLines(filePath) {
+  const layers = await gzipLayers(filePath);
   const source = createReadStream(filePath);
-  const input = isGzipFile(filePath) ? source.pipe(createGunzip()) : source;
+  let input = source;
+  for (let index = 0; index < layers; index += 1) input = input.pipe(createGunzip());
   const reader = createInterface({input, crlfDelay: Infinity});
   try {
     for await (const line of reader) yield line;
   } finally {
     reader.close();
     input.destroy();
+    source.destroy();
   }
 }
 
@@ -424,6 +470,46 @@ function parseEnd(record, lineNo) {
     attachmentChunks: count('attachmentChunks'),
     missingAttachments: count('missingAttachments'),
   };
+}
+
+/**
+ * Creates the attachment catalog tables when the target does not have them yet.
+ *
+ * A fresh install creates these lazily on the first stored attachment
+ * (`src/server/storage/catalog.ts`), i.e. after a restore in the HTTP path; the
+ * CLI talks to SQLite directly, so it applies the same documented DDL first.
+ * The statements are idempotent and match catalog.ts.
+ */
+function ensureAttachmentCatalog(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS attachment_blobs (
+      sha256 TEXT PRIMARY KEY,
+      size INTEGER NOT NULL,
+      mime_type TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS attachment_chunks (
+      sha256 TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      bytes BLOB NOT NULL,
+      PRIMARY KEY (sha256, seq)
+    );
+    CREATE TABLE IF NOT EXISTS message_attachments (
+      message_id TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      part_index INTEGER NOT NULL,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      content_id TEXT,
+      disposition TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, part_index)
+    );
+    CREATE INDEX IF NOT EXISTS message_attachments_sha
+      ON message_attachments(sha256);
+  `);
 }
 
 /** Re-slices a payload into the 1 MiB chunk rows the sqlite store uses. */
@@ -567,10 +653,9 @@ function printReport(report) {
   log(`mode=${mode} runtime=${report.runtime ?? 'node'}`);
   if (report.manifest) {
     const m = report.manifest;
-    log(
-      `manifest: ${m.format} v${m.version}, created ${m.createdAt ?? '?'}, ` +
-        `runtime ${m.runtime ?? '?'}, store ${m.store?.kind ?? '?'}`,
-    );
+    const store = m.store?.kind ?? m.store ?? '?';
+    const extra = m.format === BACKUP_FORMAT_VPS ? ` mode ${m.mode ?? '?'}` : ` runtime ${m.runtime ?? '?'}`;
+    log(`manifest: ${m.format} v${m.version}, created ${m.createdAt ?? '?'}, store ${store}${extra}`);
   }
   const tables = Object.entries(report.tables ?? {}).sort(([a], [b]) => a.localeCompare(b));
   if (tables.length > 0) {
@@ -877,7 +962,16 @@ async function importNdjson(args, filePath) {
 
   try {
     database.exec('PRAGMA busy_timeout = 5000');
+    if (!args.dryRun) ensureAttachmentCatalog(database);
     targetTables = new Set(listTables(database));
+    for (const required of ['accounts', 'messages', 'mailboxes']) {
+      if (!targetTables.has(required)) {
+        throw new Error(
+          `target database ${dbPath} has no application schema (missing table "${required}"). ` +
+            'Start the app once against this database to create it, then re-run the restore.',
+        );
+      }
+    }
     checks = referenceChecks(database, targetTables);
     for (const [label, count] of referenceViolations(database, checks)) beforeViolations.set(label, count);
 
@@ -1026,21 +1120,23 @@ async function importNdjson(args, filePath) {
 }
 
 /** POSTs the NDJSON file to /api/admin/restore and prints the server report. */
-function restoreOverHttp(args, filePath) {
+async function restoreOverHttp(args, filePath) {
   const base = args.http.replace(/\/+$/, '');
   const query = `?mode=${encodeURIComponent(args.mode)}&dryRun=${args.dryRun ? 1 : 0}`;
   const url = `${base}/api/admin/restore${query}`;
-  const gzipped = isGzipFile(filePath) && !args.identity;
+  const layers = isGzipFile(filePath) ? await gzipLayers(filePath) : 0;
+  const gzipped = layers > 0 && !args.identity;
   const size = statSync(filePath).size;
   const headers = {
     'content-type': 'application/x-ndjson',
     accept: 'application/json',
     'user-agent': 'morrow-restore-script/1',
-    'content-length': String(size),
   };
+  if (layers <= 1) headers['content-length'] = String(size);
   if (gzipped) headers['content-encoding'] = 'gzip';
   if (args.cookie) headers.cookie = args.cookie;
-  log(`POST ${url} (${size} bytes${gzipped ? ', gzip' : ''})`);
+  const layerNote = layers > 1 ? `, ${layers} gzip layers unwrapped to 1` : gzipped ? ', gzip' : '';
+  log(`POST ${url} (${size} bytes${layerNote})`);
   return new Promise((resolve, reject) => {
     const client = url.startsWith('https:') ? https : http;
     const request = client.request(url, {method: 'POST', headers}, response => {
@@ -1073,7 +1169,12 @@ function restoreOverHttp(args, filePath) {
     });
     request.on('error', reject);
     request.setTimeout(300_000, () => request.destroy(new Error('request timed out')));
-    createReadStream(filePath).pipe(request);
+    // Stream the file, stripping all but the last gzip layer so the endpoint
+    // always receives exactly one Content-Encoding: gzip layer.
+    let upload = createReadStream(filePath);
+    for (let index = 0; index < layers - 1; index += 1) upload = upload.pipe(createGunzip());
+    upload.pipe(request);
+    upload.on('error', reject);
   });
 }
 

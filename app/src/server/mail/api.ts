@@ -302,12 +302,15 @@ function mailboxScope(column: string, allowed: MailboxScope): {sql: string; para
 }
 
 // ---------------------------------------------------------------------------
-// Plus-addressing categories (message_tags)
+// Categories (message_tags)
 //
-// One row per tag of one stored copy; `routing.ts` parses the tag out of the
-// recipient address and `ingest.ts` writes the rows. The helpers here are the
-// read/write side the API uses: tags of a message list, the category list, and
-// the bulk "drop this category" delete.
+// One row per tag of one stored copy. A tag arrives two ways: `routing.ts`
+// parses it out of the recipient plus address (`you+news@` -> `news`) and
+// `ingest.ts` writes the rows at delivery, or the reader adds/removes one by
+// hand through `addMessageTag`/`removeMessageTag` (same table, same normaliser,
+// exposed to IMAP clients as keywords). The helpers here are the read/write side
+// the API and the IMAP layer use: tags of a message list, the category list, the
+// bulk "drop this category" delete, and the per-message manual edits.
 // ---------------------------------------------------------------------------
 
 /** SQL predicate narrowing a message row (`m`) to one plus tag. */

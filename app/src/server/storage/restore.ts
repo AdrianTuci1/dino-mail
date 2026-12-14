@@ -243,7 +243,8 @@ function positiveInteger(value: string | undefined): number | undefined {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (error instanceof Error) return error.message.length > 0 ? error.message : error.name || 'unknown error';
+  return String(error);
 }
 
 /** Safe SQL identifier quoting for a manifest/PRAGMA table or column name. */
@@ -1105,9 +1106,11 @@ async function runRestore(lines: AsyncIterable<string>, options: RestoreOptions)
     report.ok = false;
     report.checksum = hash.digest('hex');
     report.durationMs = Date.now() - startedAt;
-    const failure = error instanceof RestoreError ? error : new RestoreError(errorMessage(error));
-    report.errors.push(failure.message);
-    throw failure;
+    // Validation/format problems are RestoreErrors; I/O problems (a broken gzip
+    // stream, a dropped connection) keep their original type so the transport
+    // layer can describe them, but both are recorded as the restore's failure.
+    report.errors.push(errorMessage(error));
+    throw error;
   }
 
   report.tables = {};

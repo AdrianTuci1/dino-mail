@@ -100,9 +100,10 @@ Full matrix, env vars and troubleshooting: [`docs/deploy.md`](docs/deploy.md).
 | Sharing | account- or folder-level grants (read / read_write / manage) enforced in the API |
 | Admin mailboxes | list real rows, create, disable, soft delete |
 | Sending | local / Resend / SMTP relay, config in Admin, test send, attachments (10 files / 5 MB) |
-| Backup | admin NDJSON.gz export (live) + `pnpm backup` CLI (SQLite VACUUM INTO / HTTP for Workers) |
+| Backup | NDJSON.gz export + `pnpm backup` CLI (VACUUM INTO / HTTP); `pnpm restore` (merge/replace/dry-run) |
+| Maintenance | `pnpm attachments stats|gc|migrate` (orphan GC, backend migration) |
 | Resend + DNS | verify key, create DKIM/SPF records via Cloudflare or manual |
-| IMAP | ENVELOPE, BODYSTRUCTURE, APPEND, MOVE, IDLE, SEARCH, SORT/THREAD, CONDSTORE, QRESYNC/VANISHED, STARTTLS/implicit TLS |
+| IMAP | ENVELOPE, BODYSTRUCTURE, APPEND, MOVE, IDLE, SEARCH, SORT/THREAD, CONDSTORE, QRESYNC/VANISHED, keywords, STARTTLS/implicit TLS |
 | SMTP submission | authenticated (PLAIN/LOGIN), app passwords, DKIM signing |
 | Auth | first-run setup, login, sessions, roles, app passwords |
 | Threads | conversation grouping, whole-thread reader, attachments (read/download + send) |
@@ -114,7 +115,7 @@ Full matrix, env vars and troubleshooting: [`docs/deploy.md`](docs/deploy.md).
 | Admin accounts | list accounts, filters, invite/reset links, enable/disable |
 | Command palette | ⌘K navigation, compose, folders, account switch, log out |
 | UI icons | Lucide icon set (sidebar, toolbar, composer, calendar, admin, settings) |
-| Categories | plus-addressing (`you+news@`) auto-tags mail; sidebar categories, filtering, reader chips |
+| Categories | plus-addressing (`you+news@`) + manual tags; sidebar filters, reader chips, IMAP keywords |
 | Agent API | scoped bearer tokens (read/send/calendar/calendar.write/delete), attachments, rate limits |
 | MCP server | stdio tools for Claude Desktop, Cursor, DeepSeek Harness (mail, attachments, calendar, delete) |
 
@@ -133,11 +134,15 @@ Screenshots: [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.p
   a rule change drops them (a start shift moves them with the series).
 - IMAP has no AUTHENTICATE mechanisms (LOGIN only); expunge history is never
   pruned; SEARCH MODSEQ is not implemented.
-- The ICS feed uses one token per account (rotating SESSION_SECRET revokes it).
 - No profile-name/email edit endpoint (admin-managed); no Roles or Audit screens,
   no people/events search, no AI assistant — those were removed from the UI
   instead of being shown as dead menus.
-- Categories are auto-created by plus-addressing only: no manual tag editing UI,
-  and tags are not exposed as IMAP keywords yet (Apple Mail can't filter by them).
+- The relational store has no Postgres adapter yet: it is synchronous
+  (`node:sqlite` / DO SQL) and needs an async repository layer — the attachment
+  store already has the adapter seam and the roadmap is in `docs/storage.md`.
+- Orphan attachment GC and backend migration are CLI-only (`pnpm attachments`);
+  no scheduled handler, and R2 migration goes through export/restore.
+- Restore is full-install ("merge" or "replace"), not point-in-time or partial.
+- Calendar/exports: single ICS feed token per account.
 - Workers has no IMAP/SMTP listeners: native clients need the VPS target. The
   two targets keep separate stores (no migration tool between SQLite and DO).

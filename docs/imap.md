@@ -295,6 +295,34 @@ expunge, all remembered expunges in the requested set are reported, as RFC 7162
 - `SEARCH MODSEQ` criterion and the `MODSEQ` search-response suffix.
 - Per-item mod-sequences (flags vs. annotations): one value per message.
 
+## Keywords (message categories)
+
+Message categories — plus-addressing tags (`you+news@host` → `news`) and the tags
+a user adds/removes by hand in the reader — are exposed as IMAP keywords. The
+keyword is the normalised category name: trimmed, lowercased, restricted to
+`[a-z0-9._-]`, at most 32 chars (`normalizeTag` in `server/mail/routing.ts`).
+Those characters are legal in an IMAP atom, so the tag itself is the keyword.
+
+| Command | Behaviour |
+| --- | --- |
+| `FETCH … FLAGS` | includes every category of the message as a keyword, sorted |
+| `SELECT` / `EXAMINE` | `* FLAGS (…)` lists system flags plus every keyword in use in that mailbox; `PERMANENTFLAGS` includes `\*` |
+| `SEARCH KEYWORD <tag>` / `UNKEYWORD <tag>` | case-insensitive match on `message_tags`; works for `UID SEARCH`; system flags are never reported as keywords |
+| `STORE +FLAGS (…)` | a keyword atom creates the `message_tags` row; system flags untouched |
+| `STORE -FLAGS (…)` | deletes the row; system flags untouched |
+| `STORE FLAGS (…)` | replaces the keyword set (RFC 3501 semantics: unlisted keywords are dropped) |
+| `APPEND … (flags)` | keyword atoms become categories of the appended copy |
+| `COPY` / `MOVE` | category rows travel with the copy; source rows removed on MOVE/EXPUNGE |
+
+Categories changed outside IMAP (reader/API) bump the message's CONDSTORE
+mod-sequence, so `UID FETCH … (FLAGS) (CHANGEDSINCE <modseq>)` sees them.
+
+Limits: `$`/punctuation in a STORE keyword is stripped by the tag normaliser
+(`$Forwarded` → `forwarded`); a keyword that normalises to nothing is ignored.
+A category whose name equals a system flag (`seen`, `flagged`, `draft`,
+`deleted`, `answered`, `recent`) is treated as that system flag by STORE.
+Renaming is delete+add.
+
 ## SORT and THREAD (RFC 5256)
 
 Commands:

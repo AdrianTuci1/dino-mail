@@ -4,8 +4,8 @@ Attachments are a first-class, switchable, **content-addressed store**; the raw
 MIME stays canonical and every existing reader/IMAP contract keeps working. The
 same export code backs the admin HTTP endpoint and the VPS backup script.
 
-Status: Phase 1 (sqlite / fs / r2 + full-install export). Postgres is **not**
-implemented; the seam and roadmap are at the bottom of this page on purpose.
+Status: Phase 1 (sqlite / fs / r2 + full-install export **and restore**). Postgres is
+**not** implemented; the seam and roadmap are at the bottom of this page on purpose.
 
 ---
 
@@ -26,6 +26,11 @@ implemented; the seam and roadmap are at the bottom of this page on purpose.
 5. **The reader degrades, it never breaks.** Every read prefers the store and
    falls back to raw parsing when the catalog has no link, the backend lost the
    bytes, or the backend is misconfigured.
+6. **Backups round-trip.** The NDJSON export is importable: `merge` is
+   `INSERT OR IGNORE` (never clobbers live mail, replaying is a no-op) and
+   `replace` restores an exact copy. Attachment bytes are SHA-256-verified before
+   they are written through the same `AttachmentStore` the reader uses, so a
+   restore into an fs/R2 install produces the same objects an ingest would.
 
 ## Adapter matrix
 
@@ -98,6 +103,10 @@ in `attachment_blobs`; per-message names/dispositions live in
 | `BACKUP_DIR` | Node env | `./backups` | default output dir of `scripts/backup.mjs` |
 | `BACKUP_KEEP` | Node env | `14` | archives kept by the script |
 | `BACKUP_COOKIE` | Node env | — | default `--cookie` for HTTP backups |
+| `RESTORE_COOKIE` | Node env | `BACKUP_COOKIE` | default `--cookie` for `restore.mjs --http` |
+| `RESTORE_MAX_BYTES` | Node env / Worker var | `2147483648` (2 GiB) | cap on decoded NDJSON bytes accepted by the restore endpoint/CLI |
+| `RESTORE_MAX_LINE_BYTES` | Node env / Worker var | `67108864` (64 MiB) | cap on one NDJSON line (`messages.raw` makes rows big) |
+| `RESTORE_MAX_ATTACHMENT_BYTES` | Node env / Worker var | `268435456` (256 MiB) | cap on one reassembled attachment (`put()` needs it in memory) |
 
 ### R2 setup (Workers)
 
@@ -209,9 +218,10 @@ Vary: Accept-Encoding
 - SQLite BLOB values are encoded as `{"$blob":"<base64>"}`; integers beyond
   2^53 as `{"$bigint":"…"}`. Text stays a JSON string.
 - The manifest is the first line, `end` the last; `end` carries totals.
-- The format is designed to be importable (restore is out of scope in this
-  phase): apply the `row` lines in table order, decode `$blob`, write attachment
-  chunks to the configured backend keyed by `sha256`.
+- The format is importable: apply the `row` lines (`INSERT OR IGNORE` for
+  `merge`), decode `$blob`/`$bigint`, reassemble each attachment and write it
+  through the configured `AttachmentStore` keyed by `sha256`. The reverse
+  direction is `storage/restore.ts`; `scripts/restore.mjs` is the CLI.
 
 Consistency: the HTTP endpoint is a live export (batched queries, no snapshot),
 best-effort under concurrent writes. On a VPS prefer `scripts/backup.mjs`, which
@@ -255,31 +265,216 @@ Cron example (daily 03:17):
 17 3 * * * cd /srv/morrow/app && node scripts/backup.mjs --docker app --compose-dir .. >> /var/log/morrow-backup.log 2>&1
 ```
 
-### Restore (manual, this phase)
+### Restore / import
 
-1. Stop the app (`docker compose stop app` or the systemd unit).
-2. VPS sqlite: extract `mail.db` from the archive over
-   `/app/data/mail.db` — **and** delete `mail.db-wal`/`mail.db-shm`, or start
-   SQLite on the restored file once to checkpoint it before the app does.
-3. VPS fs: extract `attachments/` to `ATTACHMENTS_DIR`.
-4. Start the app and check `GET /api/health` plus a message with an attachment.
-5. Workers: there is no import command yet (see Gaps). Keep the NDJSON export
-   as the disaster-recovery artifact; the sqlite/R2 backends can be re-imported
-   by the future importer.
+The importer is `src/server/storage/restore.ts` (engine), exposed as
+`POST /api/admin/restore` (HTTP) and `scripts/restore.mjs` (CLI). It accepts the
+NDJSON format above, optionally gzipped, and replays it into the store.
 
-Restoring a *database* backup without its `attachments/` directory (or vice
-versa) is safe but degrades: attachment reads fall back to raw MIME, because the
-raw is canonical.
+#### Modes and conflict policy
+
+| Mode | What it does | Use it when |
+| --- | --- | --- |
+| `merge` (default) | Every row is `INSERT OR IGNORE`d; existing rows win. Importing the same backup twice is a no-op. Attachment payloads are de-duplicated by content address (`put()`), so bytes are never rewritten either. | restoring lost messages into a live install, or replaying after a partially failed import |
+| `replace` | First deletes the rows of every table declared in the backup, then inserts. Restores an exact copy of the source installation. Requires `--yes` in the CLI. | disaster recovery into a fresh install, or rolling back to a known-good snapshot |
+| `dryRun` | Parses and validates everything, verifies every attachment's SHA-256/size, checks the target schema and reports counts, but writes nothing (no transaction, no DDL, no `put()`). For `replace` it reports the rows that *would* be deleted. | before any real restore |
+
+Conflict policy details:
+
+- **Live mail always wins in `merge`.** A row that already exists (same primary
+  key or unique index) is skipped; the response's `skipped` map counts them.
+- **`merge` refuses to create invisible mail.** After the rows are applied, the
+  engine checks for rows that would point at missing accounts/mailboxes/messages
+  (for example when a backup from a *different* installation is merged into a
+  fresh install whose seeded account has another id/email). If any were
+  introduced, the transaction is rolled back and the error points at
+  `mode=replace`.
+- **Merging a full backup into a fresh install therefore needs `replace`.** That
+  is also the only mode that restores an account's password hash, sessions, UID
+  counters and settings exactly.
+- **Accounts/sessions are data like any other table.** `replace` can invalidate
+  the session you are restoring with; sign in again with the restored
+  credentials. On Node, restart the app after a `replace` so module-level
+  defaults captured at boot (the seeded default account, calendar owner) point at
+  the restored rows — the response adds a warning when that is the case.
+
+#### Integrity checks (all modes)
+
+- Manifest: first line, `format: "morrow-backup"`, supported `version`,
+  well-formed `tables` list.
+- Totals: `end` must be the last line, no trailing content, and its
+  `tables/rows/attachments/attachmentChunks/missingAttachments` must match what
+  was parsed. Every table's row count must match its manifest entry — a truncated
+  download is rejected even when the `end` line is missing.
+- Values: unknown columns (schema drift), missing `NOT NULL` columns, invalid
+  `$blob`/`$bigint` encodings, non-canonical base64, invalid SHA-256 addresses
+  and out-of-order chunks are rejected with the offending **line number**.
+- Attachments: bytes are reassembled and hashed; the SHA-256 **and** byte length
+  must match the `attachment` line before `put()` is called. Payloads the backup
+  itself could not export (`attachment_error` lines) are reported under
+  `attachments.missing` and the mail stays readable via the raw-MIME fallback.
+- Target: the response reports `tables` (rows in the backup), `skipped` (already
+  present), `deleted` (`replace`) and a `checksum` — SHA-256 of the NDJSON lines —
+  so the operator can compare runs.
+
+#### HTTP endpoint (Workers and remote VPS)
+
+```
+POST /api/admin/restore?mode=merge|replace&dryRun=0|1
+Authorization: session cookie; role owner/admin (admin.access)
+Content-Encoding: gzip            (optional; the body is streamed and gunzipped)
+```
+
+The body is the NDJSON export exactly as `GET /api/admin/backup` or
+`backup.mjs --http` wrote it (`.ndjson` or `.ndjson.gz` without re-compressing).
+It is streamed, never buffered, and capped at `RESTORE_MAX_BYTES` (2 GiB) of
+decoded NDJSON. `dryRun=1` (or `?dryRun`) validates without writing.
+
+Response `200`:
+
+```jsonc
+{"ok":true,"mode":"merge","dryRun":false,"runtime":"node",
+ "manifest":{"format":"morrow-backup","version":1,"createdAt":"…","runtime":"node","store":{…},"tables":[…]},
+ "tables":{"messages":3,"mailboxes":2,…},   // rows in the backup
+ "skipped":{"messages":0,…},                 // rows already present (merge)
+ "deleted":{"messages":0,…},                 // replace (planned in a dry run)
+ "rows":16,
+ "attachments":{"stored":2,"verified":2,"missing":0},
+ "attachmentStore":"sqlite (attachment_chunks)",
+ "bytes":6519898,"checksum":"<sha256 of the NDJSON lines>",
+ "warnings":[],"errors":[],"durationMs":44}
+```
+
+Failures use the same shape with `ok: false`, `errors: ["line 123: …"]` and an
+`error` code: `400` for `invalid_backup`, `unsupported_version`,
+`manifest_mismatch`, `target_schema`, `references_missing`; `413` for
+`too_large` (`RESTORE_MAX_BYTES`, per-line or per-attachment cap); `503` for
+`attachments_unavailable` (misconfigured `ATTACHMENTS_STORE`); `401`/`403` from
+the session guard.
+
+On Node the whole restore is one `BEGIN IMMEDIATE`/`COMMIT` transaction, so a
+rejected backup leaves the database untouched. **On Workers the Durable Object
+SQL layer has no transactions** (`worker/sqlite.ts` maps `BEGIN`/`COMMIT` to
+no-ops): `merge` is safe because it is idempotent and a replay converges, while
+`replace` is best-effort — an interrupted `replace` can leave a partially wiped
+installation that needs the same restore re-run. The response warns about this.
+
+#### `scripts/restore.mjs`
+
+No dependencies (Node 22+, `node:sqlite` + system `tar`), the mirror image of
+`scripts/backup.mjs`:
+
+```bash
+cd app
+
+# Validate a backup against a target database without writing (always do this first)
+node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….ndjson.gz --dry-run
+
+# Incremental recovery into a live install (INSERT OR IGNORE, never overwrites)
+node scripts/restore.mjs --file …ndjson.gz
+node scripts/restore.mjs --file …ndjson.gz --db /srv/morrow/data/mail.db   --store fs --attachments-dir /srv/morrow/data/attachments
+
+# Exact restore into a fresh install (deletes the backup's tables first)
+node scripts/restore.mjs --file …ndjson.gz --mode replace --yes
+
+# Workers / remote over HTTP (the server does the restore through AttachmentStore)
+node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --dry-run
+node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --mode replace --yes
+
+# A .tar.gz from backup.mjs is a full SQLite snapshot: extract it over --db
+# (stop the app first; --yes is required, there is no merge for snapshots)
+node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….tar.gz --yes
+```
+
+Behavior:
+
+- `.ndjson` / `.ndjson.gz` / `.tar.gz` inputs are detected by content (gzip +
+  tar probe) and extension; a `.tar.gz` that contains an `.ndjson` export is
+  imported as that export, a `mail.db` snapshot is copied over `--db` after
+  `PRAGMA integrity_check` and a manifest-count comparison.
+- Local NDJSON imports restore attachment bytes into the **configured backend
+  layout** (`--store sqlite` chunk rows, or `--store fs` files under
+  `ATTACHMENTS_DIR`); R2 installs must use `--http` because only the server has
+  the binding. The script creates the attachment catalog tables if the target
+  database does not have them yet (same DDL as `catalog.ts`).
+- `--skip-attachments` restores database rows only (payload hashes are still
+  verified); the reader falls back to the raw MIME for the missing payloads.
+- `--mode replace` and `.tar.gz` restores refuse to run without `--yes`.
+- Exit code 0 = restored or dry run verified; 1 = rejected with a message and —
+  on the local SQLite path — a rollback.
+- Stop the app for a local restore (it holds the database), and restart it after
+  a `replace`/snapshot restore so it reopens the restored data.
+
+#### Known restore limitations
+
+- **No point-in-time recovery.** The backup is a copy of the database at export
+  time; there is no WAL/redo log to replay to an arbitrary moment.
+- **No partial table restore in `replace`.** It restores or wipes exactly the
+  tables present in the backup. Tables that exist only in the target (a newer
+  schema) are left alone; tables declared in the backup that the target does not
+  have yet are skipped with a warning (see below).
+- **Lazily created tables are not re-created by the importer.** A fresh install
+  has no `imap_mailbox_uidnext` until the IMAP layer first reports a UIDNEXT;
+  its rows are skipped with a warning and the counter self-heals from
+  `messages.uid` (`MAX(uid)+1`). Start the app once and re-run if you need the
+  stored counter (it can be higher than `MAX(uid)+1` after expunges).
+- **Lazy schema migrations must have run in the target first.** Some
+  columns/tables are created on first use (for example the admin account columns
+  in `mail/api.ts` and `imap_mailbox_uidnext`); a backup that contains them is
+  rejected with a `target_schema` error naming the table/column/line. Start the
+  app and exercise the feature once (or upgrade it), then restore.
+- **Attachments are reassembled in memory** (one at a time, bounded by
+  `RESTORE_MAX_ATTACHMENT_BYTES`) because `AttachmentStore.put()` is not
+  streaming; a payload above the cap is rejected rather than half-written.
+- **A live restore holds the SQLite write lock** for the duration; run it in a
+  maintenance window. Raw sizes are bounded only by disk.
+- **SMTP submission attachments are linked** to the Sent copy like composer sends;
+  the composer caps still apply (oversized submission → SMTP 552).
+- **fs payloads are not transactional with the database.** A crash between the
+  file write and the catalog row is repaired by the store's size check on the
+  next write; a re-run of the same restore converges.
 
 ## Switching backends
 
-Blobs are **not** migrated automatically. Existing links keep pointing at
-`sha256` values, and the reader falls back to the raw MIME when the new backend
-does not have them — mail stays readable, only no longer deduplicated/fast.
-To migrate, add a copy step (for example: export, then `put()` each catalog
-payload with the new backend and keep the same `sha256`), or restore into a
-fresh install with the desired backend. A migration CLI is deliberately not part
-of this phase.
+Blobs are **not** migrated automatically by flipping `ATTACHMENTS_STORE`. Existing
+links keep pointing at `sha256` values and the reader falls back to raw MIME, so
+mail stays readable — but the new backend will not have the objects. Copy first:
+
+```bash
+cd app
+pnpm attachments migrate --to fs --to-dir /app/data/attachments [--dry-run]
+# then set ATTACHMENTS_STORE=fs + ATTACHMENTS_DIR and restart
+```
+
+`migrateAttachments()` in `src/server/storage/migrate.ts` walks the shared catalog
+(backend-agnostic: sqlite/fs/r2 through the factory), SHA-256-verifies each source
+payload, writes it with `put()` (dedupe makes re-runs idempotent), then re-reads
+and re-hashes the copy. The source is never deleted, so flipping the env var back
+is the rollback. `r2` needs the Worker binding: use export/restore for it.
+
+## Maintenance: GC and migration
+
+`src/server/storage/gc.ts`:
+
+- `collectOrphans({graceHours?, now?, env?})` — read-only report: catalog counts,
+  unlinked blobs (all / eligible after the grace period), dead links whose message
+  row is gone, and stray chunk rows with no catalog blob.
+- `deleteOrphans({dryRun?, graceHours?, env?, store?})` — deletes dead links,
+  eligible payloads through `AttachmentStore.delete()` (sqlite chunks / fs file /
+  R2 object) plus leftover chunk rows. `dryRun` writes nothing and never builds a
+  store; per-target failures land in `errors` and the run continues.
+- `attachmentStats({...})` — the numbers behind `pnpm attachments stats`.
+
+`src/server/storage/migrate.ts`:
+
+- `migrateAttachments({from, to, dryRun?, env?, fromDir?, toDir?, onProgress?})` —
+  returns `{total, copied, copiedBytes, alreadyPresent, verified, missing[],
+  failed[], wouldCopy?}`. Throws only for configuration problems (unknown backend,
+  missing R2 binding, source === target).
+
+CLI: `app/scripts/attachments.mjs` (`pnpm attachments`, subcommands
+`stats|gc|migrate`), loading the TypeScript layer through `tsx`. The old backend
+is not pruned by a migration; reclaim it by hand after the flip.
 
 ## Postgres roadmap: the seam
 
@@ -338,9 +533,6 @@ only moves it).
 
 ## Gaps / known limitations
 
-- **No restore/import tool yet.** The format is documented and verified, but
-  there is no `scripts/import.mjs`; restore is manual (VPS) or unavailable
-  (Workers).
 - **No automatic backend migration.** Switching `ATTACHMENTS_STORE` is
   readable (raw fallback) but does not copy payloads; old blobs stay in the old
   backend and are not deduplicated against new ones.
@@ -361,3 +553,22 @@ only moves it).
   DO SQL limits, but `messages.raw` itself is still one row (a pre-existing
   limitation for very large messages on Workers; VPS is unaffected).
 - **HTTP export is not a snapshot**; use the VPS script when consistency matters.
+- **Restore is not a point-in-time recovery.** It replays a database copy; there
+  is no WAL replay to a chosen instant, and `replace` on Workers is best-effort
+  because Durable Object transactions are no-ops (use `merge`, which is
+  idempotent, or restore before serving traffic).
+- **The Worker export can name runtime-internal tables.** `backupTableNames()`
+  exports everything in `sqlite_master` that is not `sqlite_%`; on a local
+  Workers runtime that includes the runtime's own bookkeeping table
+  (`__miniflare_do_name`). A restore replays it like any other table, which is
+  harmless but noisy. Filter runtime tables in a future export phase.
+- **Local `wrangler dev` returned the gzip export twice-encoded** (`GET
+  /api/admin/backup` with `Accept-Encoding: gzip` yielded gzip(gzip(NDJSON))).
+  `scripts/restore.mjs` unwraps extra gzip layers (local files and `--http`
+  uploads), and the restore engine accepts a normally gzipped body, so the loop
+  works; verify this on a real deployment and, if it reproduces, fix the export
+  gzip negotiation in `backup-routes.ts`/`worker.ts` (outside this phase).
+- **Lazily created tables are skipped with a warning on a fresh install** (see
+  the restore limitations above); an NDJSON restore through `merge` also refuses
+  to create mail that would be invisible because account/mailbox identity rows
+  conflicted — use `replace` for cross-install recovery.

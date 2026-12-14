@@ -53,6 +53,7 @@
  * migrates sqlite↔fs. Use the HTTP export/import path for a Worker install.
  */
 
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 
 const USAGE = `Usage: pnpm attachments <command> [options]
@@ -434,6 +435,11 @@ async function main() {
   } else if (args.attachmentsDir !== undefined) {
     // Default for an fs side that has no explicit --from-dir/--to-dir.
     process.env.ATTACHMENTS_DIR = path.resolve(args.attachmentsDir);
+  }
+
+  // Never create an empty database (and a seeded account) by mistyping --db.
+  if (!existsSync(process.env.MAIL_DB_PATH)) {
+    fail(`database not found: ${process.env.MAIL_DB_PATH} (pass --db <path> or set MAIL_DB_PATH)`);
   }
 
   const storage = await loadStorage();

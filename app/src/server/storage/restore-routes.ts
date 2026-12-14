@@ -181,6 +181,9 @@ restoreRoutes.post('/api/admin/restore', requireRole('admin.access'), async c =>
 
   const maxBytes = restoreMaxBytes(c.env);
   const declaredLength = Number(c.req.header('content-length') ?? Number.NaN);
+  if (declaredLength === 0) {
+    return fail(c, mode, dryRun, 'invalid_backup', 'the request body is empty: send the NDJSON backup', 400);
+  }
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     return fail(
       c,
@@ -226,8 +229,17 @@ restoreRoutes.post('/api/admin/restore', requireRole('admin.access'), async c =>
     if (error instanceof RestoreError) {
       return fail(c, mode, dryRun, error.code, error.message, restoreErrorStatus(error.code));
     }
-    const message = error instanceof Error ? error.message : String(error);
-    // A malformed gzip stream surfaces as a DecompressionStream error here.
-    return fail(c, mode, dryRun, 'invalid_backup', `could not read the backup stream: ${message}`, 400);
+    // A malformed gzip stream surfaces here as a DecompressionStream error whose
+    // message is empty; fall back to the error name so the client sees something.
+    const detail =
+      error instanceof Error
+        ? error.message.length > 0
+          ? error.message
+          : error.name || 'unknown error'
+        : String(error);
+    const hint = gzipped
+      ? ' The body could not be gunzipped: send gzip bytes with Content-Encoding: gzip, or plain NDJSON with identity.'
+      : '';
+    return fail(c, mode, dryRun, 'invalid_backup', `could not read the backup stream: ${detail}.${hint}`, 400);
   }
 });

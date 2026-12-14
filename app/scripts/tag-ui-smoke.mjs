@@ -129,6 +129,15 @@ function issueSession(db, accountId) {
   return `${token}.${signature}`;
 }
 
+/** Rejects instead of hanging forever when Chrome dies mid-test. */
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms}ms: ${label}`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /** Minimal Chrome DevTools Protocol client over the built-in WebSocket. */
 class Cdp {
   constructor(wsUrl) {
@@ -139,10 +148,14 @@ class Cdp {
 
   async connect() {
     this.ws = new WebSocket(this.wsUrl);
-    await new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', () => resolve());
-      this.ws.addEventListener('error', event => reject(new Error(`CDP socket error: ${event.message ?? 'unknown'}`)));
-    });
+    await withTimeout(
+      new Promise((resolve, reject) => {
+        this.ws.addEventListener('open', () => resolve());
+        this.ws.addEventListener('error', event => reject(new Error(`CDP socket error: ${event.message ?? 'unknown'}`)));
+      }),
+      15000,
+      'CDP websocket open',
+    );
     this.ws.addEventListener('message', event => {
       let message;
       try {
@@ -161,9 +174,13 @@ class Cdp {
 
   send(method, params = {}) {
     const id = this.nextId++;
-    return new Promise((resolve, reject) => {
+    const call = new Promise((resolve, reject) => {
       this.pending.set(id, {resolve, reject, method});
       this.ws.send(JSON.stringify({id, method, params}));
+    });
+    return withTimeout(call, 20000, `CDP ${method}`).catch(error => {
+      this.pending.delete(id);
+      throw error;
     });
   }
 
@@ -317,6 +334,13 @@ async function main() {
       CHROME,
       [
         '--headless=new',
+        // The harness sandbox does not let Chrome's own sandbox initialise
+        // ("sandbox initialization failed: Operation not permitted"); this is a
+        // disposable headless profile, so run it unsandboxed.
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--disable-crash-reporter',
+        '--disable-breakpad',
         '--remote-debugging-port=0',
         `--user-data-dir=${chromeProfile}`,
         '--no-first-run',

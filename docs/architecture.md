@@ -21,7 +21,7 @@ Sender ──SMTP:25──> smtp-server ──MIME──┘
 
 - `app.ts` is shared: health, auth, admin, and (later) calendar/booking.
 - `node.ts` mounts `mail/routes.ts` and starts the SMTP listener.
-- `worker.ts` serves assets + API shell; it must not import `mail/*`, because
+- `worker.ts` serves assets + the full API inside a Durable Object (SQLite via
   `node:sqlite` and raw TCP do not exist on Workers.
 
 ## Data model (first cut)
@@ -33,6 +33,51 @@ Sender ──SMTP:25──> smtp-server ──MIME──┘
 | `messages` | UID per mailbox, raw MIME, parsed text, flags, `received_at` |
 
 `messages.uid` is monotonic per mailbox — the same invariant IMAP will need.
+
+## Attachments storage
+
+Raw MIME stays canonical in `messages.raw`; decoded parts are copied into a
+content-addressed store (`server/storage/**`) selected by `ATTACHMENTS_STORE`:
+`sqlite` (chunked, default on VPS and Workers), `fs` (sharded directory) or `r2`
+(Worker binding). `message_attachments` links a message to a payload; reads
+prefer the store and fall back to raw parsing. Maintenance: `pnpm attachments
+stats|gc|migrate` (orphan GC, copy-then-flip backend migration).
+
+## Categories and keywords
+
+`you+news@host` resolves to `you@host` and stores the `news` category in
+`message_tags`; the reader can add/remove categories manually
+(`POST/DELETE /api/mail/messages/:id/tags`). The same rows are exposed as IMAP
+keywords (FETCH FLAGS, SEARCH KEYWORD/UNKEYWORD, STORE +FLAGS). See
+[`imap.md`](imap.md#keywords-message-categories).
+
+## Mail API (categories of one message)
+
+Tags are normalised (trim, lowercase, `[a-z0-9._-]`, max 32) and need
+`read_write` on the message's folder (folder-scoped grants respected):
+
+* `POST /api/mail/messages/:id/tags` body `{"tag":"Projects"}` →
+  `200 {ok, tag:"projects", created:true, item}` (idempotent).
+* `DELETE /api/mail/messages/:id/tags/:tag` →
+  `200 {ok, tag, removed:true, item}`.
+
+Errors: `400 invalid_tag`, `404 not_found`, `403 folder_read_only|read_only`.
+List/search/thread/message payloads keep `tags[]`; `GET /api/mail/tags` counts
+manual and plus-address categories alike.
+
+## Agent access and MCP
+
+Scoped bearer tokens (`agent_tokens`) expose `/api/agent/*` (read, send,
+attachments, calendar read/write, delete) with DB-backed per-token rate limits;
+`docs/agent-api.md` documents the contract. `mcp/` is a stdio MCP server over
+that API (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
+
+## Backup and restore
+
+`GET /api/admin/backup` exports NDJSON.gz (tables + attachment chunks);
+`POST /api/admin/restore` imports it (merge / replace / dry-run, SHA-256
+verified). CLIs: `pnpm backup`, `pnpm restore` — see
+[`storage.md`](storage.md).
 
 ## Deploy
 
