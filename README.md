@@ -1,5 +1,7 @@
 ![Morrow — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
 
+![Morrow in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
+
 # Morrow
 
 Self-hosted mail, calendar, booking and admin in one product. Mail is ours end to
@@ -22,10 +24,14 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   NDJSON backup/restore; orphan GC and backend migration.
 - **One command, two targets** — `pnpm ship vps` or `pnpm ship worker`.
 
-Screenshots: [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
+---
+
+## Screenshots
+
+[mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
 [booking](docs/screens/booking.png) · [settings](docs/screens/settings.png) ·
 [admin](docs/screens/admin.png) · [command palette](docs/screens/palette.png) ·
-[categories](docs/screens/categories.png).
+[categories](docs/screens/categories.png) · [agent access](docs/screens/agent-access.png).
 
 ---
 
