@@ -1,0 +1,20 @@
+{
+  // Server-only build: emits dist/server/*.js, the target of `pnpm start` and
+  // the Docker runtime image. NodeNext keeps the ESM output runnable by Node,
+  // so server imports carry explicit .js extensions.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist/server",
+    "rootDir": "src/server",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "sourceMap": true,
+    "declaration": false,
+    "isolatedModules": false
+  },
+  "include": ["src/server/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}

@@ -1,0 +1,350 @@
+/**
+ * Outbound mail through a provider the operator picks.
+ *
+ * - `resend`: Resend HTTP API (no SMTP, works from anywhere).
+ * - `smtp`:   any SMTP relay (Postmark, SES, Mailgun, local Postfix...).
+ * - `local`:  dev only — save the message in the Sent mailbox, no network.
+ *
+ * Settings come from the SQLite `send_config` row first (see config-store.ts),
+ * then from the environment (SEND_PROVIDER / RESEND_API_KEY / SMTP_URL /
+ * MAIL_FROM), then from the seeded account. A Sent copy is always stored so
+ * the app and IMAP see what was sent.
+ *
+ * Attachments travel inline as base64 ({filename, mimeType, contentBase64}):
+ * Resend and nodemailer understand that shape directly, and the local/Sent copy
+ * is serialized as real multipart MIME by mime.ts so IMAP clients can read the
+ * attachment back from BODY[]. Caps: 10 files, 5 MB decoded total.
+ */
+
+import nodemailer from 'nodemailer';
+import {dkimTransportOptions} from '../dkim.js';
+import {db, defaultAccount, ensureMailbox, nextUid} from '../db.js';
+import {randomUUID} from 'node:crypto';
+import {SendApiError} from './errors.js';
+import {
+  assertAttachmentLimits,
+  type OutgoingAttachment,
+} from './attachments.js';
+import {
+  maskSecret,
+  maskUrlCredentials,
+  providerConfigured,
+  resolveSendConfig,
+  type ResolvedSendConfig,
+  type SendProvider,
+} from './config-store.js';
+import {buildRawMessage} from './mime.js';
+import {sendResendEmail} from './resend.js';
+
+export type {OutgoingAttachment} from './attachments.js';
+
+export interface Outgoing {
+  to: string;
+  cc?: string;
+  bcc?: string;
+  subject: string;
+  text: string;
+  html?: string;
+  attachments?: OutgoingAttachment[];
+}
+
+export interface SendResult {
+  provider: SendProvider;
+  id: string;
+  messageId?: string;
+}
+
+/** Splits a comma/semicolon separated address list, dropping empty entries. */
+function splitRecipients(value: string): string[] {
+  return value
+    .split(/[,;]/)
+    .map(part => part.trim())
+    .filter(part => part.length > 0);
+}
+
+/** Practical address check: one @, no whitespace, no list separators. */
+const ADDRESS = /^[^\s@,;]+@[^\s@,;]+$/;
+
+/**
+ * Validates a To/Cc/Bcc field submitted by the compose UI.
+ *
+ * Returns the individual addresses (providers want a list), or throws a 400
+ * naming the offending field/address. Used by send-routes.ts before any work.
+ */
+export function parseRecipients(value: string, field: 'to' | 'cc' | 'bcc'): string[] {
+  const addresses = splitRecipients(value);
+  if (addresses.length === 0) {
+    throw new SendApiError(
+      400,
+      'invalid_recipient',
+      `"${field}" must contain at least one email address.`,
+    );
+  }
+  for (const address of addresses) {
+    if (address.length > 320 || !ADDRESS.test(address)) {
+      throw new SendApiError(
+        400,
+        'invalid_recipient',
+        `"${address}" in "${field}" is not a valid email address.`,
+      );
+    }
+  }
+  return addresses;
+}
+
+/**
+ * Stores a copy in the Sent mailbox so the app and IMAP see it.
+ *
+ * The stored raw is a complete MIME message (see mime.ts), which is what makes
+ * attachments readable back through IMAP BODY[] and the reader's attachment API.
+ */
+function storeSentCopy(message: Outgoing, from: string, accountId = defaultAccount.id): {id: string; messageId: string} {
+  const mailboxId = ensureMailbox(accountId, 'Sent', 'sent');
+  const id = randomUUID();
+  const domain = from.split('@')[1] ?? 'localhost';
+  const messageId = `<${id}@${domain}>`;
+  const to = splitRecipients(message.to);
+  const cc = message.cc ? splitRecipients(message.cc) : [];
+
+  const raw = buildRawMessage({
+    from,
+    to,
+    cc,
+    subject: message.subject,
+    text: message.text,
+    ...(message.html ? {html: message.html} : {}),
+    attachments: message.attachments ?? [],
+    messageId,
+  });
+
+  const uid = nextUid(mailboxId);
+  db.prepare(
+    `INSERT INTO messages (
+       id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
+       from_name, from_email, to_json, subject, preview, body_text, raw, size,
+       received_at, seen, flagged
+     ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+  ).run(
+    id,
+    accountId,
+    mailboxId,
+    uid,
+    messageId,
+    messageId,
+    'Me',
+    from,
+    JSON.stringify([...to, ...cc]),
+    message.subject,
+    message.text.replace(/\s+/g, ' ').slice(0, 160),
+    message.text,
+    raw,
+    Buffer.byteLength(raw),
+    Date.now(),
+  );
+
+  return {id, messageId};
+}
+
+function missingCredentials(config: ResolvedSendConfig): string | null {
+  if (config.provider === 'resend' && !config.resend_api_key) {
+    return 'Resend is selected but no API key is configured. Add one under Admin → Sending.';
+  }
+  if (config.provider === 'smtp' && !config.smtp_url) {
+    return 'SMTP is selected but no relay URL is configured. Add one under Admin → Sending.';
+  }
+  return null;
+}
+
+async function sendViaResend(message: Outgoing, config: ResolvedSendConfig, accountId?: string): Promise<SendResult> {
+  if (!config.resend_api_key) throw new Error(missingCredentials(config) ?? 'Resend API key missing');
+
+  const data = await sendResendEmail(config.resend_api_key, {
+    from: config.from_address,
+    to: splitRecipients(message.to),
+    ...(message.cc ? {cc: splitRecipients(message.cc)} : {}),
+    ...(message.bcc ? {bcc: splitRecipients(message.bcc)} : {}),
+    subject: message.subject,
+    text: message.text,
+    ...(message.html ? {html: message.html} : {}),
+    ...(message.attachments && message.attachments.length > 0
+      ? {
+          attachments: message.attachments.map(attachment => ({
+            filename: attachment.filename,
+            content: attachment.contentBase64,
+          })),
+        }
+      : {}),
+  });
+
+  const stored = storeSentCopy(message, config.from_address, accountId);
+  return {provider: 'resend', id: stored.id, ...(data.id ? {messageId: data.id} : {})};
+}
+
+async function sendViaSmtp(message: Outgoing, config: ResolvedSendConfig, accountId?: string): Promise<SendResult> {
+  if (!config.smtp_url) throw new Error(missingCredentials(config) ?? 'SMTP_URL is not set');
+
+  const transport = nodemailer.createTransport(config.smtp_url);
+  const dkim = dkimTransportOptions();
+  const info = await transport.sendMail({
+    from: config.from_address,
+    to: splitRecipients(message.to),
+    ...(message.cc ? {cc: splitRecipients(message.cc)} : {}),
+    ...(message.bcc ? {bcc: splitRecipients(message.bcc)} : {}),
+    subject: message.subject,
+    text: message.text,
+    ...(message.html ? {html: message.html} : {}),
+    ...(message.attachments && message.attachments.length > 0
+      ? {
+          attachments: message.attachments.map(attachment => ({
+            filename: attachment.filename,
+            content: Buffer.from(attachment.contentBase64, 'base64'),
+            contentType: attachment.mimeType,
+          })),
+        }
+      : {}),
+    ...(dkim ? {dkim} : {}),
+  });
+
+  const stored = storeSentCopy(message, config.from_address, accountId);
+  return {provider: 'smtp', id: stored.id, ...(info.messageId ? {messageId: info.messageId} : {})};
+}
+
+function sendLocal(message: Outgoing, config: ResolvedSendConfig, accountId?: string): SendResult {
+  const stored = storeSentCopy(message, config.from_address, accountId);
+  return {provider: 'local', id: stored.id, messageId: stored.messageId};
+}
+
+export interface SendIdentity {
+  /** Account that owns the Sent copy and the From address. */
+  accountId?: string;
+  /** From address override (the acting account's email). */
+  fromAddress?: string;
+}
+
+export async function sendMail(message: Outgoing, identity: SendIdentity = {}): Promise<SendResult> {
+  // Defence in depth: the HTTP route normalizes first, but every caller gets
+  // the same 10 files / 5 MB rule here too.
+  assertAttachmentLimits(message.attachments ?? []);
+
+  const base = resolveSendConfig();
+  const config = identity.fromAddress ? {...base, from_address: identity.fromAddress} : base;
+  switch (config.provider) {
+    case 'resend':
+      return sendViaResend(message, config, identity.accountId);
+    case 'smtp':
+      return sendViaSmtp(message, config, identity.accountId);
+    default:
+      return sendLocal(message, config, identity.accountId);
+  }
+}
+
+export interface SendStatus {
+  /** Effective provider: stored value, else env, else `local`. */
+  provider: SendProvider;
+  /**
+   * True only when an external provider has the credentials it needs. `local`
+   * always reports `false`: the app can send, but nothing leaves the machine.
+   */
+  configured: boolean;
+  /** True when the chosen provider can hand off a message (local is always ready). */
+  ready: boolean;
+  from: string;
+  domain: string;
+  detail: string;
+  provider_source: ResolvedSendConfig['provider_source'];
+  key: {masked: string; last4: string | null} | null;
+  key_source: ResolvedSendConfig['key_source'];
+  smtp_url: string;
+  smtp_url_source: ResolvedSendConfig['smtp_url_source'];
+  verified: boolean;
+  verified_at: number | null;
+}
+
+const PROVIDER_DETAIL: Record<SendProvider, string> = {
+  resend: 'Resend HTTP API',
+  smtp: 'SMTP relay',
+  local: 'local store (dev only)',
+};
+
+export function sendStatus(): SendStatus {
+  const config = resolveSendConfig();
+  const missing = missingCredentials(config);
+  const configured = config.provider !== 'local' && providerConfigured(config);
+  let detail = PROVIDER_DETAIL[config.provider];
+  if (missing) detail = `${detail} — not configured`;
+  else if (config.provider === 'local') detail = `${detail} — no outbound provider configured`;
+
+  return {
+    provider: config.provider,
+    configured,
+    ready: missing === null,
+    from: config.from_address,
+    domain: config.domain,
+    detail,
+    provider_source: config.provider_source,
+    key:
+      config.resend_api_key !== null
+        ? {masked: maskSecret(config.resend_api_key), last4: config.resend_api_key.slice(-4)}
+        : null,
+    key_source: config.key_source,
+    smtp_url: maskUrlCredentials(config.smtp_url),
+    smtp_url_source: config.smtp_url_source,
+    verified: config.verified,
+    verified_at: config.verified_at,
+  };
+}
+
+export interface TestSendResult {
+  ok: true;
+  provider: SendProvider;
+  id: string;
+  to: string;
+  from: string;
+  messageId?: string;
+}
+
+/**
+ * POST /api/send/test — deliver a one-off message to the account address
+ * (or an explicit `to`) with the provider currently selected.
+ */
+export async function sendTestEmail(to?: string): Promise<TestSendResult> {
+  const config = resolveSendConfig();
+  const missing = missingCredentials(config);
+  if (missing) throw new SendApiError(400, 'not_configured', missing);
+
+  const recipient = (to ?? '').trim() || defaultAccount.email;
+  if (!recipient.includes('@')) {
+    throw new SendApiError(400, 'invalid_recipient', `"${recipient}" is not a valid email address.`);
+  }
+
+  const message: Outgoing = {
+    to: recipient,
+    subject: 'Morrow send test',
+    text: [
+      'This is a test message from Morrow.',
+      '',
+      `Provider: ${config.provider}`,
+      `From: ${config.from_address}`,
+      `Sent at: ${new Date().toISOString()}`,
+      '',
+      'If you received this, outbound mail is working.',
+    ].join('\n'),
+  };
+
+  let result: SendResult;
+  try {
+    result = await sendMail(message);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new SendApiError(502, 'send_failed', `The provider rejected the test message: ${detail}`);
+  }
+
+  return {
+    ok: true,
+    provider: result.provider,
+    id: result.id,
+    to: recipient,
+    from: config.from_address,
+    ...(result.messageId ? {messageId: result.messageId} : {}),
+  };
+}

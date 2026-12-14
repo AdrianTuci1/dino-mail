@@ -1,0 +1,136 @@
+# Deploying Morrow
+
+One codebase, two deploy targets, one command each. The UI and the Hono API are
+shared (`app/src/server/app.ts`); only the runtime entry differs.
+
+```
+app/src/server/node.ts      VPS target   HTTP + SMTP + IMAP + submission (ports)
+app/src/server/worker.ts    Worker target assets + API in a Durable Object + Email Routing
+```
+
+| | `pnpm ship vps` | `pnpm ship worker` |
+|---|---|---|
+| UI + API | ✅ | ✅ |
+| Store | SQLite file on a volume | Durable Object SQLite |
+| Mail inbound | your SMTP listener (MX → your IP, port 25) | Cloudflare Email Routing → Worker |
+| Mail outbound | SMTP relay or Resend | Resend |
+| IMAP / SMTP submission (Apple Mail) | ✅ ports 143/587 | ❌ no TCP listeners on Workers |
+| Phone | native Mail apps via IMAP | the web app (PWA) |
+| Scaling | one process | single DO serializes API traffic (fine for one team) |
+| Cost | VPS | Free plan friendly (Workers + DO SQLite + Email Routing) |
+
+Pick the VPS target when people use native mail clients; pick the Worker target
+when the web UI is enough. Do not split the store between the two: one runtime
+owns the data.
+
+---
+
+## One command
+
+From the repository root:
+
+```bash
+pnpm ship vps      # build UI + typecheck + docker compose up -d --build
+pnpm ship worker   # build UI + wrangler deploy
+pnpm ship          # same as vps (or set DEPLOY_TARGET=worker)
+
+pnpm ship vps --dry-run     # typecheck + `docker compose config -q`
+pnpm ship worker --dry-run  # bundle with `wrangler deploy --dry-run`
+```
+
+The command always rebuilds the client first, so a stale `dist/client` cannot be
+deployed. `pnpm ship vps` runs locally by default; set `VPS_HOST` to build on a
+remote machine instead:
+
+```bash
+VPS_HOST=root@mail.example.com pnpm ship vps
+# packs the repo (no node_modules/dist/data), copies it over SSH,
+# then runs `docker compose up -d --build` there
+```
+
+---
+
+## VPS target
+
+Requirements: Docker + Compose on the host, a domain with DNS control.
+
+1. `cp .env.example .env` (the ship script does it for you on first run) and edit
+   at least:
+   - `APP_URL=https://mail.example.com`
+   - `SESSION_SECRET` (`openssl rand -hex 32`)
+   - `ADMIN_EMAIL`
+   - `APP_DOMAIN` (used by Caddy)
+2. `pnpm ship vps`
+3. DNS:
+   - `MX` for the mail domain → the host (`mail.example.com`)
+   - A/AAAA for the web UI and for `imap.`/`smtp.` if you use those hostnames
+   - Publish the DKIM/SPF/DMARC records the Admin → Domains screen shows
+4. First visit: open `https://…` and create the owner account (setup screen).
+5. Native clients: IMAP 143 (or 993 with `IMAP_TLS_MODE=implicit`), submission
+   587, password from Admin → App passwords. Details in `docs/imap.md`.
+
+Data lives in the `mail-data` volume (`/app/data/mail.db`). Back it up by copying
+the file (stop the container first, or use SQLite's backup API).
+
+---
+
+## Worker target
+
+Requirements: a Cloudflare account, `wrangler login`, a domain on Cloudflare.
+
+1. `cd app && pnpm install && pnpm exec vite build`
+2. Secrets:
+   ```bash
+   pnpm exec wrangler secret put SESSION_SECRET   # openssl rand -hex 32
+   pnpm exec wrangler secret put INGEST_SECRET   # openssl rand -hex 32 (Email Routing auth)
+   pnpm exec wrangler secret put RESEND_API_KEY  # outbound; only for SEND_PROVIDER=resend
+   ```
+3. `pnpm ship worker` (or `cd app && pnpm exec wrangler deploy`) — this applies
+   the SQLite Durable Object migration (`new_sqlite_classes: ["MailStore"]`).
+4. Inbound mail: Cloudflare dashboard → Email → Email Routing → route the mail
+   domain to this Worker. The `email()` handler posts the raw message to the DO
+   ingest endpoint authenticated with `INGEST_SECRET`; no MX/TCP server needed.
+5. Outbound mail: Resend (HTTP). Configure the API key and `MAIL_FROM` in
+   `app/wrangler.jsonc` vars or with `wrangler secret put`.
+6. First visit: `https://<worker-url>` → setup screen.
+
+Local Worker dev:
+
+```bash
+cd app
+pnpm dev:worker     # wrangler dev, http://localhost:8787
+```
+
+State is kept in `app/.wrangler/state` (delete it for a clean database).
+
+Notes and limitations for this target are in [`workers.md`](workers.md): no
+IMAP/SMTP listeners, no nodemailer SMTP provider, DKIM keys must be secrets
+(no file paths), expunge/rate-limit state is per-isolate, and there is no
+migration tool from a Node `mail.db` into the Durable Object.
+
+---
+
+## Local development (no deploy)
+
+```bash
+cd app
+pnpm dev          # Vite (5173) + Node API/HTTP (3000) + SMTP 2525 + IMAP 1143 + submission 2587
+pnpm typecheck
+pnpm build        # Node target: dist/client + dist/server
+```
+
+`AUTH_DISABLED=1` skips login in development. `pnpm dev:worker` runs the Worker
+target locally when you need to test that runtime.
+
+## Troubleshooting
+
+- `pnpm` warning about ignored build scripts (`@astryxdesign/core`, `esbuild`,
+  `workerd`): harmless; the ship script runs pnpm with `verifyDepsBeforeRun`
+  off. Approve them with `pnpm approve-builds` if you prefer a clean install.
+- `wrangler deploy` fails with a Durable Object migration error: the class list
+  changed — add a new migration tag in `app/wrangler.jsonc` instead of renaming
+  the existing one, and never delete the SQLite class (it owns the data).
+- `docker compose` complains about a missing `.env`: run `pnpm ship vps` once
+  (it creates it from `.env.example`) or copy it manually.
+- Worker returns `node_runtime_required` or a 502 on send: that path needs the
+  Node runtime (SMTP provider) or a Resend key. Use the VPS target for IMAP/SMTP.

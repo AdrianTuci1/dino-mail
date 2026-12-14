@@ -1,0 +1,17 @@
+# TLS for the app hostname. Caddy obtains and renews certificates automatically
+# once DNS for APP_DOMAIN points at this host and ports 80/443 are reachable.
+# To give the ACME account an email for expiry notices, add a global block with
+# `email you@example.com` above the site block.
+
+{$APP_DOMAIN:app.example.com} {
+	encode zstd gzip
+
+	# Everything else is the app: Hono serves both /api/* and the built client.
+	reverse_proxy app:3000
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}

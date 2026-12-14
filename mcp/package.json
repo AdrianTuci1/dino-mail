@@ -1,0 +1,25 @@
+{
+  "name": "morrow-mcp",
+  "version": "0.3.0",
+  "private": true,
+  "description": "MCP server for Morrow mail and calendar over the Agent API (stdio).",
+  "type": "module",
+  "main": "index.mjs",
+  "bin": {
+    "morrow-mcp": "index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

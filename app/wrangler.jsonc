@@ -1,0 +1,80 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mailmaxxing",
+  "main": "src/server/worker.ts",
+  // The Worker serves the built SPA and forwards /api/* to the MailStore
+  // Durable Object, which runs the shared Hono app over its SQLite storage.
+  "compatibility_date": "2026-05-20",
+  "compatibility_flags": ["nodejs_compat"],
+
+  // The shared app imports Node modules that cannot run in a Worker. These
+  // aliases point them at small shims in src/server/worker/ so the module graph
+  // builds; the shims throw only if the unsupported feature is actually used.
+  //   node:sqlite        -> Durable Object SQL adapter (also used by MailStore)
+  //   node:fs            -> no filesystem: no-op mkdir, throw on read/write
+  //   nodemailer         -> SMTP sending is unavailable; use Resend/local
+  //   nodemailer/lib/dkim-> DKIM signing via nodemailer is unavailable
+  "alias": {
+    "node:sqlite": "./src/server/worker/sqlite.ts",
+    "node:fs": "./src/server/worker/fs.ts",
+    "nodemailer": "./src/server/worker/nodemailer.ts",
+    "nodemailer/lib/dkim": "./src/server/worker/nodemailer-dkim.ts"
+  },
+
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    // "none" lets the Worker answer unknown paths instead of the assets layer.
+    "not_found_handling": "none"
+  },
+
+  // One Durable Object instance owns the whole mail database. `new_sqlite_classes`
+  // creates it with the SQLite-backed storage that node:sqlite is mapped onto.
+  "durable_objects": {
+    "bindings": [{ "name": "MAIL_STORE", "class_name": "MailStore" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MailStore"] }],
+
+  // Non-secret defaults. Production secrets are set with `wrangler secret put`:
+  //   SESSION_SECRET  signs session cookies (32 random bytes, hex)
+  //   INGEST_SECRET   authenticates Email Routing -> Durable Object ingest
+  //   RESEND_API_KEY  outbound mail when SEND_PROVIDER=resend
+  // Locally, pass them with `wrangler dev --var SESSION_SECRET:<hex> --var ...`
+  // (or a .dev.vars file) so sessions and inbound mail survive restarts.
+  //
+  // Attachments: `ATTACHMENTS_STORE` selects the backend (default `sqlite`,
+  // the Durable Object's own SQLite; `r2` needs the binding below). The store
+  // reaches the shared app through the Durable Object's constructor env, so no
+  // Worker-side code changes are needed. See docs/storage.md.
+  "vars": {
+    "APP_URL": "http://localhost:8787",
+    "SEND_PROVIDER": "resend",
+    "MAIL_FROM": "morrow@example.com"
+    // "ATTACHMENTS_STORE": "sqlite"
+  },
+
+  // Optional: R2 backend for attachment bytes on the Workers target.
+  //   1. wrangler r2 bucket create morrow-attachments
+  //   2. uncomment this binding and set "ATTACHMENTS_STORE": "r2" in vars above
+  //   3. wrangler deploy
+  // The durable object receives the binding through its constructor env; the
+  // SQLite catalog (attachment_blobs/message_attachments) keeps dedupe and the
+  // reader fast path identical to the sqlite backend. docs/storage.md.
+  // "r2_buckets": [
+  //   { "binding": "ATTACHMENTS", "bucket_name": "morrow-attachments" }
+  // ],
+
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "dev": {
+    "port": 8787,
+    "ip": "127.0.0.1"
+  }
+  // TODO(jobs): add `"triggers": {"crons": ["*/15 * * * *"]}` with the
+  // scheduled handler in src/server/worker.ts once background jobs land.
+  // Email Routing (inbound mail) is configured in the Cloudflare dashboard and
+  // needs no binding here; the `email()` handler in src/server/worker.ts is
+  // enough. See docs/workers.md.
+}

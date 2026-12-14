@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+.wrangler/
+*.db
+.DS_Store
+*.log
+
+# runtime data (SQLite store, attachments, test DBs)
+app/data/
+backups/
+morrow-backup-*

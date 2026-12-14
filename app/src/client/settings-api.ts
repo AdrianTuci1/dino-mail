@@ -1,0 +1,294 @@
+/**
+ * Settings / Accounts-admin API calls.
+ *
+ * Own module so `screens/Settings.tsx` and `screens/AccountsAdmin.tsx` never have
+ * to grow `client/api.ts` (shared with the mail/admin screens). Same shape as the
+ * older helpers: same-origin fetch, cookies included implicitly, and a discriminated
+ * `ApiResult` so every call site has to look at the failure case.
+ *
+ * Endpoints read while writing this module (see server/auth/account-routes.ts,
+ * server/auth/app-password-routes.ts, server/mail/routes.ts):
+ *   GET    /api/me
+ *   GET    /api/accounts
+ *   POST   /api/admin/accounts/:id/password        {newPassword, oldPassword?}
+ *   POST   /api/admin/accounts/:id/invite
+ *   POST   /api/admin/accounts/:id/password-reset
+ *   GET    /api/app-passwords
+ *   POST   /api/app-passwords                      {label, protocols?}
+ *   DELETE /api/app-passwords/:id
+ *   PATCH  /api/admin/mailboxes/:id                {disabled}
+ *   GET    /api/calendar/settings
+ *   GET    /api/send/status
+ *   POST   /api/auth/logout
+ */
+
+/** Sharing level of one mailbox; copied structurally from the API, never enforced here. */
+export type MailboxPermission = 'read' | 'read_write' | 'manage';
+
+/** One row of GET /api/accounts (the same item the topbar switcher uses). */
+export interface AccountSummary {
+  id: string;
+  email: string;
+  /** Display name; the server falls back to the email, so it is never null here. */
+  name: string;
+  /** App role: owner/admin/member/viewer. */
+  role: string;
+  roleType: 'personal' | 'shared';
+  disabled: boolean;
+  createdAt: number;
+  counts: {messages: number; unread: number};
+  /** Effective permission of this session on the account (manage = full). */
+  permission: MailboxPermission;
+}
+
+export interface AccountsList {
+  items: AccountSummary[];
+  /** Account mail endpoints act on (the switch cookie, or the session). */
+  current: string;
+  currentPermission: MailboxPermission;
+  /** Account behind the signed session cookie: the one the profile belongs to. */
+  sessionAccount: string;
+  canSwitch: boolean;
+}
+
+/** GET /api/me: who is signed in. */
+export interface SessionAccount {
+  id?: string;
+  email: string;
+  role: string;
+}
+
+/** Fields the password endpoint accepts. Self-service always sends oldPassword. */
+export interface PasswordChangeInput {
+  newPassword: string;
+  oldPassword?: string;
+}
+
+/** One-time invite / reset link the admin has to share manually. */
+export interface AccountLink {
+  id?: string;
+  email?: string;
+  /** Only for debugging; links are meant to be opened through inviteUrl/resetUrl. */
+  token?: string;
+  /** ISO timestamp, 24h TTL. */
+  expiresAt?: string;
+  inviteUrl?: string;
+  resetUrl?: string;
+  /** True only when an external provider actually accepted the message. */
+  emailSent?: boolean;
+  hasPassword?: boolean;
+}
+
+/** GET /api/app-passwords item. The plaintext is never part of the list. */
+export interface AppPasswordSummary {
+  id: string;
+  label: string;
+  protocols: string[];
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+/** POST /api/app-passwords answer: `password` is shown exactly here, once. */
+export interface CreatedAppPassword extends AppPasswordSummary {
+  password: string;
+}
+
+export interface CreateAppPasswordInput {
+  label: string;
+  protocols?: string[];
+}
+
+/** Admin mailbox row: accounts and mailboxes are the same rows in this store. */
+export interface AdminMailboxSummary {
+  id: string;
+  address: string;
+  name: string;
+  role: string;
+  roleType: 'personal' | 'shared';
+  disabled: boolean;
+  createdAt: number;
+  counts: {messages: number; unread: number};
+}
+
+/** GET /api/calendar/settings: the owner's booking page configuration. */
+export interface CalendarSettings {
+  accountId: string;
+  bookingTimezone: string;
+  bookingSlug: string;
+  updatedAt: string;
+}
+
+/** GET /api/send/status: how outbound mail is configured (read-only here). */
+export interface SendStatus {
+  provider: 'resend' | 'smtp' | 'local';
+  configured: boolean;
+  ready: boolean;
+  from: string;
+  domain: string;
+  detail: string;
+  verified: boolean;
+}
+
+/** A failed call, with the machine code the server returned (or a fetch fallback). */
+export interface ApiFailure {
+  ok: false;
+  status: number;
+  error: string;
+  message: string;
+}
+
+export type ApiResult<T> = {ok: true; data: T} | ApiFailure;
+
+const FRIENDLY_MESSAGE: Record<string, string> = {
+  unauthenticated: 'Your session expired. Reload the page and sign in again.',
+  forbidden: 'Your role does not allow this action.',
+  account_not_found: 'That account no longer exists.',
+  weak_password: 'New password must be between 8 and 1024 characters.',
+  old_password_required: 'Enter your current password.',
+  invalid_credentials: 'The current password is incorrect.',
+  invalid_token: 'The link is invalid or has expired.',
+  not_found: 'That item no longer exists.',
+  network_error: 'Could not reach the server.',
+  invalid_request: 'The server rejected the request.',
+  invalid_email: 'Enter a valid email address.',
+};
+
+function messageFor(status: number, code: string, serverMessage: unknown): string {
+  if (typeof serverMessage === 'string' && serverMessage.length > 0) return serverMessage;
+  const friendly = FRIENDLY_MESSAGE[code];
+  if (friendly) return friendly;
+  return `Request failed with HTTP ${status}.`;
+}
+
+/**
+ * One JSON request. The body is parsed once: 2xx yields `data`, everything else a
+ * typed failure. Network errors never throw, so screens only branch on `ok`.
+ */
+async function request<T>(path: string, init?: RequestInit): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(path, init);
+    const parsed: unknown = await response.json().catch(() => null);
+    if (response.ok) {
+      // Some endpoints answer 204/empty; callers that need a body pass a type.
+      return {ok: true, data: (parsed ?? ({} as T)) as T};
+    }
+    const body = (parsed ?? {}) as {error?: unknown; message?: unknown};
+    const code = typeof body.error === 'string' ? body.error : `http_${response.status}`;
+    return {
+      ok: false,
+      status: response.status,
+      error: code,
+      message: messageFor(response.status, code, body.message),
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      error: 'network_error',
+      message: FRIENDLY_MESSAGE.network_error ?? 'Could not reach the server.',
+    };
+  }
+}
+
+function jsonBody(value: unknown): RequestInit {
+  return {
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify(value),
+  };
+}
+
+/** GET /api/me — used for the profile card's email/role. */
+export function fetchSessionAccount(): Promise<ApiResult<SessionAccount>> {
+  return request<SessionAccount>('/api/me');
+}
+
+/** GET /api/accounts — every account this session may see, with counts. */
+export function fetchAccountList(): Promise<ApiResult<AccountsList>> {
+  return request<AccountsList>('/api/accounts');
+}
+
+/**
+ * POST /api/admin/accounts/:id/password.
+ *
+ * For self-service the server requires `oldPassword`; owner/admin can set any
+ * account's password directly (that is what the Accounts screen uses).
+ */
+export function changeAccountPassword(
+  accountId: string,
+  input: PasswordChangeInput,
+): Promise<ApiResult<{ok: true}>> {
+  return request<{ok: true}>(`/api/admin/accounts/${encodeURIComponent(accountId)}/password`, {
+    method: 'POST',
+    ...jsonBody(input),
+  });
+}
+
+/** POST /api/admin/accounts/:id/invite — one-time 24h link to set the password. */
+export function createInvite(accountId: string): Promise<ApiResult<AccountLink>> {
+  return request<AccountLink>(`/api/admin/accounts/${encodeURIComponent(accountId)}/invite`, {
+    method: 'POST',
+    ...jsonBody({}),
+  });
+}
+
+/** POST /api/admin/accounts/:id/password-reset — one-time 24h reset link. */
+export function createPasswordReset(accountId: string): Promise<ApiResult<AccountLink>> {
+  return request<AccountLink>(
+    `/api/admin/accounts/${encodeURIComponent(accountId)}/password-reset`,
+    {method: 'POST', ...jsonBody({})},
+  );
+}
+
+/** GET /api/app-passwords — the session account's mail-client credentials. */
+export function listAppPasswords(): Promise<ApiResult<{items: AppPasswordSummary[]}>> {
+  return request<{items: AppPasswordSummary[]}>('/api/app-passwords');
+}
+
+/** POST /api/app-passwords — the answer carries the plaintext exactly once. */
+export function createAppPassword(
+  input: CreateAppPasswordInput,
+): Promise<ApiResult<CreatedAppPassword>> {
+  return request<CreatedAppPassword>('/api/app-passwords', {
+    method: 'POST',
+    ...jsonBody(input),
+  });
+}
+
+/** DELETE /api/app-passwords/:id — revokes one credential immediately. */
+export function revokeAppPassword(id: string): Promise<ApiResult<{ok: boolean; revoked?: number}>> {
+  return request<{ok: boolean; revoked?: number}>(
+    `/api/app-passwords/${encodeURIComponent(id)}`,
+    {method: 'DELETE'},
+  );
+}
+
+/**
+ * PATCH /api/admin/mailboxes/:id — enable/disable an account.
+ *
+ * Accounts and mailboxes are the same store row, so this is the only disable
+ * endpoint that exists; it needs mailboxes.write (owner/admin).
+ */
+export function setAccountDisabled(
+  accountId: string,
+  disabled: boolean,
+): Promise<ApiResult<{ok: true; item: AdminMailboxSummary}>> {
+  return request<{ok: true; item: AdminMailboxSummary}>(
+    `/api/admin/mailboxes/${encodeURIComponent(accountId)}`,
+    {method: 'PATCH', ...jsonBody({disabled})},
+  );
+}
+
+/** GET /api/calendar/settings — booking timezone + public slug (read-only here). */
+export function fetchCalendarSettings(): Promise<ApiResult<CalendarSettings>> {
+  return request<CalendarSettings>('/api/calendar/settings');
+}
+
+/** GET /api/send/status — provider/from/detail for the delivery summary. */
+export function fetchSendStatus(): Promise<ApiResult<SendStatus>> {
+  return request<SendStatus>('/api/send/status');
+}
+
+/** POST /api/auth/logout — deletes the session row and clears the cookie. */
+export function signOut(): Promise<ApiResult<{ok: boolean}>> {
+  return request<{ok: boolean}>('/api/auth/logout', {method: 'POST'});
+}

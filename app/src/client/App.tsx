@@ -1,0 +1,1160 @@
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
+import {MailScreen} from './screens/Mail';
+import {ComposeDialog} from './ComposeDialog';
+import {CalendarScreen} from './screens/Calendar';
+import {BookingScreen} from './screens/Booking';
+import {AdminScreen} from './screens/Admin';
+import {DomainsScreen} from './screens/Domains';
+import {SettingsScreen} from './screens/Settings';
+import {AccountsAdminScreen} from './screens/AccountsAdmin';
+import {navigate, screenFromPath, usePathname, type Screen} from './router';
+import {
+  fetchAccounts,
+  fetchFolders,
+  fetchMailTags,
+  folderIsVisible,
+  selectMailAccount,
+  sendMail,
+  type ApiAccounts,
+  type ApiFolders,
+  type ApiMailTags,
+} from './api';
+import type {ComposePrefill} from './mail-extra';
+import type {ComposeDraftPrefill} from './compose-api';
+import {LoginScreen, type LoginMode} from './Login';
+import {fetchMe, fetchSetupStatus, logout, type Me} from './auth-api';
+import {
+  Archive,
+  ArrowLeft,
+  Calendar,
+  CalendarClock,
+  CalendarDays,
+  Check,
+  ChevronDown,
+  Command,
+  FileText,
+  Globe,
+  Inbox,
+  LogOut,
+  Mail,
+  Mailbox,
+  Search,
+  Send,
+  Settings,
+  ShieldAlert,
+  ShieldCheck,
+  SquarePen,
+  Star,
+  Tag,
+  Trash2,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
+
+/** Sidebar folders; counts come from GET /api/mail/folders, never hardcoded. */
+const MAIL_NAV: ReadonlyArray<{key: string; label: string; icon: LucideIcon}> = [
+  {key: 'inbox', label: 'Inbox', icon: Inbox},
+  {key: 'starred', label: 'Starred', icon: Star},
+  {key: 'sent', label: 'Sent', icon: Send},
+  {key: 'drafts', label: 'Drafts', icon: FileText},
+  {key: 'archive', label: 'Archive', icon: Archive},
+  {key: 'spam', label: 'Spam', icon: ShieldAlert},
+  {key: 'trash', label: 'Trash', icon: Trash2},
+];
+
+/** Admin sections. Every entry has a real screen behind it — no dead rows. */
+const ADMIN_NAV: ReadonlyArray<{label: string; path: string; icon: LucideIcon}> = [
+  {label: 'Domains', path: '/admin/domains', icon: Globe},
+  {label: 'Mailboxes', path: '/admin', icon: Mailbox},
+  {label: 'Accounts', path: '/admin/accounts', icon: Users},
+];
+
+/** Calendar sidebar: the month view and the public booking page. */
+const CALENDAR_NAV: ReadonlyArray<{label: string; path: string; icon: LucideIcon}> = [
+  {label: 'My calendar', path: '/calendar', icon: CalendarDays},
+  {label: 'Booking page', path: '/booking', icon: CalendarClock},
+];
+
+const WORKSPACE: ReadonlyArray<{label: string; path: string; icon: LucideIcon}> = [
+  {label: 'Mail', path: '/mail', icon: Mail},
+  {label: 'Calendar', path: '/calendar', icon: Calendar},
+  {label: 'Booking', path: '/booking', icon: CalendarClock},
+  {label: 'Admin', path: '/admin', icon: ShieldCheck},
+];
+
+/** Client-side mirror of the server matrix, for hiding UI only (never security). */
+function canUseAdmin(role: string): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/**
+ * Routes rendered by the shell on top of router.ts's four base screens: account
+ * settings and the admin accounts list. The mapping lives next to the nav state
+ * so router.ts stays a plain four-URL router.
+ */
+type ShellScreen = Screen | 'settings' | 'accountsAdmin';
+
+function shellScreenFromPath(path: string): ShellScreen {
+  if (path === '/settings' || path.startsWith('/settings/')) return 'settings';
+  if (path.startsWith('/admin/accounts')) return 'accountsAdmin';
+  return screenFromPath(path);
+}
+
+/** One executable row of the command palette, built from real app state. */
+interface PaletteAction {
+  id: string;
+  group: 'Actions' | 'Mail' | 'Categories' | 'Go to' | 'Mailboxes' | 'Account';
+  label: string;
+  /** Decorative row icon. */
+  icon: LucideIcon;
+  /** Right-aligned hint: folder count, role, route… */
+  hint?: string;
+  /** Extra words the filter matches beyond label/hint (e.g. "sign out"). */
+  keywords?: string;
+  run: () => void;
+}
+
+/** Zustand before the first /api/me answer: nothing is rendered yet. */
+type AuthState =
+  | {status: 'checking'}
+  | {status: 'anonymous'; mode: LoginMode}
+  | {status: 'authenticated'; me: Me};
+
+/**
+ * Auth gate: ask /api/me once. A 401 means the session is missing or expired, so
+ * show login — or first-run setup when the install has no owner password yet.
+ * AUTH_DISABLED=1 needs no special case here: the server answers /api/me with an
+ * owner, which lands in the authenticated branch.
+ */
+export function App() {
+  const [auth, setAuth] = useState<AuthState>({status: 'checking'});
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function checkSession() {
+      const me = await fetchMe();
+      if (cancelled) return;
+      if (me.ok) {
+        setAuth({status: 'authenticated', me: me.data});
+        return;
+      }
+
+      let mode: LoginMode = 'login';
+      if (me.status === 401) {
+        const setup = await fetchSetupStatus();
+        if (cancelled) return;
+        if (setup.ok && setup.data.needsSetup) mode = 'setup';
+      }
+      setAuth({status: 'anonymous', mode});
+    }
+
+    void checkSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (auth.status === 'checking') {
+    return (
+      <div style={{minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--surface)'}}>
+        <div className="brand">
+          <span className="logo" />
+          <span>Morrow</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (auth.status === 'anonymous') {
+    return (
+      <LoginScreen
+        mode={auth.mode}
+        onModeChange={mode => setAuth({status: 'anonymous', mode})}
+        onAuthed={me => setAuth({status: 'authenticated', me})}
+      />
+    );
+  }
+
+  return (
+    <Workspace
+      me={auth.me}
+      onLogout={async () => {
+        await logout();
+        const setup = await fetchSetupStatus();
+        const mode: LoginMode = setup.ok && setup.data.needsSetup ? 'setup' : 'login';
+        setAuth({status: 'anonymous', mode});
+      }}
+    />
+  );
+}
+
+/** Badge number for a sidebar folder: inbox shows unread, the rest show totals. */
+function folderBadge(folders: ApiFolders | null, key: string): number {
+  if (!folders) return 0;
+  if (key === 'starred') return folders.starred;
+  const found = folders.items.find(item => item.key === key);
+  if (!found) return 0;
+  return key === 'inbox' ? found.unread : found.count;
+}
+
+function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
+  const path = usePathname();
+  const screen = shellScreenFromPath(path);
+  const [folder, setFolder] = useState('inbox');
+  /** Active plus-addressing category (tag); null shows the plain folder. */
+  const [category, setCategory] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [folders, setFolders] = useState<ApiFolders | null>(null);
+  const [mailTags, setMailTags] = useState<ApiMailTags | null>(null);
+  const [compose, setCompose] = useState(false);
+  const [composeTitle, setComposeTitle] = useState('New message');
+  const [mailVersion, setMailVersion] = useState(0);
+  const [to, setTo] = useState('');
+  const [cc, setCc] = useState('');
+  const [bcc, setBcc] = useState('');
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+  /** Draft row being edited; null for a brand-new message. */
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  // Command palette (⌘K / Ctrl+K): real actions, filtered locally.
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  const [paletteIndex, setPaletteIndex] = useState(0);
+  const paletteInputRef = useRef<HTMLInputElement | null>(null);
+  // Real accounts from GET /api/accounts: the topbar switcher and the acting
+  // account (signed `morrow_account` cookie) the mail screens read.
+  const [accounts, setAccounts] = useState<ApiAccounts | null>(null);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+
+  const adminAllowed = canUseAdmin(me.role) || accounts?.currentPermission === 'manage';
+  const initials = me.email.trim().slice(0, 2).toUpperCase() || '··';
+  const currentAccount = accounts?.items.find(item => item.id === accounts.current) ?? null;
+  const topbarEmail = currentAccount?.email ?? me.email;
+  const workspace = useMemo(
+    () => (adminAllowed ? WORKSPACE : WORKSPACE.filter(item => item.path !== '/admin')),
+    [adminAllowed],
+  );
+  /** Folders this session may see: a folder-scoped grant gets a shorter list. */
+  const visibleMailNav = useMemo(
+    () =>
+      MAIL_NAV.filter(item => {
+        if (!folders?.restricted) return true;
+        if (item.key === 'starred') return false;
+        return folders.items.some(entry => entry.key === item.key);
+      }),
+    [folders],
+  );
+  /**
+   * Categories are an Inbox view (plus-addressing tags), so a folder-scoped
+   * grantee sees them only when the grant actually covers the Inbox. Waiting for
+   * the folder list avoids flashing the section for a grant that excludes it.
+   * The whole section hides when there are no tags.
+   */
+  const categories = useMemo(
+    () => (folders !== null && folderIsVisible(folders, 'inbox') && mailTags ? mailTags.items : []),
+    [folders, mailTags],
+  );
+
+  // Real sidebar counts. Refetched after every mail action (MailScreen pokes
+  // `refreshFolders`) and after a send, so the badges never go stale.
+  const refreshFolders = useCallback(async () => {
+    const data = await fetchFolders();
+    if (data) setFolders(data);
+  }, []);
+
+  /** Plus-addressing categories for the sidebar and the palette. */
+  const refreshTags = useCallback(async () => {
+    const data = await fetchMailTags();
+    if (data) setMailTags(data);
+  }, []);
+
+  // Account list + per-account counts. Refetched after mail actions too, so the
+  // switcher's counts never tell a stale story.
+  const refreshAccounts = useCallback(async () => {
+    const data = await fetchAccounts();
+    if (data) setAccounts(data);
+  }, []);
+
+  useEffect(() => {
+    void refreshAccounts();
+  }, [refreshAccounts, mailVersion]);
+
+  useEffect(() => {
+    if (screen !== 'mail') return;
+    void refreshFolders();
+    void refreshTags();
+  }, [screen, mailVersion, refreshFolders, refreshTags]);
+
+  /** Switches the acting account (server sets the signed cookie) and reloads mail. */
+  async function handleSwitchAccount(id: string): Promise<void> {
+    if (switching) return;
+    setSwitcherOpen(false);
+    if (id === accounts?.current) return;
+    setSwitching(true);
+    setSwitchError(null);
+    const result = await selectMailAccount(id);
+    setSwitching(false);
+    if (!result.ok) {
+      setSwitchError(result.message);
+      setSwitcherOpen(true);
+      return;
+    }
+    setAccounts(current =>
+      current ? {...current, current: result.data.current} : current,
+    );
+    setFolder('inbox');
+    setCategory(null);
+    // Categories belong to the acting account: never show the old one's tags.
+    setMailTags(null);
+    if (screen !== 'mail') navigate('/mail');
+    setMailVersion(value => value + 1);
+    void refreshFolders();
+    void refreshTags();
+    void refreshAccounts();
+  }
+
+  // Stable identity: MailScreen uses this in an effect dependency list.
+  // Refreshes the sidebar badges, the category unread dots and the switcher's
+  // per-account counts.
+  const notifyFoldersChanged = useCallback(() => {
+    void refreshFolders();
+    void refreshTags();
+    void refreshAccounts();
+  }, [refreshFolders, refreshTags, refreshAccounts]);
+
+  /** Opens the palette fresh (empty query, first row selected). */
+  function openPalette(): void {
+    setPaletteQuery('');
+    setPaletteIndex(0);
+    setPaletteOpen(true);
+    // The palette is a modal surface: no point keeping a dropdown under it.
+    setMenuOpen(false);
+    setSwitcherOpen(false);
+  }
+
+  // Every palette row is a real action over current state: folders visible to
+  // this session, the account switcher's mailboxes, and the role-gated routes.
+  // Folders and mailboxes are therefore never listed when the backend says no.
+  const paletteActions: PaletteAction[] = [
+    {
+      id: 'compose',
+      group: 'Actions',
+      label: 'Compose new message',
+      icon: SquarePen,
+      keywords: 'write new mail draft',
+      run: () => openCompose(),
+    },
+  ];
+  for (const item of visibleMailNav) {
+    const badge = folderBadge(folders, item.key);
+    paletteActions.push({
+      id: `folder-${item.key}`,
+      group: 'Mail',
+      label: `Open ${item.label}`,
+      icon: item.icon,
+      hint: badge > 0 ? String(badge) : undefined,
+      keywords: 'folder go mail',
+      run: () => openFolder(item.key),
+    });
+  }
+  // Categories come from the same GET /api/mail/tags list as the sidebar, so a
+  // row can never point at a tag the server no longer reports.
+  for (const item of categories) {
+    paletteActions.push({
+      id: `category-${item.tag}`,
+      group: 'Categories',
+      label: `Open category ${item.tag}`,
+      icon: Tag,
+      hint: item.count > 0 ? String(item.count) : undefined,
+      keywords: `category categories label tag plus addressing ${item.tag}${
+        item.unread > 0 ? ` ${item.unread} unread` : ''
+      }`,
+      run: () => openCategory(item.tag),
+    });
+  }
+  paletteActions.push(
+    {
+      id: 'go-mail',
+      group: 'Go to',
+      label: 'Mail',
+      icon: Mail,
+      hint: '/mail',
+      keywords: 'inbox home',
+      run: () => navigate('/mail'),
+    },
+    {
+      id: 'go-calendar',
+      group: 'Go to',
+      label: 'Calendar',
+      icon: Calendar,
+      hint: '/calendar',
+      keywords: 'events month',
+      run: () => navigate('/calendar'),
+    },
+    {
+      id: 'go-booking',
+      group: 'Go to',
+      label: 'Booking page',
+      icon: CalendarClock,
+      hint: '/booking',
+      keywords: 'public slots schedule',
+      run: () => navigate('/booking'),
+    },
+    {
+      id: 'go-settings',
+      group: 'Go to',
+      label: 'Account settings',
+      icon: Settings,
+      hint: '/settings',
+      keywords: 'profile password app passwords preferences',
+      run: () => navigate('/settings'),
+    },
+  );
+  if (adminAllowed) {
+    paletteActions.push(
+      {
+        id: 'go-admin',
+        group: 'Go to',
+        label: 'Admin',
+        icon: ShieldCheck,
+        hint: '/admin',
+        keywords: 'admin mailboxes domains',
+        run: () => navigate('/admin'),
+      },
+      {
+        id: 'go-admin-accounts',
+        group: 'Go to',
+        label: 'Admin · Accounts',
+        icon: Users,
+        hint: '/admin/accounts',
+        keywords: 'users invites reset password accounts',
+        run: () => navigate('/admin/accounts'),
+      },
+    );
+  }
+  if (accounts?.canSwitch) {
+    for (const account of accounts.items) {
+      if (account.id === accounts.current) continue;
+      paletteActions.push({
+        id: `switch-${account.id}`,
+        group: 'Mailboxes',
+        label: `Switch to ${account.email}`,
+        icon: Mailbox,
+        hint: account.role,
+        keywords: 'mailbox account acting',
+        run: () => void handleSwitchAccount(account.id),
+      });
+    }
+  }
+  paletteActions.push({
+    id: 'logout',
+    group: 'Account',
+    label: 'Log out',
+    icon: LogOut,
+    keywords: 'sign out exit',
+    run: () => void handleLogout(),
+  });
+
+  const paletteFilter = paletteQuery.trim().toLowerCase();
+  const filteredPaletteActions =
+    paletteFilter.length === 0
+      ? paletteActions
+      : paletteActions.filter(action =>
+          `${action.group} ${action.label} ${action.hint ?? ''} ${action.keywords ?? ''}`
+            .toLowerCase()
+            .includes(paletteFilter),
+        );
+  // The filter can shrink the list under the selected index; clamp defensively.
+  const paletteActiveIndex = Math.min(
+    paletteIndex,
+    Math.max(0, filteredPaletteActions.length - 1),
+  );
+
+  /** Closes the palette and runs one row. */
+  function runPaletteAction(action: PaletteAction | undefined): void {
+    if (!action) return;
+    setPaletteOpen(false);
+    setPaletteQuery('');
+    setPaletteIndex(0);
+    action.run();
+  }
+
+  /** Palette-local keys: the input keeps focus while arrows move the selection. */
+  function onPaletteKey(event: ReactKeyboardEvent<HTMLInputElement>): void {
+    const count = filteredPaletteActions.length;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (count > 0) setPaletteIndex((paletteActiveIndex + 1) % count);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (count > 0) setPaletteIndex((paletteActiveIndex - 1 + count) % count);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      runPaletteAction(filteredPaletteActions[paletteActiveIndex]);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setPaletteOpen(false);
+    }
+  }
+
+  // Focus the palette input as soon as it opens.
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const timer = window.setTimeout(() => paletteInputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, [paletteOpen]);
+
+  // Keep the selected row in view while arrows move through a long list.
+  useEffect(() => {
+    if (!paletteOpen) return;
+    document
+      .getElementById(`palette-item-${paletteActiveIndex}`)
+      ?.scrollIntoView({block: 'nearest'});
+  }, [paletteOpen, paletteActiveIndex]);
+
+  // Unknown paths and "/" go to the inbox; hidden screens fall back too.
+  useEffect(() => {
+    if (path === '/' || path === '') navigate('/mail');
+    if (!adminAllowed && path.startsWith('/admin')) navigate('/mail');
+  }, [path, adminAllowed]);
+
+  // Close the account menu / mailbox switcher on any click outside it.
+  useEffect(() => {
+    if (!menuOpen && !switcherOpen) return;
+    const close = () => {
+      setMenuOpen(false);
+      setSwitcherOpen(false);
+    };
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [menuOpen, switcherOpen]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      // ⌘K / Ctrl+K is a shell-level shortcut: it must work everywhere, and it
+      // works even while a text field has focus.
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (paletteOpen) {
+          setPaletteOpen(false);
+        } else {
+          openPalette();
+        }
+        return;
+      }
+      // Escape always closes the palette, even if focus left the input.
+      if (event.key === 'Escape' && paletteOpen) {
+        setPaletteOpen(false);
+        return;
+      }
+      // While the palette is open its input owns arrows/Enter/Escape.
+      if (paletteOpen) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (event.key === 'm') navigate('/mail');
+      if (event.key === 'c') navigate('/calendar');
+      if (event.key === 'b') navigate('/booking');
+      if (event.key === 'a' && adminAllowed) navigate('/admin');
+      if (event.key === '/') {
+        event.preventDefault();
+        document.getElementById('mm-search')?.focus();
+      }
+      if (event.key === 'Escape') {
+        setCompose(false);
+        setMenuOpen(false);
+        setSwitcherOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [adminAllowed, paletteOpen]);
+
+  async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setMenuOpen(false);
+    await onLogout();
+  }
+
+  // In the admin section, highlight the sub-page that is actually open.
+  const adminTab = path.startsWith('/admin/accounts')
+    ? 'Accounts'
+    : path.startsWith('/admin/domains')
+      ? 'Domains'
+      : 'Mailboxes';
+
+  /**
+   * Opens the composer. Reply/Forward from the reader hand over a prefill
+   * {to, subject, body}; without one the composer starts blank. The quoted
+   * original is already plain text in `body` ("> " lines), so the send flow
+   * below does not need a separate HTML variant.
+   */
+  function openCompose(prefill?: ComposePrefill): void {
+    setComposeTitle(prefill?.title ?? 'New message');
+    setTo(prefill?.to ?? '');
+    setCc('');
+    setBcc('');
+    setSubject(prefill?.subject ?? '');
+    setBody(prefill?.body ?? '');
+    setDraftId(null);
+    setCompose(true);
+  }
+
+  /**
+   * Opens a saved draft from the Drafts folder. The composer gets every field
+   * plus the row id, so autosave updates that draft and a send deletes it.
+   */
+  function openComposeDraft(prefill: ComposeDraftPrefill): void {
+    setComposeTitle(prefill.title ?? 'Draft');
+    setTo(prefill.to);
+    setCc(prefill.cc);
+    setBcc(prefill.bcc);
+    setSubject(prefill.subject);
+    setBody(prefill.body);
+    setDraftId(prefill.draftId);
+    setCompose(true);
+  }
+
+  /** Plain folder view: a folder click always drops any category filter. */
+  function openFolder(key: string): void {
+    setCategory(null);
+    setFolder(key);
+    if (screen !== 'mail') navigate('/mail');
+  }
+
+  /**
+   * Opens one plus-addressing category: the Inbox narrowed to that tag. Tags
+   * are an Inbox feature, so the folder always returns to Inbox.
+   */
+  function openCategory(tag: string): void {
+    setCategory(tag);
+    setFolder('inbox');
+    if (screen !== 'mail') navigate('/mail');
+  }
+
+  /** Clears the category filter (chip ×); the folder stays where it is. */
+  function clearCategory(): void {
+    setCategory(null);
+  }
+
+  // Palette rows with a group header whenever the group changes. Built from the
+  // same filtered list the keyboard handler walks, so indexes stay in sync.
+  const paletteRows: ReactNode[] = [];
+  let lastPaletteGroup = '';
+  filteredPaletteActions.forEach((action, index) => {
+    if (action.group !== lastPaletteGroup) {
+      paletteRows.push(
+        <div className="pal-sect" role="presentation" key={`group-${action.group}`}>
+          {action.group}
+        </div>,
+      );
+      lastPaletteGroup = action.group;
+    }
+    paletteRows.push(
+      <button
+        key={action.id}
+        id={`palette-item-${index}`}
+        type="button"
+        role="option"
+        aria-selected={index === paletteActiveIndex}
+        className={`pal-item${index === paletteActiveIndex ? ' on' : ''}`}
+        onMouseEnter={() => setPaletteIndex(index)}
+        onClick={() => runPaletteAction(action)}>
+        <span className="pal-ic">
+          <action.icon size={15} strokeWidth={1.7} aria-hidden />
+        </span>
+        <span className="pal-label">{action.label}</span>
+        {action.hint ? <span className="pal-hint">{action.hint}</span> : null}
+      </button>,
+    );
+  });
+
+  return (
+    <div className="app">
+      {screen !== 'booking' && (
+        <header className="topbar">
+          <button className="brand" onClick={() => navigate('/mail')}>
+            <span className="logo" />
+            <span>Morrow</span>
+          </button>
+          <div style={{position: 'relative'}}>
+            <button
+              className="mb-switch"
+              title={accounts ? `Mailbox: ${topbarEmail} (switch account)` : 'Mailbox'}
+              aria-haspopup="listbox"
+              aria-expanded={switcherOpen}
+              disabled={switching}
+              onClick={event => {
+                event.stopPropagation();
+                setMenuOpen(false);
+                setSwitchError(null);
+                setSwitcherOpen(open => !open);
+              }}>
+              <b>{topbarEmail}</b>
+              {currentAccount && currentAccount.counts.unread > 0 ? (
+                <span style={{color: 'var(--ink3)'}}>{currentAccount.counts.unread} unread</span>
+              ) : null}
+              <span style={{color: 'var(--ink3)', display: 'inline-flex'}}>
+                {switching ? (
+                  '…'
+                ) : (
+                  <ChevronDown size={14} strokeWidth={1.7} aria-hidden />
+                )}
+              </span>
+            </button>
+            {switcherOpen && accounts ? (
+              <div
+                role="listbox"
+                onClick={event => event.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  top: 36,
+                  width: 320,
+                  zIndex: 30,
+                  background: 'var(--surface)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 12,
+                  boxShadow: '0 12px 32px rgba(0,0,0,.10)',
+                  padding: 8,
+                }}>
+                <div
+                  style={{
+                    fontSize: 10,
+                    letterSpacing: '.12em',
+                    textTransform: 'uppercase',
+                    color: 'var(--ink3)',
+                    fontWeight: 700,
+                    padding: '6px 8px',
+                  }}>
+                  Mailboxes
+                </div>
+                {accounts.items.length === 0 ? (
+                  <div style={{padding: '6px 8px', fontSize: 12, color: 'var(--ink3)'}}>
+                    No mailboxes yet. Create one in Admin.
+                  </div>
+                ) : null}
+                {accounts.items.map(account => {
+                  const active = account.id === accounts.current;
+                  const selectable =
+                    !account.disabled && (accounts.canSwitch || account.id === accounts.sessionAccount);
+                  return (
+                    <button
+                      key={account.id}
+                      role="option"
+                      aria-selected={active}
+                      disabled={!selectable || switching}
+                      onClick={() => void handleSwitchAccount(account.id)}
+                      style={{
+                        display: 'flex',
+                        width: '100%',
+                        alignItems: 'center',
+                        gap: 9,
+                        padding: '8px',
+                        borderRadius: 8,
+                        textAlign: 'left',
+                        background: active ? '#E9E9EC' : 'transparent',
+                        opacity: selectable ? 1 : 0.45,
+                        cursor: selectable ? 'pointer' : 'default',
+                      }}>
+                      <span className="avatar" style={{width: 26, height: 26, fontSize: 10}}>
+                        {account.email.trim().slice(0, 2).toUpperCase() || '··'}
+                      </span>
+                      <span style={{minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 2}}>
+                        <span
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: active ? 700 : 600,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}>
+                          {account.email}
+                        </span>
+                        <span style={{fontSize: 10.5, color: 'var(--ink3)'}}>
+                          {account.role}
+                          {account.disabled ? ' · disabled' : ''} · {account.counts.messages}{' '}
+                          messages
+                          {account.counts.unread > 0 ? ` · ${account.counts.unread} unread` : ''}
+                        </span>
+                      </span>
+                      {active ? (
+                        <Check
+                          size={14}
+                          strokeWidth={1.7}
+                          aria-hidden
+                          style={{flex: 'none'}}
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+                {!accounts.canSwitch ? (
+                  <div style={{padding: '4px 8px', fontSize: 10.5, color: 'var(--ink3)'}}>
+                    Your role only sees its own mailbox.
+                  </div>
+                ) : null}
+                {switchError ? (
+                  <div style={{padding: '4px 8px', fontSize: 10.5, color: 'var(--error)'}}>
+                    {switchError}
+                  </div>
+                ) : null}
+                <div style={{height: 1, background: 'var(--line2)', margin: '6px 0'}} />
+                <div style={{padding: '2px 8px 6px', fontSize: 10.5, color: 'var(--ink3)'}}>
+                  Signed in as {me.email} · {me.role}
+                </div>
+              </div>
+            ) : null}
+          </div>
+          {/* Search exists only where it can actually search: the mail list. */}
+          {screen === 'mail' ? (
+            <div className="search">
+              <Search size={15} strokeWidth={1.7} aria-hidden />
+              <input
+                id="mm-search"
+                value={query}
+                onChange={event => {
+                  setQuery(event.target.value);
+                }}
+                placeholder="Search mail"
+              />
+              <span className="kbd">/</span>
+            </div>
+          ) : null}
+          <div className="spacer" />
+          <button
+            className="btn ghost sm"
+            title="Command palette (⌘K)"
+            aria-haspopup="dialog"
+            aria-expanded={paletteOpen}
+            onClick={() => openPalette()}>
+            <Command size={14} strokeWidth={1.7} aria-hidden />
+            K
+          </button>
+
+          <div style={{position: 'relative'}}>
+            <button
+              className="avatar"
+              title={me.email}
+              aria-label={`Cont: ${me.email}`}
+              aria-expanded={menuOpen}
+              onClick={event => {
+                event.stopPropagation();
+                setSwitcherOpen(false);
+                setMenuOpen(open => !open);
+              }}>
+              {initials}
+            </button>
+            {menuOpen && (
+              <div
+                onClick={event => event.stopPropagation()}
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  top: 34,
+                  width: 224,
+                  zIndex: 30,
+                  background: 'var(--surface)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 12,
+                  boxShadow: '0 12px 32px rgba(0,0,0,.10)',
+                  padding: 8,
+                }}>
+                <div style={{padding: '6px 8px 8px'}}>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      fontWeight: 650,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}>
+                    {me.email}
+                  </div>
+                  <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 2}}>Role: {me.role}</div>
+                </div>
+                <div style={{height: 1, background: 'var(--line2)', margin: '0 0 6px'}} />
+                <button
+                  className="btn ghost sm"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigate('/settings');
+                  }}
+                  style={{width: '100%', justifyContent: 'flex-start', marginBottom: 2}}>
+                  <Settings size={14} strokeWidth={1.7} aria-hidden />
+                  Account settings
+                </button>
+                <button
+                  className="btn ghost sm"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogout()}
+                  style={{width: '100%', justifyContent: 'flex-start'}}>
+                  <LogOut size={14} strokeWidth={1.7} aria-hidden />
+                  {loggingOut ? 'Logging out…' : 'Log out'}
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+      )}
+
+      {screen === 'booking' ? (
+        <BookingScreen onBack={() => navigate('/mail')} />
+      ) : (
+        <div className="body">
+          <aside className="side">
+            {screen === 'mail' && (
+              <button className="compose" onClick={() => openCompose()}>
+                <SquarePen size={15} strokeWidth={1.7} aria-hidden />
+                Compose
+              </button>
+            )}
+            {screen !== 'mail' && (
+              <div className="nav" onClick={() => navigate('/mail')}>
+                <span className="ic">
+                  <ArrowLeft size={15} strokeWidth={1.7} aria-hidden />
+                </span>
+                Back to mail
+              </div>
+            )}
+
+            {screen === 'mail' && (
+              <>
+                {visibleMailNav.map(item => {
+                  const badge = folderBadge(folders, item.key);
+                  // A category is an Inbox view of its own: do not light up Inbox too.
+                  const active = folder === item.key && !(item.key === 'inbox' && category !== null);
+                  return (
+                    <div
+                      key={item.key}
+                      className={`nav${active ? ' on' : ''}`}
+                      onClick={() => openFolder(item.key)}>
+                      <span className="ic">
+                        <item.icon size={15} strokeWidth={1.7} aria-hidden />
+                      </span>
+                      {item.label}
+                      {badge > 0 ? <span className="cnt">{badge}</span> : null}
+                    </div>
+                  );
+                })}
+              </>
+            )}
+
+            {/* Plus-addressing categories: hidden while the account has no tags
+                or a folder-scoped grant leaves the Inbox out. */}
+            {screen === 'mail' && categories.length > 0 && (
+              <>
+                <div className="sect">Categories</div>
+                {category !== null ? (
+                  <div
+                    className="nav"
+                    title="Clear the category filter and show the whole Inbox"
+                    onClick={() => openFolder('inbox')}>
+                    <span className="ic">
+                      <Mail size={15} strokeWidth={1.7} aria-hidden />
+                    </span>
+                    All mail
+                  </div>
+                ) : null}
+                {categories.map(item => {
+                  const active = category === item.tag;
+                  return (
+                    <div
+                      key={item.tag}
+                      className={`nav${active ? ' on' : ''}`}
+                      title={`${item.count} tagged message${item.count === 1 ? '' : 's'}${
+                        item.unread > 0 ? ` · ${item.unread} unread` : ''
+                      }`}
+                      onClick={() => openCategory(item.tag)}>
+                      <span className="ic">
+                        <Tag size={15} strokeWidth={1.7} aria-hidden />
+                      </span>
+                      <span className="cat-label">{item.tag}</span>
+                      {item.count > 0 ? <span className="cnt">{item.count}</span> : null}
+                      {item.unread > 0 ? (
+                        <span className="cat-dot" aria-label={`${item.unread} unread`} />
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </>
+            )}
+
+            {screen !== 'mail' && (
+              <>
+                <div className="sect">
+                  {screen === 'admin' || screen === 'accountsAdmin'
+                    ? 'Admin'
+                    : screen === 'settings'
+                      ? 'Settings'
+                      : 'Calendar'}
+                </div>
+                {screen === 'admin' || screen === 'accountsAdmin' ? (
+                  ADMIN_NAV.map(item => (
+                    <div
+                      key={item.label}
+                      className={`nav${adminTab === item.label ? ' on' : ''}`}
+                      onClick={() => navigate(item.path)}>
+                      <span className="ic">
+                        <item.icon size={15} strokeWidth={1.7} aria-hidden />
+                      </span>
+                      {item.label}
+                    </div>
+                  ))
+                ) : screen === 'settings' ? (
+                  <div className="nav on">
+                    <span className="ic">
+                      <Settings size={15} strokeWidth={1.7} aria-hidden />
+                    </span>
+                    Account settings
+                  </div>
+                ) : (
+                  CALENDAR_NAV.map(item => (
+                    <div
+                      key={item.path}
+                      className={`nav${path === item.path ? ' on' : ''}`}
+                      onClick={() => navigate(item.path)}>
+                      <span className="ic">
+                        <item.icon size={15} strokeWidth={1.7} aria-hidden />
+                      </span>
+                      {item.label}
+                    </div>
+                  ))
+                )}
+              </>
+            )}
+
+            <div className="sect">Workspace</div>
+            {workspace.map(item => {
+              // /admin is active for every admin sub-page (Accounts included).
+              const active =
+                item.path === '/mail'
+                  ? screen === 'mail'
+                  : path === item.path || path.startsWith(`${item.path}/`);
+              return (
+                <div
+                  key={item.path}
+                  className={`nav${active ? ' on' : ''}`}
+                  onClick={() => navigate(item.path)}>
+                  <span className="ic">
+                    <item.icon size={15} strokeWidth={1.7} aria-hidden />
+                  </span>
+                  {item.label}
+                </div>
+              );
+            })}
+          </aside>
+
+          {screen === 'mail' && (
+            <MailScreen
+              folder={folder}
+              query={query}
+              category={category}
+              version={mailVersion}
+              accountId={accounts?.current ?? null}
+              accountEmail={currentAccount?.email ?? me.email}
+              onFoldersChanged={notifyFoldersChanged}
+              onClearCategory={clearCategory}
+              onCompose={openCompose}
+              onOpenDraft={openComposeDraft}
+            />
+          )}
+          {screen === 'calendar' && <CalendarScreen />}
+          {screen === 'admin' && (path.startsWith('/admin/domains') ? <DomainsScreen /> : <AdminScreen />)}
+          {screen === 'settings' && <SettingsScreen onSignOut={onLogout} />}
+          {screen === 'accountsAdmin' && <AccountsAdminScreen />}
+        </div>
+      )}
+
+      <ComposeDialog
+        open={compose}
+        title={composeTitle}
+        to={to}
+        cc={cc}
+        bcc={bcc}
+        subject={subject}
+        body={body}
+        draftId={draftId ?? undefined}
+        onClose={() => {
+          setCompose(false);
+          setDraftId(null);
+        }}
+        onSent={() => setMailVersion(v => v + 1)}
+        onDraftsChanged={() => {
+          // A draft was saved/updated/deleted: refresh the list and its badge.
+          setMailVersion(v => v + 1);
+          notifyFoldersChanged();
+        }}
+      />
+
+      {/* Command palette: ⌘K / Ctrl+K, or the topbar button. */}
+      {paletteOpen ? (
+        <div
+          className="palette-overlay"
+          role="presentation"
+          onMouseDown={() => setPaletteOpen(false)}>
+          <div
+            className="palette"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Command palette"
+            onMouseDown={event => event.stopPropagation()}>
+            <div className="pal-inputrow">
+              <span className="pal-key">
+                <Command size={13} strokeWidth={1.7} aria-hidden />
+              </span>
+              <input
+                ref={paletteInputRef}
+                value={paletteQuery}
+                onChange={event => {
+                  setPaletteQuery(event.target.value);
+                  setPaletteIndex(0);
+                }}
+                onKeyDown={onPaletteKey}
+                placeholder="Type a command or search…"
+                aria-label="Command palette search"
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <span className="kbd">esc</span>
+            </div>
+            <div className="pal-list" role="listbox" aria-label="Commands">
+              {paletteRows.length === 0 ? (
+                <div className="pal-empty">No matching commands.</div>
+              ) : (
+                paletteRows
+              )}
+            </div>
+            <div className="pal-foot">
+              <span>↑↓ navigate</span>
+              <span>↵ run</span>
+              <span>esc close</span>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

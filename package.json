@@ -1,0 +1,15 @@
+{
+  "name": "morrow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Morrow: self-hosted mail, calendar, booking and admin — one codebase, deployed to a VPS or to Cloudflare Workers.",
+  "type": "module",
+  "scripts": {
+    "ship": "node scripts/ship.mjs",
+    "ship:vps": "node scripts/ship.mjs vps",
+    "ship:worker": "node scripts/ship.mjs worker"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Morrow — design sandbox</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#F2F2F3; --surface:#FFFFFF; --muted:#F7F7F8; --line:#E7E7E9; --line2:#F0F0F1;
+  --ink:#141414; --ink2:#5C5C5C; --ink3:#8A8A8E; --ink4:#C4C4C9;
+  --accent:#141414; --on-accent:#FFFFFF;
+  --info:#0074E2; --success:#198100; --warning:#FFCE2F; --error:#C9303A;
+  --radius:24px; --gap:6px; --row:68px; --listw:340px; --pad:12px;
+  --shadow:0 1px 2px rgba(0,0,0,.04), 0 1px 1px rgba(0,0,0,.03);
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font-family:Figtree,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;
+  font-size:14px; -webkit-font-smoothing:antialiased;
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+input{font:inherit}
+
+/* ---------- app chrome ---------- */
+.app{height:100%;display:flex;flex-direction:column;background:var(--surface)}
+.topbar{height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--surface)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:750;letter-spacing:-.02em;font-size:15px}
+.logo{width:24px;height:24px;border-radius:8px;background:var(--accent);position:relative;flex:none}
+.logo::after{content:"";position:absolute;inset:7px 6px;border:1.5px solid var(--on-accent);border-radius:2px;border-top-width:4px}
+.mb-switch{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--ink2);background:var(--surface)}
+.mb-switch b{color:var(--ink);font-weight:600}
+.search{flex:1;max-width:420px;display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--muted);color:var(--ink3)}
+.search input{flex:1;border:0;background:none;outline:none;color:var(--ink);font-size:13px}
+.search input::placeholder{color:var(--ink3)}
+.kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--ink3);background:var(--surface)}
+.spacer{flex:1}
+.btn{height:32px;padding:0 12px;border-radius:8px;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px;border:1px solid transparent}
+.btn.primary{background:var(--accent);color:var(--on-accent)}
+.btn.secondary{background:var(--surface);border-color:#DBDBDE}
+.btn.ghost{color:var(--ink2)}
+.btn.sm{height:28px;padding:0 10px;font-size:12px}
+.avatar{width:28px;height:28px;border-radius:50%;background:#E9EEF7;color:#33507A;display:grid;place-items:center;font-size:11px;font-weight:700;flex:none}
+
+.body{flex:1;display:flex;min-height:0}
+.side{width:216px;flex:none;background:var(--muted);border-right:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:2px}
+.compose{height:36px;border-radius:9px;background:var(--accent);color:var(--on-accent);display:flex;align-items:center;gap:8px;padding:0 12px;font-weight:650;font-size:13px;margin-bottom:10px}
+.nav{height:34px;display:flex;align-items:center;gap:9px;padding:0 10px;border-radius:8px;font-size:13px;color:var(--ink2);cursor:pointer}
+.nav:hover{background:#EDEDEF}
+.nav.on{background:#E9E9EC;color:var(--ink);font-weight:650}
+.nav .ic{width:14px;height:14px;border-radius:4px;background:#D6D6DA;flex:none}
+.nav.on .ic{background:var(--accent)}
+.nav .cnt{margin-left:auto;font-size:11px;color:var(--ink3)}
+.nav.on .cnt{color:var(--ink)}
+.sect{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);font-weight:700;margin:12px 10px 4px}
+
+/* ---------- mail list ---------- */
+.list{width:var(--listw);flex:none;display:flex;flex-direction:column;border-right:1px solid var(--line);min-width:0;background:var(--surface)}
+.listhead{height:48px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line2)}
+.ltitle{font-size:14px;font-weight:700;letter-spacing:-.01em}
+.count{font-size:11px;font-weight:600;padding:2px 7px;border-radius:6px;background:#F0F0F1;color:var(--ink2)}
+.filter{margin-left:auto;font-size:12px;color:var(--ink2);border:1px solid var(--line);border-radius:7px;height:28px;padding:0 9px;display:flex;align-items:center;gap:5px;background:var(--surface)}
+.cards{flex:1;overflow:auto;padding:10px}
+.mailcard{display:flex;gap:11px;padding:11px 12px;background:var(--surface);border-radius:var(--radius);border:1px solid var(--line);box-shadow:var(--shadow);margin-bottom:var(--gap);cursor:pointer;min-height:var(--row);align-items:flex-start}
+.mailcard:hover{background:#F6F6F8;border-color:#EDEDEF}
+.mailcard.sel, .mailcard.unread.sel{background:#E9E9EC;border-color:#E2E2E6;box-shadow:none}
+.mailcard.unread:not(.sel){background:#FFFFFF}
+.mailcard .av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:700;flex:none;margin-top:2px}
+.meta{flex:1;min-width:0}
+.who{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;font-weight:600;color:var(--ink)}
+.mailcard.unread .who{font-weight:750}
+.tm{font-size:11px;color:var(--ink3);font-weight:500;flex:none}
+.subj{font-size:12.5px;color:var(--ink);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.prev{font-size:11.5px;color:var(--ink3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--info);margin-top:6px;flex:none}
+.mailcard .tags{display:flex;gap:4px;margin-top:6px}
+.tag{font-size:10px;font-weight:600;padding:1px 6px;border-radius:5px;background:#F0F0F1;color:var(--ink2)}
+
+/* rows mode (for comparison) */
+.cards.rows{padding:0}
+.cards.noborder .mailcard{border-color:transparent;box-shadow:none}
+.cards.noborder .mailcard.sel{border-color:transparent;background:#E9E9EC}
+.cards.rows .mailcard{border-radius:0;border:0;border-bottom:1px solid var(--line2);box-shadow:none;margin:0;padding:12px 14px;background:var(--surface)}
+.cards.rows .mailcard.sel{background:#ECECEF;box-shadow:none}
+
+/* ---------- reader ---------- */
+.reader{flex:1;min-width:0;display:flex;flex-direction:column;padding:18px 24px;gap:10px;overflow:auto}
+.rtool{display:flex;align-items:center;gap:6px}
+.iconbtn{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);display:grid;place-items:center;color:var(--ink2);font-size:12px}
+.rsubj{font-size:19px;font-weight:750;letter-spacing:-.02em;line-height:1.2;margin-top:4px}
+.rmeta{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--ink2)}
+.rmeta b{color:var(--ink)}
+.hr{height:1px;background:var(--line2);margin:6px 0}
+.p{height:7px;border-radius:4px;background:#EDEDEF;margin-bottom:9px}
+.attach{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:12px;max-width:360px}
+.attach .file{width:28px;height:32px;border-radius:5px;background:#F0F0F1;flex:none}
+.attach .nm{font-size:12px;font-weight:600}
+.attach .sz{font-size:11px;color:var(--ink3)}
+
+/* ---------- agent ---------- */
+.agent{width:280px;flex:none;border-left:1px dashed #C9D6F0;background:#FAFBFF;padding:14px;display:flex;flex-direction:column;gap:9px;min-width:0}
+.agent .h{display:flex;justify-content:space-between;font-size:13px;font-weight:750;color:#1E3A8A}
+.agent .h span:last-child{font-weight:500;color:var(--ink3)}
+.bub{border-radius:10px;padding:8px 10px;font-size:12px;line-height:1.4}
+.bub.u{background:#E8EFFE;color:#1E3A8A;align-self:flex-end;max-width:88%}
+.bub.a{background:var(--surface);border:1px solid #DCE6FA;color:var(--ink2)}
+.bub .act{color:#1D4ED8;font-weight:650;margin-top:5px}
+.agent .inp{margin-top:auto;height:34px;border:1px solid #DCE6FA;border-radius:9px;background:var(--surface);display:flex;align-items:center;padding:0 10px;font-size:12px;color:var(--ink3)}
+.approve{display:flex;gap:6px;margin-top:2px}
+
+/* ---------- calendar ---------- */
+.calwrap{flex:1;min-width:0;display:flex;flex-direction:column;padding:16px 20px;gap:12px;overflow:auto}
+.calhead{display:flex;align-items:center;gap:8px}
+.calmonth{font-size:17px;font-weight:750;letter-spacing:-.02em;margin-left:6px}
+.seg{display:flex;gap:4px;margin-left:auto}
+.seg span{font-size:12px;padding:5px 9px;border-radius:7px;border:1px solid var(--line);color:var(--ink2);cursor:pointer}
+.seg span.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}
+.dow{font-size:11px;color:var(--ink3);font-weight:700;text-transform:uppercase;letter-spacing:.06em;padding:2px 4px}
+.day{min-height:96px;border-radius:var(--radius);border:1px solid var(--line);background:var(--surface);padding:7px;font-size:12px;color:var(--ink3)}
+.day.today{border-color:var(--accent)}
+.day .n{font-weight:700;color:var(--ink);font-size:12px}
+.day.today .n{background:var(--accent);color:var(--on-accent);border-radius:999px;width:20px;height:20px;display:grid;place-items:center;font-size:11px}
+.day.muted{background:#FAFAFB;color:var(--ink4)}
+.ev{margin-top:5px;font-size:10.5px;border-radius:6px;padding:3px 5px;background:#E9EEF7;color:#33507A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev.g{background:#E7F0E9;color:#355C3E}
+.ev.w{background:#FBF3DD;color:#6B563B}
+.upcoming{width:280px;flex:none;border-left:1px solid var(--line);padding:16px;background:var(--surface)}
+.upcoming h3{font-size:13px;margin:0 0 10px}
+.upcard{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+.upcard .t{font-size:12px;font-weight:650}
+.upcard .s{font-size:11px;color:var(--ink3);margin-top:3px}
+
+/* ---------- booking ---------- */
+.booking{flex:1;overflow:auto;background:var(--surface)}
+.bwrap{max-width:900px;margin:0 auto;padding:44px 24px}
+.brow{display:grid;grid-template-columns:1fr 1.05fr;gap:40px;margin-top:28px}
+.btitle{font-size:32px;font-weight:800;letter-spacing:-.035em;line-height:1.08}
+.bsub{font-size:13px;color:var(--ink2);margin-top:10px}
+.bsec{font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink3);font-weight:700;margin-top:26px}
+.days{display:flex;gap:6px;margin-top:9px}
+.days button{flex:1;height:54px;border:1px solid var(--line);border-radius:10px;background:var(--surface);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:11px;color:var(--ink3)}
+.days button b{font-size:15px;color:var(--ink)}
+.days button.on{background:var(--accent);border-color:var(--accent);color:#DADADA}
+.days button.on b{color:var(--on-accent)}
+.bcard{border:1px solid var(--line);border-radius:14px;padding:18px}
+.slots{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:8px}
+.slot{height:40px;border:1px solid var(--line);border-radius:9px;background:var(--surface);font-size:12px;color:var(--ink2)}
+.slot.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:650}
+.slot.off{color:var(--ink4);background:#FAFAFB;cursor:not-allowed}
+.confirm{width:100%;height:42px;justify-content:center;margin-top:14px}
+.small{font-size:11px;color:var(--ink3);text-align:center;margin-top:8px}
+
+/* ---------- admin ---------- */
+.admin{flex:1;min-width:0;display:flex;flex-direction:column;overflow:auto}
+.adminhead{padding:22px 26px 0;display:flex;align-items:center;gap:10px}
+.adminhead h1{font-size:22px;margin:0;letter-spacing:-.03em}
+.chips{display:flex;gap:6px;margin:14px 26px 10px}
+.chip{font-size:12px;padding:6px 10px;border-radius:7px;border:1px solid var(--line);color:var(--ink2);background:var(--surface)}
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.roster{padding:0 26px 26px;display:grid;grid-template-columns:1fr 320px;gap:16px;align-items:start}
+.mlist{display:flex;flex-direction:column;gap:var(--gap)}
+.mitem{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);box-shadow:var(--shadow)}
+.mitem .av{width:32px;height:32px;border-radius:10px}
+.mitem .nm{font-size:13px;font-weight:650}
+.mitem .ow{font-size:11.5px;color:var(--ink3);margin-top:2px}
+.mitem .right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.badge{font-size:10.5px;font-weight:650;padding:3px 7px;border-radius:6px;background:#F0F0F1;color:var(--ink2)}
+.badge.ok{background:#E7F3E3;color:#146B00}
+.badge.warn{background:#FFF6DA;color:#7A5A00}
+.badge.info{background:#E6F1FC;color:#005EAE}
+.drawer{border:1px solid var(--line);border-radius:var(--radius);padding:14px;background:var(--surface)}
+.drawer h3{font-size:13px;margin:0 0 3px}
+.rowline{display:flex;justify-content:space-between;font-size:12px;padding:6px 0;border-bottom:1px solid var(--line2)}
+.rowline span:last-child{color:var(--ink3)}
+
+/* ---------- compose modal ---------- */
+.overlay{position:fixed;inset:0;background:rgba(20,20,20,.28);display:none;align-items:flex-end;justify-content:flex-end;padding:24px;z-index:40}
+.overlay.on{display:flex}
+.composer{width:520px;max-width:100%;background:var(--surface);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.22);overflow:hidden}
+.composer .ch{background:#101014;color:#fff;padding:11px 14px;font-size:12.5px;font-weight:650;display:flex;justify-content:space-between;align-items:center}
+.composer .cb{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.f-row{display:flex;gap:10px;align-items:center;font-size:12.5px;color:var(--ink3);border-bottom:1px solid var(--line2);padding-bottom:9px}
+.f-row input{border:0;outline:none;flex:1;font-size:12.5px;color:var(--ink);background:none}
+.composer .cf{padding:10px 14px 14px;display:flex;gap:8px;align-items:center;border-top:1px solid var(--line2)}
+
+/* ---------- design panel ---------- */
+.panel-toggle{position:fixed;left:16px;bottom:16px;z-index:50;height:38px;padding:0 14px;border-radius:999px;background:var(--accent);color:var(--on-accent);font-size:12.5px;font-weight:650;box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.panel{position:fixed;top:0;right:0;bottom:0;width:320px;background:var(--surface);border-left:1px solid var(--line);transform:translateX(100%);transition:transform .18s ease;z-index:60;display:flex;flex-direction:column;box-shadow:-16px 0 40px rgba(0,0,0,.06)}
+.panel.on{transform:none}
+.panel .ph{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+.panel .ph b{font-size:13px}
+.panel .pb{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:16px}
+.ctrl label{display:flex;justify-content:space-between;font-size:12px;color:var(--ink2);margin-bottom:6px}
+.ctrl label b{color:var(--ink);font-variant-numeric:tabular-nums}
+.ctrl input[type=range]{width:100%;accent-color:var(--accent)}
+.seg2{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg2 button{flex:1;height:30px;font-size:12px;color:var(--ink2)}
+.seg2 button.on{background:var(--accent);color:var(--on-accent);font-weight:650}
+.swatches{display:flex;gap:8px}
+.swatches button{width:26px;height:26px;border-radius:8px;border:1px solid var(--line)}
+.names{display:flex;flex-wrap:wrap;gap:6px}
+.names button{font-size:11.5px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;color:var(--ink2)}
+.names button.on{border-color:var(--accent);color:var(--ink);font-weight:650}
+
+@media (max-width:900px){
+  .side, .agent, .upcoming{display:none}
+  .list{width:100%}
+  .reader{display:none}
+  .brow{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand"><span class="logo"></span><span id="brandName">Morrow</span></div>
+    <button class="mb-switch" id="mbSwitch"><span id="mbAddr">support@morrow.app</span> <span style="color:var(--ink3)">▾</span></button>
+    <div class="search">⌕ <input id="search" placeholder="Search mail, people, events"/><span class="kbd">/</span></div>
+    <div class="spacer"></div>
+    <button class="btn ghost sm">⌘K</button>
+    <div class="avatar">AT</div>
+  </header>
+
+  <div class="body">
+    <!-- ================= MAIL ================= -->
+    <aside class="side" id="sideMail">
+      <button class="compose" id="composeBtn">✎ &nbsp;Compose</button>
+      <div class="nav on" data-folder="Inbox"><span class="ic"></span>Inbox<span class="cnt">12</span></div>
+      <div class="nav" data-folder="Starred"><span class="ic"></span>Starred</div>
+      <div class="nav" data-folder="Snoozed"><span class="ic"></span>Snoozed</div>
+      <div class="nav" data-folder="Sent"><span class="ic"></span>Sent</div>
+      <div class="nav" data-folder="Drafts"><span class="ic"></span>Drafts<span class="cnt">3</span></div>
+      <div class="nav" data-folder="Archive"><span class="ic"></span>Archive</div>
+      <div class="nav" data-folder="Spam"><span class="ic"></span>Spam<span class="cnt">2</span></div>
+      <div class="nav" data-folder="Trash"><span class="ic"></span>Trash</div>
+      <div class="sect">Labels</div>
+      <div class="nav"><span class="ic"></span>Work</div>
+      <div class="nav"><span class="ic"></span>Clients</div>
+      <div class="nav"><span class="ic"></span>Newsletters</div>
+    </aside>
+
+    <section class="list" id="list">
+      <div class="listhead">
+        <span class="ltitle" id="folderTitle">Inbox</span>
+        <span class="count">12</span>
+        <button class="filter">Filter ▾</button>
+      </div>
+      <div class="cards noborder" id="cards"></div>
+    </section>
+
+    <main class="reader" id="reader"></main>
+
+    <aside class="agent">
+      <div class="h"><span>Assistant</span><span>support@</span></div>
+      <div class="bub u">Summarize this thread and draft a reply</div>
+      <div class="bub a">Ana sent the signed contract and asks for the Q1 start date.
+        <div class="act">Proposed reply · 3 sentences · Review</div></div>
+      <div class="bub a" style="color:var(--ink3)">Sending needs your approval.</div>
+      <div class="approve"><button class="btn primary sm">Approve</button><button class="btn secondary sm">Edit</button></div>
+      <div class="inp">Ask the assistant…</div>
+    </aside>
+
+    <!-- ================= CALENDAR ================= -->
+    <div id="screenCalendar" style="display:none;flex:1;min-width:0" class="body">
+      <aside class="side">
+        <div class="nav"><span class="ic"></span>Back to mail</div>
+        <div class="sect">Calendar</div>
+        <div class="nav on"><span class="ic"></span>My calendar</div>
+        <div class="nav"><span class="ic"></span>Team</div>
+        <div class="nav"><span class="ic"></span>Booking links</div>
+      </aside>
+      <div class="calwrap">
+        <div class="calhead">
+          <button class="iconbtn">‹</button><button class="btn secondary sm">Today</button><button class="iconbtn">›</button>
+          <div class="calmonth">December 2026</div>
+          <div class="seg"><span class="on">Month</span><span>Week</span><span>Day</span></div>
+          <button class="btn primary sm">+ Event</button>
+        </div>
+        <div class="grid" id="calGrid"></div>
+      </div>
+      <aside class="upcoming">
+        <h3>Upcoming</h3>
+        <div class="upcard"><div class="t">Booking · Ana Pop</div><div class="s">Thu 11 · 14:30 · 30 min</div></div>
+        <div class="upcard"><div class="t">Standup</div><div class="s">Fri 12 · 10:00 · 15 min</div></div>
+        <div class="upcard"><div class="t">Travel</div><div class="s">Sat 13 · all day</div></div>
+      </aside>
+    </div>
+
+    <!-- ================= BOOKING ================= -->
+    <div id="screenBooking" style="display:none;flex:1;min-width:0" class="booking">
+      <div class="bwrap">
+        <div class="brand"><span class="logo"></span><span id="brandName2">Morrow</span></div>
+        <div class="brow">
+          <div>
+            <div class="btitle">Book a call with Adrian</div>
+            <div class="bsub">30 min · Google Meet · Europe/Bucharest</div>
+            <div class="bsec">Pick a day</div>
+            <div class="days" id="days"></div>
+            <div class="bsec">What you get</div>
+            <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;color:var(--ink2);line-height:1.8">
+              <li>30-minute intro call</li><li>Calendar invite + reminder</li><li>Reschedule link in the email</li>
+            </ul>
+          </div>
+          <div class="bcard">
+            <div style="font-size:13px;font-weight:700" id="dayLabel">Thursday, 11 December</div>
+            <div class="slots" id="slots"></div>
+            <button class="btn primary confirm" id="confirmBtn">Confirm · Thu 11, 14:00</button>
+            <div class="small">Free cancellation up to 24h</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= ADMIN ================= -->
+    <div id="screenAdmin" style="display:none;flex:1;min-width:0" class="body">
+      <aside class="side">
+        <div class="sect" style="margin-top:0">Workspace</div>
+        <div class="nav"><span class="ic"></span>Back to mail</div>
+        <div class="sect">Admin</div>
+        <div class="nav"><span class="ic"></span>Domains</div>
+        <div class="nav on"><span class="ic"></span>Mailboxes</div>
+        <div class="nav"><span class="ic"></span>Accounts</div>
+        <div class="nav"><span class="ic"></span>Roles</div>
+        <div class="nav"><span class="ic"></span>Audit</div>
+      </aside>
+      <div class="admin">
+        <div class="adminhead"><h1>Mailboxes</h1><span class="count">5</span>
+          <div class="spacer"></div><button class="btn secondary sm">Export</button><button class="btn primary sm">+ New mailbox</button></div>
+        <div class="chips"><span class="chip on">All</span><span class="chip">Personal</span><span class="chip">Shared</span><span class="chip">Disabled</span></div>
+        <div class="roster">
+          <div class="mlist" id="mboxList"></div>
+          <aside class="drawer">
+            <div class="avatar" style="border-radius:10px">S</div>
+            <h3 style="margin-top:8px">support@morrow.app</h3>
+            <div style="font-size:11.5px;color:var(--ink3)">Shared mailbox</div>
+            <div style="display:flex;gap:6px;margin:10px 0"><span class="badge ok">Active</span><span class="badge">DKIM ok</span></div>
+            <div class="rowline"><span>Access</span><span>2 people</span></div>
+            <div class="rowline"><span>Aliases</span><span>help@, sales@</span></div>
+            <div class="rowline"><span>Created</span><span>Nov 2026</span></div>
+            <div style="display:flex;gap:8px;margin-top:14px"><button class="btn secondary sm" style="flex:1;justify-content:center">Disable</button><button class="btn sm" style="flex:1;justify-content:center;background:#C9303A;color:#fff">Delete</button></div>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- compose -->
+<div class="overlay" id="overlay">
+  <div class="composer">
+    <div class="ch"><span>New message</span><button id="closeCompose" style="color:#B9B9C0">✕</button></div>
+    <div class="cb">
+      <div class="f-row">To <input placeholder="maya@example.com"/></div>
+      <div class="f-row">Subject <input placeholder="Quick intro"/></div>
+      <div style="min-height:140px;font-size:13px;line-height:1.7;color:var(--ink)">
+        Hi Maya,<br/><br/>Quick intro to the new setup — mail, calendar and booking in one place.<br/><br/>Best,<br/>Adrian
+      </div>
+    </div>
+    <div class="cf"><button class="btn primary sm">Send</button><span style="color:var(--ink3);font-size:12px">B I U ⋯</span><div class="spacer"></div><button class="btn ghost sm">📎</button><button class="btn ghost sm">🗑</button></div>
+  </div>
+</div>
+
+<!-- design panel -->
+<button class="panel-toggle" id="panelToggle">Design</button>
+<aside class="panel" id="panel">
+  <div class="ph"><b>Design knobs</b><button id="panelClose" style="color:var(--ink3)">✕</button></div>
+  <div class="pb">
+    <div class="ctrl"><label>Nume aplicație</label>
+      <div class="names" id="names"></div>
+    </div>
+    <div class="ctrl"><label>Radius card <b id="vRadius">24</b></label>
+      <input type="range" id="radius" min="0" max="24" value="24"/></div>
+    <div class="ctrl"><label>Gap între carduri <b id="vGap">6</b></label>
+      <input type="range" id="gap" min="0" max="16" value="6"/></div>
+    <div class="ctrl"><label>Înălțime rând <b id="vRow">68</b></label>
+      <input type="range" id="row" min="56" max="92" value="68"/></div>
+    <div class="ctrl"><label>Lățime listă <b id="vListw">340</b></label>
+      <input type="range" id="listw" min="300" max="400" value="340"/></div>
+    <div class="ctrl"><label>Stil listă</label>
+      <div class="seg2" id="styleSeg"><button class="on" data-style="cards">Carduri</button><button data-style="rows">Rânduri</button></div>
+    </div>
+    <div class="ctrl"><label>Contur card</label>
+      <div class="seg2" id="borderSeg"><button data-border="on">Cu contur</button><button class="on" data-border="off">Fără</button></div>
+    </div>
+    <div class="ctrl"><label>Accent</label>
+      <div class="swatches" id="swatches">
+        <button data-accent="#141414" style="background:#141414" class="on"></button>
+        <button data-accent="#0074E2" style="background:#0074E2"></button>
+        <button data-accent="#1F5F3F" style="background:#1F5F3F"></button>
+        <button data-accent="#7A3E2F" style="background:#7A3E2F"></button>
+      </div>
+    </div>
+    <div class="ctrl"><label>Fundal listă</label>
+      <div class="seg2" id="bgSeg"><button class="on" data-bg="white">Alb</button><button data-bg="muted">Gri</button></div>
+    </div>
+    <div style="font-size:11.5px;color:var(--ink3);line-height:1.5;border-top:1px solid var(--line);padding-top:12px">
+      Valorile se aplică live pe toate ecranele. Spune-mi ce numere vrei și le fixez în tokeni.
+    </div>
+  </div>
+</aside>
+
+<script>
+const ACCOUNTS = ['support@morrow.app','hello@morrow.app','ana@morrow.app'];
+const NAMES = ['Morrow','Cairn','Plume','Tessera'];
+
+const MAIL = [
+  {id:1, ini:'AC', cls:'#E9EEF7', who:'Acme Studio', subj:'Contract renewal — Q1', prev:'Ana sent the signed copy and asks…', tm:'10:24', unread:true, tags:['Clients']},
+  {id:2, ini:'MK', cls:'#EFEAE3', who:'Maya Kern', subj:'Re: booking link for Thursday', prev:'Thursday 14:30 works. I moved the…', tm:'09:58', unread:false, tags:['Booking']},
+  {id:3, ini:'GH', cls:'#E7F0E9', who:'GitHub', subj:'[morrow] PR #42 merged', prev:'feat: role-gated admin routes', tm:'09:12', unread:true, tags:['Dev']},
+  {id:4, ini:'ST', cls:'#F1E9EF', who:'Stripe', subj:'Payment received', prev:'€49.00 from Acme Studio', tm:'Yesterday', unread:false, tags:['Billing']},
+  {id:5, ini:'NL', cls:'#E9EEF7', who:'Notion', subj:'What changed in your workspace', prev:'3 pages edited · 2 comments', tm:'Yesterday', unread:false, tags:[]},
+  {id:6, ini:'AN', cls:'#EFEAE3', who:'Ana Pop', subj:'Invoice #2026-018', prev:'Attached the PDF, due in 14 days.', tm:'Mon', unread:false, tags:[]},
+  {id:7, ini:'SL', cls:'#E7F0E9', who:'Slack', subj:'3 unread in #design', prev:'Maya: pushed the new spacing tokens', tm:'Mon', unread:false, tags:[]}
+];
+
+let selected = 1;
+
+function renderCards(){
+  const q = document.getElementById('search').value.trim().toLowerCase();
+  const rows = MAIL.filter(m => !q || (m.who+m.subj+m.prev).toLowerCase().includes(q));
+  document.getElementById('cards').innerHTML = rows.map(m => `
+    <div class="mailcard ${m.unread?'unread':''} ${m.id===selected?'sel':''}" data-id="${m.id}">
+      <div class="av" style="background:${m.cls}">${m.ini}</div>
+      <div class="meta">
+        <div class="who"><span>${m.who}</span><span class="tm">${m.tm}</span></div>
+        <div class="subj">${m.subj}</div>
+        <div class="prev">${m.prev}</div>
+        ${m.tags.length?`<div class="tags">${m.tags.map(t=>`<span class="tag">${t}</span>`).join('')}</div>`:''}
+      </div>
+      ${m.unread?'<span class="dot"></span>':''}
+    </div>`).join('');
+  document.querySelectorAll('.mailcard').forEach(el => el.onclick = () => { selected = +el.dataset.id; renderCards(); renderReader(); });
+}
+
+function renderReader(){
+  const m = MAIL.find(x => x.id === selected) || MAIL[0];
+  document.getElementById('reader').innerHTML = `
+    <div class="rtool">
+      <button class="iconbtn">↩</button><button class="iconbtn">↪</button><button class="iconbtn">🗄</button><button class="iconbtn">⋯</button>
+      <div class="spacer"></div>
+      <button class="btn secondary sm">Reply</button><button class="btn primary sm">Forward</button>
+    </div>
+    <div class="rsubj">${m.subj}</div>
+    <div class="rmeta"><div class="avatar" style="width:24px;height:24px;font-size:10px">${m.ini}</div><b>${m.who}</b> · to me · ${m.tm}</div>
+    <div class="hr"></div>
+    <div class="p" style="width:96%"></div><div class="p" style="width:92%"></div><div class="p" style="width:97%"></div><div class="p" style="width:74%"></div>
+    <div style="height:6px"></div>
+    <div class="p" style="width:88%;height:6px"></div><div class="p" style="width:94%;height:6px"></div><div class="p" style="width:62%;height:6px"></div>
+    ${m.id===1?`<div class="attach"><div class="file"></div><div><div class="nm">contract-2026.pdf</div><div class="sz">248 KB · PDF</div></div><div class="spacer"></div><button class="btn secondary sm">Open</button></div>`:''}
+  `;
+}
+
+/* calendar */
+function renderCal(){
+  const dows = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+  let html = dows.map(d=>`<div class="dow">${d}</div>`).join('');
+  const ev = {3:['14:30 · Booking',''],5:['10:00 · Standup','g'],7:['All day · Travel','w'],10:['14:30 · Booking',''],12:['10:00 · Standup','g'],17:['14:30 · Booking',''],19:['10:00 · Standup','g'],24:['14:30 · Booking','']};
+  for(let i=0;i<35;i++){
+    let n, cls='';
+    if(i===0){n=30;cls='muted'} else if(i<=31){n=i} else {n=i-31;cls='muted'}
+    const today = i===11 ? 'today' : '';
+    const e = ev[i];
+    html += `<div class="day ${cls} ${today}"><div class="n">${n}</div>${e?`<div class="ev ${e[1]}">${e[0]}</div>`:''}</div>`;
+  }
+  document.getElementById('calGrid').innerHTML = html;
+}
+
+/* booking */
+function renderBooking(){
+  const days = [['Dec',9],['Dec',10],['Dec',11],['Dec',12],['Dec',13]];
+  document.getElementById('days').innerHTML = days.map(([m,d],i)=>`<button class="${i===2?'on':''}" data-day="${d}"><span>${m}</span><b>${d}</b></button>`).join('');
+  const times = ['09:00','09:30','10:00','10:30','11:00','11:30','13:00','13:30','14:00','14:30','15:00','15:30'];
+  document.getElementById('slots').innerHTML = times.map((t,i)=>`<button class="slot ${i===9?'on':''} ${i<2?'off':''}">${t}</button>`).join('');
+  document.querySelectorAll('#days button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#days button').forEach(x=>x.classList.remove('on'));b.classList.add('on');});
+  document.querySelectorAll('#slots .slot').forEach(b=>b.onclick=()=>{ if(b.classList.contains('off'))return; document.querySelectorAll('#slots .slot').forEach(x=>x.classList.remove('on'));b.classList.add('on'); document.getElementById('confirmBtn').textContent = `Confirm · Thu 11, ${b.textContent}`;});
+}
+
+/* admin */
+function renderAdmin(){
+  const boxes = [
+    ['S','#E9EEF7','support@morrow.app','Support','admin','Active','ok'],
+    ['H','#EFEAE3','hello@morrow.app','Hello','member','Active','ok'],
+    ['A','#E7F0E9','ana@acme.studio','Acme','member','Pending','warn'],
+    ['B','#F1E9EF','billing@morrow.app','Billing','viewer','Active','ok'],
+    ['T','#E9EEF7','team@morrow.app','Team','member','Active','ok']
+  ];
+  document.getElementById('mboxList').innerHTML = boxes.map(([i,c,addr,owner,role,status,badge])=>`
+    <div class="mitem">
+      <div class="av" style="background:${c}">${i}</div>
+      <div><div class="nm">${addr}</div><div class="ow">${owner}</div></div>
+      <div class="right"><span class="badge ${role==='admin'?'info':''}">${role}</span><span class="badge ${badge}">${status}</span><button class="iconbtn">⋯</button></div>
+    </div>`).join('');
+}
+
+/* nav */
+function show(screen){
+  document.getElementById('list').style.display = screen==='mail' ? '' : 'none';
+  document.getElementById('reader').style.display = screen==='mail' ? '' : 'none';
+  document.getElementById('sideMail').style.display = screen==='mail' ? '' : 'none';
+  document.querySelector('.agent').style.display = screen==='mail' ? '' : 'none';
+  document.getElementById('screenCalendar').style.display = screen==='calendar' ? 'flex' : 'none';
+  document.getElementById('screenBooking').style.display = screen==='booking' ? 'flex' : 'none';
+  document.getElementById('screenAdmin').style.display = screen==='admin' ? 'flex' : 'none';
+}
+document.querySelectorAll('.nav').forEach(n=>{
+  n.onclick = () => {
+    const label = n.textContent.trim();
+    if(n.closest('#sideMail') && n.dataset.folder){
+      document.querySelectorAll('#sideMail .nav').forEach(x=>x.classList.remove('on'));
+      n.classList.add('on');
+      document.getElementById('folderTitle').textContent = n.dataset.folder;
+      return;
+    }
+    if(label.includes('Back to mail')) show('mail');
+    if(label.includes('Mailboxes')) show('admin');
+  };
+});
+
+/* top-level tabs via brand? add quick keys: m/c/b/a */
+document.addEventListener('keydown', e=>{
+  if(e.target.tagName==='INPUT') return;
+  if(e.key==='m') show('mail');
+  if(e.key==='c') show('calendar');
+  if(e.key==='b') show('booking');
+  if(e.key==='a') show('admin');
+  if(e.key==='/'){e.preventDefault();document.getElementById('search').focus();}
+});
+
+/* design panel */
+const panel = document.getElementById('panel');
+document.getElementById('panelToggle').onclick = ()=>panel.classList.add('on');
+document.getElementById('panelClose').onclick = ()=>panel.classList.remove('on');
+
+function bindRange(id, varName, out, suffix=''){
+  const el = document.getElementById(id), o = document.getElementById(out);
+  el.oninput = () => {
+    const v = el.value;
+    document.documentElement.style.setProperty(varName, v + (varName==='--row'||varName==='--gap'||varName==='--radius'||varName==='--listw' ? 'px' : ''));
+    o.textContent = v + suffix;
+  };
+}
+bindRange('radius','--radius','vRadius');
+bindRange('gap','--gap','vGap');
+bindRange('row','--row','vRow');
+bindRange('listw','--listw','vListw');
+
+document.querySelectorAll('#styleSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#styleSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.getElementById('cards').classList.toggle('rows', b.dataset.style==='rows');
+});
+
+document.querySelectorAll('#swatches button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#swatches button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.documentElement.style.setProperty('--accent', b.dataset.accent);
+});
+
+document.querySelectorAll('#borderSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#borderSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.getElementById('cards').classList.toggle('noborder', b.dataset.border==='off');
+});
+
+document.querySelectorAll('#bgSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#borderSeg button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#borderSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.getElementById('cards').classList.toggle('noborder', b.dataset.border==='off');
+});
+
+document.querySelectorAll('#bgSeg button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.getElementById('cards').style.background = b.dataset.bg==='muted' ? '#F7F7F8' : '#fff';
+});
+
+document.getElementById('names').innerHTML = NAMES.map((n,i)=>`<button class="${i===0?'on':''}" data-name="${n}">${n}</button>`).join('');
+document.querySelectorAll('#names button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('#names button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  document.getElementById('brandName').textContent = b.dataset.name;
+  document.getElementById('brandName2').textContent = b.dataset.name;
+  document.title = b.dataset.name + ' — design sandbox';
+  document.getElementById('mbAddr').textContent = 'support@' + b.dataset.name.toLowerCase() + '.app';
+});
+
+/* compose */
+document.getElementById('composeBtn').onclick = ()=>document.getElementById('overlay').classList.add('on');
+document.getElementById('closeCompose').onclick = ()=>document.getElementById('overlay').classList.remove('on');
+document.getElementById('overlay').onclick = (e)=>{ if(e.target.id==='overlay') e.target.classList.remove('on'); };
+document.getElementById('search').oninput = renderCards;
+
+/* mailbox switch */
+document.getElementById('mbSwitch').onclick = ()=>{
+  const cur = document.getElementById('mbAddr').textContent;
+  const i = ACCOUNTS.indexOf(cur);
+  document.getElementById('mbAddr').textContent = ACCOUNTS[(i+1)%ACCOUNTS.length];
+};
+
+renderCards(); renderReader(); renderCal(); renderBooking(); renderAdmin();
+</script>
+</body>
+</html>

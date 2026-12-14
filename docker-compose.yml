@@ -1,0 +1,42 @@
+# Self-hosted target: one app container (mail store + SMTP) + Caddy.
+# No external mail server: IMAP/SMTP/storage live in our own code.
+
+services:
+  app:
+    build: ./app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PORT: "3000"
+      MAIL_DB_PATH: /app/data/mail.db
+      SMTP_IN_PORT: "25"
+      IMAP_PORT: "143"
+      SUBMISSION_PORT: "587"
+    ports:
+      - "25:25" # inbound SMTP (MX)
+      - "143:143" # IMAP (put TLS in front, or set IMAP_TLS_MODE in .env)
+      - "587:587" # SMTP submission for Apple Mail
+      - "3000:3000" # app (put Caddy in front for TLS)
+    volumes:
+      - mail-data:/app/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-app.example.com}
+    depends_on:
+      - app
+
+volumes:
+  mail-data:
+  caddy-data:
+  caddy-config:

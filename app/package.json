@@ -1,0 +1,53 @@
+{
+  "name": "mailmaxxing",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Morrow: self-contained mail, calendar, booking and admin.",
+  "scripts": {
+    "dev": "vite & tsx watch src/server/node.ts",
+    "dev:worker": "wrangler dev",
+    "build": "vite build && tsc -p tsconfig.server.json",
+    "build:worker": "wrangler deploy --dry-run --outdir dist/worker",
+    "start": "node dist/server/node.js",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "backup": "node scripts/backup.mjs",
+    "attachments": "node scripts/attachments.mjs"
+  },
+  "dependencies": {
+    "@astryxdesign/core": "0.7.20",
+    "@astryxdesign/theme-neutral": "0.7.20",
+    "@hono/node-server": "^1.14.0",
+    "@stylexjs/stylex": "^0.19.0",
+    "hono": "^4.9.0",
+    "lucide-react": "^1.91.0",
+    "nodemailer": "^10.6.4",
+    "postal-mime": "^4.2.1",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "smtp-server": "^3.21.9"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250520.0",
+    "@types/node": "^22.10.0",
+    "@types/nodemailer": "^8.0.2",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/smtp-server": "^3.5.13",
+    "@vitejs/plugin-react": "^4.3.4",
+    "imapflow": "^2.12.2",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0",
+    "wrangler": "^4.0.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "@astryxdesign/core",
+      "workerd",
+      "@swc/core"
+    ]
+  }
+}

@@ -1,0 +1,126 @@
+/**
+ * The Hono app: same instance for Node (self-contained) and, later, Workers.
+ *
+ * Mail lives in our own SQLite store (server/mail/*). There is no external mail
+ * server and no JMAP proxy anymore. Auth also reads the store, so the whole API
+ * currently needs the Node runtime; the Worker shell serves the client only.
+ */
+
+import {Hono} from 'hono';
+import type {AppEnv} from './env.js';
+import {runtimeName} from './env.js';
+import {agentRoutes} from './agent/routes.js';
+import {agentTokenRoutes} from './agent/token-routes.js';
+import {findAccountById} from './auth/accounts.js';
+import {readSession} from './auth/session.js';
+import {authRoutes} from './auth/routes.js';
+import {accountRoutes} from './auth/account-routes.js';
+import {appPasswordRoutes} from './auth/app-password-routes.js';
+import {bookingRoutes} from './calendar/booking.js';
+import {calendarRoutes} from './calendar/routes.js';
+import type {AppVariables} from './roles.js';
+import {domainsRoutes} from './domains/routes.js';
+import {extraRoutes} from './mail/extra-routes.js';
+import {sendRoutes} from './mail/send-routes.js';
+import {backupRoutes} from './storage/backup-routes.js';
+import {restoreRoutes} from './storage/restore-routes.js';
+
+/** Env type every route in this file is typed against. */
+type AppHonoEnv = {Bindings: AppEnv; Variables: AppVariables};
+
+export const app = new Hono<AppHonoEnv>();
+
+app.get('/api/health', c =>
+  c.json({ok: true, service: 'mailmaxxing', runtime: runtimeName(c.env)}),
+);
+
+/**
+ * The signed-in account. 401 is the client's cue to render the login screen.
+ *
+ * `first_login = 1` means an administrator set a temporary password: the login
+ * itself succeeds (the session is needed to change the password) but the app
+ * must not be entered until a new password is chosen. 403 with
+ * `password_change_required` makes a refreshed tab fall back to the login screen,
+ * where the forced change step runs, instead of entering the workspace.
+ */
+app.get('/api/me', c => {
+  const user = readSession(c);
+  if (!user) {
+    return c.json({error: 'unauthenticated'}, 401);
+  }
+  const account = findAccountById(user.accountId);
+  if (account?.first_login === 1) {
+    return c.json(
+      {
+        error: 'password_change_required',
+        accountId: account.id,
+        email: account.email,
+        role: user.role,
+      },
+      403,
+    );
+  }
+  return c.json({
+    id: account?.id ?? user.accountId,
+    email: user.email,
+    role: user.role,
+    mustChangePassword: false,
+  });
+});
+
+// Setup + login + logout. Mounted before the admin guard: login is necessarily
+// unauthenticated, and everything it touches is rate-limited in auth/routes.ts.
+app.route('/api', authRoutes);
+
+// Password lifecycle: admin/self password set, invite + reset links, and their
+// public redemption endpoints (/api/auth/accept-invite, /api/auth/reset-password).
+// Self-service means this router does its own session/role check per route.
+app.route('/', accountRoutes);
+
+// Read-only reader extras: attachments (parsed on demand from stored raw MIME)
+// and whole-thread views. Session-guarded inside the router like mail/routes.ts,
+// which is mounted from the Node entry (it needs node:sqlite).
+app.route('/api', extraRoutes);
+
+// Compose with attachments: POST /api/mail/send-with-attachments. Session-guarded
+// inside the router (mailboxes.read) with the same matrix as the mail routes.
+app.route('/', sendRoutes);
+
+// Full-install export for backups: GET /api/admin/backup streams NDJSON (gzip
+// when the client accepts it). Owner/admin only; see storage/backup-routes.ts
+// and docs/storage.md for the format and scripts/backup.mjs for the VPS copy.
+app.route('/', backupRoutes);
+
+// Restore/import of those backups: POST /api/admin/restore streams the NDJSON
+// (gzip accepted) into storage/restore.ts. Owner/admin only; `?mode=merge`
+// (default, idempotent) or `?mode=replace`, `?dryRun=1` validates without
+// writing. See storage/restore-routes.ts and docs/storage.md.
+app.route('/', restoreRoutes);
+
+// Calendar CRUD and the ICS feed. Session-guarded inside the router
+// (mailboxes.read / mailboxes.write) because the store is Node-only.
+app.route('/api/calendar', calendarRoutes);
+
+// Public booking API: no session by design; the slug comes from BOOKING_SLUG.
+// Writes land in the default account's calendar, so the owner sees the booking.
+app.route('/api/book', bookingRoutes);
+
+// Domain onboarding (MX/SPF/DKIM/DMARC, Cloudflare apply, verify).
+app.route('/', domainsRoutes);
+
+// Self-service credentials for IMAP/SMTP clients (Apple Mail).
+app.route('/', appPasswordRoutes);
+
+// Agent access: per-account bearer tokens (mm_…) for MCP servers and other HTTP
+// agents. Mounted under /api/agent, cookie-free by design: the token resolves to
+// its owner account and carries scopes (read / send / calendar). The token
+// management routes next to it are session-guarded (Settings → Agent access).
+app.route('/api/agent', agentRoutes);
+app.route('/', agentTokenRoutes);
+
+app.notFound(c => c.json({error: 'not_found'}, 404));
+
+// CORS is intentionally absent: the client is served from this same origin, so
+// no cross-origin browser call is allowed or needed.
+
+export default app;
