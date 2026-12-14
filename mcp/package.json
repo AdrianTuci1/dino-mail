@@ -2,6 +2,7 @@
   "name": "morrow-mcp",
   "version": "0.3.0",
   "private": true,
+  "license": "MIT",
   "description": "MCP server for Morrow mail and calendar over the Agent API (stdio).",
   "type": "module",
   "main": "index.mjs",

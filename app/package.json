@@ -2,6 +2,7 @@
   "name": "morrow",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Morrow: self-contained mail, calendar, booking and admin.",
   "scripts": {

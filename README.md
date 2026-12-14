@@ -1,5 +1,7 @@
 ![Morrow — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
+
 ![Morrow in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
 
 # Morrow
@@ -169,5 +171,5 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 
 ## License
 
-No license has been chosen yet — add one before distributing or accepting
-contributions.
+[MIT](LICENSE) © 2026 Adrian Tucicovenco. Use it, self-host it, fork it, ship it —
+just keep the copyright notice. No warranty.

@@ -2,6 +2,7 @@
   "name": "morrow",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Morrow: self-hosted mail, calendar, booking and admin — one codebase, deployed to a VPS or to Cloudflare Workers.",
   "type": "module",
   "scripts": {
