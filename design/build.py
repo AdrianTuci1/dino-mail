@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Mailmaxxing design review 01: layouts + components, printed to PDF via Chrome."""
+"""Morrow design review 01: layouts + components, printed to PDF via Chrome."""
 import os
 import subprocess
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_HTML = os.path.join(ROOT, "design-review.html")
-OUT_PDF = os.path.join(ROOT, "mailmaxxing-design-review.pdf")
+OUT_PDF = os.path.join(ROOT, "morrow-design-review.pdf")
 PROFILE = os.path.join(ROOT, ".chrome")
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 TOTAL = 10
@@ -193,7 +193,7 @@ table.dec td.v { font-family: "SF Mono", Menlo, monospace; font-size: 6.8pt; col
 """
 
 def foot(n):
-    return (f'<div class="foot"><span><b>Mailmaxxing</b> · design review 01 · Astryx neutral theme</span>'
+    return (f'<div class="foot"><span><b>Morrow</b> · design review 01 · Astryx neutral theme</span>'
             f'<span>{n:02d} / {TOTAL}</span></div>')
 
 def pin(n, x, y):
@@ -205,8 +205,8 @@ def legend(items):
     return f'<div class="legend">{out}</div>'
 
 def topbar(search="Search mail, people, events", mailboxes=True):
-    mb = ('<div class="pillbtn">support@mailmaxxing.com ▾</div>' if mailboxes else '')
-    return f'''<div class="top"><div class="logo"></div><div class="brand">Mailmaxxing</div>{mb}
+    mb = ('<div class="pillbtn">support@morrow.com ▾</div>' if mailboxes else '')
+    return f'''<div class="top"><div class="logo"></div><div class="brand">Morrow</div>{mb}
       <div class="search">⌕ {search}<span class="spacer"></span><span class="kbd">/</span></div>
       <div class="spacer"></div><div class="pillbtn">⌘K</div><div class="av a1" style="width:26px;height:26px">AT</div></div>'''
 
@@ -225,7 +225,7 @@ def mail_rows():
     rows = [
         ("a1", "AC", "Acme Studio", "Contract renewal — Q1", "Ana sent the signed copy and asks…", "10:24"),
         ("a2", "MK", "Maya Kern", "Re: booking link for Thursday", "Thursday 14:30 works. I moved the…", "09:58"),
-        ("a3", "GH", "GitHub", "[mailmaxxing] PR #42 merged", "feat: role-gated admin routes", "09:12"),
+        ("a3", "GH", "GitHub", "[morrow] PR #42 merged", "feat: role-gated admin routes", "09:12"),
         ("a4", "ST", "Stripe", "Payment received", "€49.00 from Acme Studio", "Yesterday"),
         ("a1", "NL", "Notion", "What changed in your workspace", "3 pages edited · 2 comments", "Yesterday"),
         ("a2", "AN", "Ana Pop", "Invoice #2026-018", "Attached the PDF, due in 14 days.", "Mon"),
@@ -289,7 +289,7 @@ def page_cover():
     return f"""
 <section class="page" id="p1">
   <div class="eyebrow">Design review 01 · layout &amp; componente</div>
-  <h1>Mailmaxxing</h1>
+  <h1>Morrow</h1>
   <p class="lede">Patru suprafețe, un singur sistem. Layout-urile de mai jos sunt desenate la scară
   pe tokenii Astryx (neutral, Figtree, spațiere pe bază de 4px) — ca feedback-ul tău să fie despre
   valori, nu despre impresii.</p>
@@ -402,8 +402,8 @@ def board(body, w=1120, h=700, scale=SCALE, cls="", pins=()):
 
 def topbar1120():
     return f'''<div class="top" style="height:56px;padding:0 18px;gap:14px">
-      <div class="logo" style="width:24px;height:24px"></div><div class="brand" style="font-size:12px">Mailmaxxing</div>
-      <div class="pillbtn" style="height:28px;font-size:10px">support@mailmaxxing.com ▾</div>
+      <div class="logo" style="width:24px;height:24px"></div><div class="brand" style="font-size:12px">Morrow</div>
+      <div class="pillbtn" style="height:28px;font-size:10px">support@morrow.com ▾</div>
       <div class="search" style="height:34px;max-width:420px;font-size:10.5px">⌕ Search mail, people, events
         <span class="spacer"></span><span class="kbd">/</span></div>
       <div class="spacer"></div><div class="pillbtn" style="height:28px">⌘K</div>
@@ -433,7 +433,7 @@ def mail_rows1120():
     rows = [
         ("a1", "AC", "Acme Studio", "Contract renewal — Q1", "Ana sent the signed copy and asks…", "10:24", True),
         ("a2", "MK", "Maya Kern", "Re: booking link for Thursday", "Thursday 14:30 works. I moved the…", "09:58", False),
-        ("a3", "GH", "GitHub", "[mailmaxxing] PR #42 merged", "feat: role-gated admin routes", "09:12", True),
+        ("a3", "GH", "GitHub", "[morrow] PR #42 merged", "feat: role-gated admin routes", "09:12", True),
         ("a4", "ST", "Stripe", "Payment received", "€49.00 from Acme Studio", "Yesterday", False),
         ("a1", "NL", "Notion", "What changed in your workspace", "3 pages edited · 2 comments", "Yesterday", False),
         ("a2", "AN", "Ana Pop", "Invoice #2026-018", "Attached the PDF, due in 14 days.", "Mon", False),
@@ -492,11 +492,11 @@ def mail_board(scale=SCALE, pins=()):
     return board(body, pins=pins, scale=scale)
 
 def admin_board(scale=SCALE, pins=()):
-    rows = [("support@mailmaxxing.com", "Support", "admin", "Active"),
-            ("hello@mailmaxxing.com", "Hello", "member", "Active"),
+    rows = [("support@morrow.com", "Support", "admin", "Active"),
+            ("hello@morrow.com", "Hello", "member", "Active"),
             ("ana@acme.studio", "Acme", "member", "Pending"),
-            ("billing@mailmaxxing.com", "Billing", "viewer", "Active"),
-            ("team@mailmaxxing.com", "Team", "member", "Active")]
+            ("billing@morrow.com", "Billing", "viewer", "Active"),
+            ("team@morrow.com", "Team", "member", "Active")]
     trs = "".join(f'''<tr><td class="nm">{a}</td><td>{b}</td>
       <td><span class="badge {'neutral' if r in ('admin','member') else 'warn'}">{r}</span></td>
       <td><span class="badge {'success' if s=='Active' else 'warn'}">{s}</span></td>
@@ -569,7 +569,7 @@ def booking_board(scale=SCALE, pins=(), mobile=False, h=700):
     if mobile:
         body = f'''<div style="padding:18px">
           <div style="display:flex;gap:8px;align-items:center"><div class="logo" style="width:18px;height:18px"></div>
-            <div style="font-size:11px;font-weight:700">Mailmaxxing</div></div>
+            <div style="font-size:11px;font-weight:700">Morrow</div></div>
           <div style="font-size:16px;font-weight:700;margin-top:16px;letter-spacing:-.02em;line-height:1.2">Book a call with Adrian</div>
           <div style="font-size:10px;color:#8A8A8E;margin-top:4px">30 min · Google Meet</div>
           <div style="display:flex;gap:5px;margin-top:14px">{''.join(f'<div class="slot{" on" if i==2 else ""}" style="height:34px;flex:1;font-size:9px">{d}</div>' for i,d in enumerate(["M","T","W","T","F"]))}</div>
@@ -583,8 +583,8 @@ def booking_board(scale=SCALE, pins=(), mobile=False, h=700):
                                            "14:00","14:30","15:00","15:30"]))
     body = f'''<div style="padding:34px 48px">
       <div style="display:flex;gap:10px;align-items:center"><div class="logo" style="width:22px;height:22px"></div>
-        <div style="font-size:12px;font-weight:700">Mailmaxxing</div><div class="spacer"></div>
-        <div style="font-size:10px;color:#8A8A8E">Powered by Mailmaxxing</div></div>
+        <div style="font-size:12px;font-weight:700">Morrow</div><div class="spacer"></div>
+        <div style="font-size:10px;color:#8A8A8E">Powered by Morrow</div></div>
       <div style="display:grid;grid-template-columns:1fr 1.05fr;gap:44px;margin-top:32px;max-width:860px">
         <div>
           <div style="font-size:30px;font-weight:700;letter-spacing:-.03em;line-height:1.08">Book a call with Adrian</div>
@@ -779,7 +779,7 @@ def components_a():
       <div style="border:1px solid #E7E7E9;border-radius:10px;overflow:hidden">
         <table class="tbl"><thead><tr><th>Address</th><th>Owner</th><th>Role</th><th>Status</th><th></th></tr></thead>
         <tbody>
-          <tr><td class="nm">support@mailmaxxing.com</td><td>Support</td><td><span class="badge neutral">admin</span></td><td><span class="badge success">Active</span></td><td style="text-align:right"><span class="pillbtn">⋯</span></td></tr>
+          <tr><td class="nm">support@morrow.com</td><td>Support</td><td><span class="badge neutral">admin</span></td><td><span class="badge success">Active</span></td><td style="text-align:right"><span class="pillbtn">⋯</span></td></tr>
           <tr><td class="nm">ana@acme.studio</td><td>Acme</td><td><span class="badge neutral">member</span></td><td><span class="badge warn">Pending</span></td><td style="text-align:right"><span class="pillbtn">⋯</span></td></tr>
         </tbody></table></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
@@ -813,7 +813,7 @@ def components_b():
       <div class="mrow sel" style="height:68px">
         <div class="av a3" style="width:30px;height:30px">GH</div>
         <div class="meta"><div class="who"><span>GitHub</span><span class="tm">09:12</span></div>
-          <div class="subj">[mailmaxxing] PR #42 merged</div><div class="prev">feat: role-gated admin…</div></div></div>
+          <div class="subj">[morrow] PR #42 merged</div><div class="prev">feat: role-gated admin…</div></div></div>
     </div>
     <div class="sheet"><div class="cap">Dialog · 520px · r16</div>
       <div style="border:1px solid #E7E7E9;border-radius:16px;width:100%;max-width:520px;box-shadow:0 12px 32px rgba(0,0,0,.10);overflow:hidden">
@@ -898,7 +898,7 @@ def mobile_page():
         <span class="btn primary sm" style="flex:1;justify-content:center">Forward</span></div></div>'''
     bookm = f'''<div style="padding:18px">
       <div style="display:flex;gap:7px;align-items:center"><div class="logo" style="width:18px;height:18px"></div>
-        <div style="font-size:10px;font-weight:700">Mailmaxxing</div></div>
+        <div style="font-size:10px;font-weight:700">Morrow</div></div>
       <div style="font-size:16px;font-weight:700;margin-top:14px;line-height:1.2">Book a call with Adrian</div>
       <div style="font-size:9px;color:#8A8A8E;margin-top:3px">30 min · Google Meet</div>
       <div style="display:flex;gap:5px;margin-top:12px">{''.join(f'<div class="slot{" on" if i==2 else ""}" style="height:30px;flex:1;font-size:8px">{d}</div>' for i,d in enumerate(["M","T","W","T","F"]))}</div>
@@ -913,7 +913,7 @@ def mobile_page():
 <section class="page" id="p9">
   <div class="eyebrow">08 · Mobil</div>
   <h2>Aceleași componente, o singură coloană</h2>
-  <p class="lede">Mailmaxxing pe telefon e web (PWA), dar și Apple Mail nativ prin IMAP. Aici e
+  <p class="lede">Morrow pe telefon e web (PWA), dar și Apple Mail nativ prin IMAP. Aici e
   varianta web: listă → reader, tab bar cu cele patru suprafețe, booking fără chrome.</p>
   <div class="rule"></div>
   <div style="display:flex;gap:6mm;justify-content:center">
@@ -1000,7 +1000,7 @@ JS = """
 """
 
 HTML = f"""<!doctype html><html lang="ro"><head><meta charset="utf-8"/>
-<title>Mailmaxxing — design review 01</title>
+<title>Morrow — design review 01</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>

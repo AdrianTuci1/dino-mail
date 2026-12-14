@@ -1537,7 +1537,7 @@ class ImapConnection {
         this.write(`${tag} OK NOOP completed\r\n`);
         return;
       case 'ID':
-        this.write(`* ID ("name" "Morrow" "version" "0.1" "vendor" "mailmaxxing")\r\n${tag} OK ID completed\r\n`);
+        this.write(`* ID ("name" "Morrow" "version" "0.1" "vendor" "morrow")\r\n${tag} OK ID completed\r\n`);
         return;
       case 'ENABLE':
         this.handleEnable(tag, args);

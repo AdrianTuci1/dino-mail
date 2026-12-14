@@ -90,7 +90,7 @@ const STORE_NAME = 'store';
 const INGEST_PATH = '/__internal/ingest';
 
 /** Header carrying the internal ingest secret. */
-const INGEST_SECRET_HEADER = 'x-mailmaxxing-ingest';
+const INGEST_SECRET_HEADER = 'x-morrow-ingest';
 
 /** The shared Hono app type (imported lazily inside the Durable Object). */
 type SharedApp = (typeof import('./app.js'))['app'];

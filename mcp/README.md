@@ -122,7 +122,7 @@ existing `mcpServers` object and restart Claude Desktop:
   "mcpServers": {
     "morrow": {
       "command": "node",
-      "args": ["/absolute/path/to/mailmaxxing/mcp/index.mjs"],
+      "args": ["/absolute/path/to/morrow/mcp/index.mjs"],
       "env": {
         "MORROW_URL": "https://mail.example.com",
         "MORROW_TOKEN": "mm_…"
@@ -142,7 +142,7 @@ Reload the window and enable the server in **Cursor Settings → MCP**:
   "mcpServers": {
     "morrow": {
       "command": "node",
-      "args": ["/absolute/path/to/mailmaxxing/mcp/index.mjs"],
+      "args": ["/absolute/path/to/morrow/mcp/index.mjs"],
       "env": {
         "MORROW_URL": "https://mail.example.com",
         "MORROW_TOKEN": "mm_…"
@@ -172,7 +172,7 @@ README shipped with DSH 0.2.2-rc.5; the stdio form of that bundle is:
         serverName: morrow
         transport: stdio
         command: node
-        args: ['/absolute/path/to/mailmaxxing/mcp/index.mjs']
+        args: ['/absolute/path/to/morrow/mcp/index.mjs']
         env:
           MORROW_URL: https://mail.example.com
           MORROW_TOKEN: !!js process.env.MORROW_TOKEN

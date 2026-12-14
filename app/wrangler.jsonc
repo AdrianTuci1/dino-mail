@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "mailmaxxing",
+  "name": "morrow",
   "main": "src/server/worker.ts",
   // The Worker serves the built SPA and forwards /api/* to the MailStore
   // Durable Object, which runs the shared Hono app over its SQLite storage.

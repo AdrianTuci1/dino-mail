@@ -183,7 +183,7 @@ drops the message row — only possible with a token that has the explicit
 ## Client configuration
 
 The command and environment are identical everywhere; each host spells its config
-differently. Replace `/absolute/path/to/mailmaxxing/mcp/index.mjs` with the real
+differently. Replace `/absolute/path/to/morrow/mcp/index.mjs` with the real
 path and the token with your own.
 
 ### Claude Desktop
@@ -197,7 +197,7 @@ existing `mcpServers` object, then restart Claude Desktop:
   "mcpServers": {
     "morrow": {
       "command": "node",
-      "args": ["/absolute/path/to/mailmaxxing/mcp/index.mjs"],
+      "args": ["/absolute/path/to/morrow/mcp/index.mjs"],
       "env": {
         "MORROW_URL": "https://mail.example.com",
         "MORROW_TOKEN": "mm_…"
@@ -218,7 +218,7 @@ Settings → MCP**:
   "mcpServers": {
     "morrow": {
       "command": "node",
-      "args": ["/absolute/path/to/mailmaxxing/mcp/index.mjs"],
+      "args": ["/absolute/path/to/morrow/mcp/index.mjs"],
       "env": {
         "MORROW_URL": "https://mail.example.com",
         "MORROW_TOKEN": "mm_…"
@@ -245,7 +245,7 @@ through its bundled `@deepseek-ai/dsh-mcp-client` plugin, declared in a
         serverName: morrow
         transport: stdio
         command: node
-        args: ['/absolute/path/to/mailmaxxing/mcp/index.mjs']
+        args: ['/absolute/path/to/morrow/mcp/index.mjs']
         env:
           MORROW_URL: https://mail.example.com
           MORROW_TOKEN: !!js process.env.MORROW_TOKEN

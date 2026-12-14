@@ -1,66 +1,125 @@
+![Morrow — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
+
 # Morrow
 
-Mail, calendar, booking and admin in one self-contained app. **No external mail
-server**: our own code receives SMTP, stores messages in SQLite, serves the API
-and renders the UI.
+Self-hosted mail, calendar, booking and admin in one product. Mail is ours end to
+end: our SMTP/IMAP server, our SQLite store, our API — no external mail server.
+The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 
-## What runs where
+- **Mail** — inbox/threads, folders, search, attachments, drafts, compose,
+  forwarding, plus-addressing categories (`you+news@`), manual tags.
+- **Postbox, not just a client** — real SMTP inbound, IMAP4rev1 (STARTTLS,
+  QRESYNC, SORT/THREAD, keywords), SMTP submission, DKIM, aliases and catch-all.
+- **Multiple accounts** — account switcher, per-folder sharing with
+  `read` / `read_write` / `manage` grants, invites and password resets.
+- **Calendar + booking** — month view, recurrence with exceptions and per
+  occurrence overrides, public booking page, tokenized ICS feed.
+- **Admin** — mailboxes, accounts, domains (MX/SPF/DKIM/DMARC), sending provider
+  (local / Resend / SMTP relay), app passwords, audit of agent tokens.
+- **Agents** — docs and scoped bearer tokens for `/api/agent`, plus a stdio
+  **MCP server** (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
+- **Storage adapters** — attachments in SQLite (VPS + Worker), `fs` or R2;
+  NDJSON backup/restore; orphan GC and backend migration.
+- **One command, two targets** — `pnpm ship vps` or `pnpm ship worker`.
 
-| Mode | What works | Notes |
-| --- | --- | --- |
-| **VPS / Docker** (`pnpm ship vps`) | everything: SMTP + IMAP in, SQLite store, API, UI | native mail clients (Apple Mail, iPhone) |
-| **Workers** (`pnpm ship worker`) | UI + full API, Durable Object SQLite, inbound via Email Routing, outbound via Resend | no IMAP/SMTP listeners; phone uses the web app |
+Screenshots: [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
+[booking](docs/screens/booking.png) · [settings](docs/screens/settings.png) ·
+[admin](docs/screens/admin.png) · [command palette](docs/screens/palette.png) ·
+[categories](docs/screens/categories.png).
 
-One codebase, two runtime entries: `src/server/node.ts` and
-`src/server/worker.ts` both mount the shared `src/server/app.ts`. Details and
-step-by-step commands: [`docs/deploy.md`](docs/deploy.md).
+---
 
-## Folder map
+## Quick start (VPS)
 
-```
-morrow/
-  app/
-    src/client/            React 19 + Astryx: shell, Mail, Calendar, Booking, Admin, Domains, Login
-    src/server/
-      app.ts               shared Hono app (health, auth, admin, calendar, booking, domains)
-      node.ts              Node entry: static files, mail routes, SMTP/IMAP/submission listeners
-      worker.ts            Workers entry: assets + API in a Durable Object + Email Routing
-      worker/              SQLite-over-DO shim, fs/nodemailer stubs
-      auth/                setup, login, sessions, roles, app passwords
-      mail/
-        db.ts              SQLite schema, shared UID allocator
-        ingest.ts          MIME parse + store
-        api.ts             folders, messages, flags, search, mailbox admin
-        routes.ts          /api/mail/* (session-guarded)
-        smtp.ts            inbound SMTP (port 25/2525)
-        imap.ts + imap/    IMAP server (Apple Mail), ENVELOPE/BODYSTRUCTURE/IDLE
-        submission.ts      authenticated SMTP submission (2587/587)
-        dkim.ts            DKIM signing for relay sends
-        send/              Resend / SMTP / local providers + config + DNS
-      calendar/            events, ICS, public booking
-      domains/             MX/SPF/DKIM/DMARC, Cloudflare apply, verify
-    wrangler.jsonc         Workers config (assets + API + DO SQLite)
-    Dockerfile             multi-stage build for the VPS
-  docs/                    architecture, roles, screens, send, calendar, domains
-  mcp/                     standalone stdio MCP server over the Agent API (Claude Desktop, Cursor, DSH)
-  docker-compose.yml       app + Caddy, one data volume
-  Caddyfile                TLS + reverse proxy
+Requires Node 22+ and Docker. The ship script creates `.env` on first run.
+
+```bash
+git clone https://github.com/AdrianTuci1/morrow-mail
+cd morrow-mail
+
+pnpm ship vps        # build UI + typecheck + docker compose up -d --build
 ```
 
-Storage adapters + backup: [`docs/storage.md`](docs/storage.md).
-Agent access: [`docs/mcp.md`](docs/mcp.md) and [`mcp/README.md`](mcp/README.md) —
-a bundled MCP server that lets Claude Desktop, Cursor or DeepSeek Harness read,
-search and answer your mail through the scoped Agent API.
+Then edit `.env` (`SESSION_SECRET`, `APP_URL`, `ADMIN_EMAIL`) and run the same
+command again. SMTP 25, IMAP 143, submission 587 and the app on 3000 are exposed
+by `docker-compose.yml`; Caddy is included for TLS. **One command per deploy:**
+`pnpm ship vps`. On a remote host: `VPS_HOST=root@mail.example.com pnpm ship vps`.
 
-## Run locally
+## Deploy to Cloudflare Workers (single command)
+
+One-time setup (wrangler login + secrets), then every deploy is one command:
+
+```bash
+cd app
+pnpm exec wrangler login
+pnpm exec wrangler secret put SESSION_SECRET    # openssl rand -hex 32
+pnpm exec wrangler secret put INGEST_SECRET     # openssl rand -hex 32
+pnpm exec wrangler secret put RESEND_API_KEY    # if SEND_PROVIDER=resend
+
+cd ..
+pnpm ship worker     # build UI + wrangler deploy (Durable Object SQLite)
+```
+
+Workers run the UI + the full API with SQLite in a Durable Object, inbound mail
+through **Email Routing** and outbound through **Resend**. There are no TCP
+listeners on Workers, so native IMAP/SMTP clients need the VPS target.
+Dry-run either target with `pnpm ship worker --dry-run` / `pnpm ship vps --dry-run`.
+Full matrix: [`docs/deploy.md`](docs/deploy.md) and [`docs/workers.md`](docs/workers.md).
+
+## curl
+
+Health check after publishing (no auth):
+
+```bash
+curl -s https://mail.example.com/api/health
+# {"ok":true,"service":"morrow","runtime":"node"}
+```
+
+Agent access (create a token in **Settings → Agent access**, scope `read`/`send`):
+
+```bash
+export MORROW=https://mail.example.com
+export TOKEN=mm_...
+
+curl -s -H "Authorization: Bearer $TOKEN" "$MORROW/api/agent/me"
+curl -s -H "Authorization: Bearer $TOKEN" "$MORROW/api/agent/messages?folder=inbox&limit=5"
+
+# send a message
+curl -s -X POST "$MORROW/api/agent/send" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"to":"ana@example.com","subject":"Hello from curl","text":"It works."}'
+
+# reply in-thread
+curl -s -X POST "$MORROW/api/agent/reply" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"messageId":"<id>","text":"Thanks, noted."}'
+```
+
+Sending with an attachment (base64, 10 files / 5 MB total):
+
+```bash
+curl -s -X POST "$MORROW/api/agent/send" \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d "{\"to\":\"ana@example.com\",\"subject\":\"Report\",\"text\":\"See attached\",
+       \"attachments\":[{\"filename\":\"report.txt\",\"mimeType\":\"text/plain\",
+       \"contentBase64\":\"$(base64 -i report.txt)\"}]}"
+```
+
+Session-cookie endpoints (mail, calendar, admin) are the ones the web UI uses;
+the agent API is the scriptable surface, and `mcp/` wraps it for LLMs.
+
+## Local development
 
 ```bash
 cd app
 pnpm install
-pnpm dev            # Vite on 5173, API on 3000, SMTP on 2525
+pnpm dev          # UI 5173, API 3000, SMTP 2525, IMAP 1143, submission 2587
+pnpm typecheck
+pnpm build
 ```
 
-Send yourself a test message (no mail server needed):
+`AUTH_DISABLED=1` skips login in development; `pnpm dev:worker` runs the Worker
+runtime locally. Send yourself a test message (no mail server needed):
 
 ```bash
 node --input-type=module -e "
@@ -70,79 +129,39 @@ await t.sendMail({from:'Ana <ana@example.com>', to:'you@localhost', subject:'Hel
 "
 ```
 
-Open <http://127.0.0.1:5173/mail> — the message appears in the inbox.
-
-## Deploy: one command, two targets
-
-From the repository root:
+## MCP (agents)
 
 ```bash
-pnpm ship vps      # build UI + typecheck + docker compose up -d --build
-pnpm ship worker   # build UI + wrangler deploy
+cd mcp && pnpm install
+MORROW_URL=https://mail.example.com MORROW_TOKEN=mm_... node index.mjs   # stdio
 ```
 
-- On a VPS: SMTP `25`, IMAP `143`, submission `587`, app `3000` (Caddy in
-  front); data lives in the `mail-data` volume.
-- On Workers: `wrangler secret put SESSION_SECRET|INGEST_SECRET|RESEND_API_KEY`,
-  then route the mail domain through Email Routing.
-- `VPS_HOST=user@host pnpm ship vps` copies the repo over SSH and rebuilds there.
-- `--dry-run` validates a target without deploying.
+Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
+[`mcp/README.md`](mcp/README.md); tool reference and scopes in
+[`docs/mcp.md`](docs/mcp.md) and [`app/docs/agent-api.md`](app/docs/agent-api.md).
 
-Full matrix, env vars and troubleshooting: [`docs/deploy.md`](docs/deploy.md).
+## Docs
 
-## What works today
-
-| Area | Status |
-| --- | --- |
-| Mail store + API | folders, counts, list, read, flags, move, trash, search |
-| Routing | aliases, catch-all, per-recipient delivery, 550 for unknown |
-| Accounts | per-account mailboxes/folders, topbar switcher, isolated APIs and IMAP sessions, invite/reset links |
-| Sharing | account- or folder-level grants (read / read_write / manage) enforced in the API |
-| Admin mailboxes | list real rows, create, disable, soft delete |
-| Sending | local / Resend / SMTP relay, config in Admin, test send, attachments (10 files / 5 MB) |
-| Backup | NDJSON.gz export + `pnpm backup` CLI (VACUUM INTO / HTTP); `pnpm restore` (merge/replace/dry-run) |
-| Maintenance | `pnpm attachments stats|gc|migrate` (orphan GC, backend migration) |
-| Resend + DNS | verify key, create DKIM/SPF records via Cloudflare or manual |
-| IMAP | ENVELOPE, BODYSTRUCTURE, APPEND, MOVE, IDLE, SEARCH, SORT/THREAD, CONDSTORE, QRESYNC/VANISHED, keywords, STARTTLS/implicit TLS |
-| SMTP submission | authenticated (PLAIN/LOGIN), app passwords, DKIM signing |
-| Auth | first-run setup, login, sessions, roles, app passwords |
-| Threads | conversation grouping, whole-thread reader, attachments (read/download + send) |
-| Drafts | save/autosave in the composer, reopen from Drafts, delete after send |
-| Calendar | events + recurrence (EXDATE/RDATE + RECURRENCE-ID overrides), all-day, booking timezone, tokenized ICS |
-| Booking | public page, real slots, confirmation + .ics |
-| Domains | MX/SPF/DKIM/DMARC, Cloudflare apply, verify |
-| Settings | account profile, self password change, app passwords, delivery/booking summary |
-| Admin accounts | list accounts, filters, invite/reset links, enable/disable |
-| Command palette | ⌘K navigation, compose, folders, account switch, log out |
-| UI icons | Lucide icon set (sidebar, toolbar, composer, calendar, admin, settings) |
-| Categories | plus-addressing (`you+news@`) + manual tags; sidebar filters, reader chips, IMAP keywords |
-| Agent API | scoped bearer tokens (read/send/calendar/calendar.write/delete), attachments, rate limits |
-| MCP server | stdio tools for Claude Desktop, Cursor, DeepSeek Harness (mail, attachments, calendar, delete) |
-
-Screenshots: [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
-[booking](docs/screens/booking.png) · [admin](docs/screens/admin.png) ·
-[domains](docs/screens/domains.png) · [settings](docs/screens/settings.png) ·
-[accounts](docs/screens/accounts.png) · [command palette](docs/screens/palette.png) ·
-[categories](docs/screens/categories.png) · [agent access](docs/screens/agent-access.png).
+- [`docs/deploy.md`](docs/deploy.md) — VPS vs Workers, env, DNS, troubleshooting
+- [`docs/architecture.md`](docs/architecture.md) — runtime split, data model, API
+- [`docs/imap.md`](docs/imap.md) — IMAP capabilities, Apple Mail settings, keywords
+- [`docs/storage.md`](docs/storage.md) — attachment adapters, backup/restore, GC
+- [`docs/calendar.md`](docs/calendar.md) · [`docs/send.md`](docs/send.md) · [`docs/domains.md`](docs/domains.md)
+- [`docs/mcp.md`](docs/mcp.md) · [`app/docs/agent-api.md`](app/docs/agent-api.md)
 
 ## Known gaps
 
-- Shared folder grants are web/API only: IMAP authenticates as an account, so a
-  folder grantee cannot read the shared folder from Apple Mail.
-- Drafts do not keep attachments; autosave is last-write-wins across tabs.
-- Calendar overrides (RECURRENCE-ID) cover title/description/time/all-day/cancel;
-  a rule change drops them (a start shift moves them with the series).
-- IMAP has no AUTHENTICATE mechanisms (LOGIN only); expunge history is never
-  pruned; SEARCH MODSEQ is not implemented.
-- No profile-name/email edit endpoint (admin-managed); no Roles or Audit screens,
-  no people/events search, no AI assistant — those were removed from the UI
-  instead of being shown as dead menus.
-- The relational store has no Postgres adapter yet: it is synchronous
-  (`node:sqlite` / DO SQL) and needs an async repository layer — the attachment
-  store already has the adapter seam and the roadmap is in `docs/storage.md`.
-- Orphan attachment GC and backend migration are CLI-only (`pnpm attachments`);
-  no scheduled handler, and R2 migration goes through export/restore.
-- Restore is full-install ("merge" or "replace"), not point-in-time or partial.
-- Calendar/exports: single ICS feed token per account.
-- Workers has no IMAP/SMTP listeners: native clients need the VPS target. The
-  two targets keep separate stores (no migration tool between SQLite and DO).
+- No relational Postgres adapter yet: the store is synchronous (`node:sqlite` /
+  DO SQL) and needs an async repository layer; the attachment store already has
+  the adapter seam and the roadmap is in [`docs/storage.md`](docs/storage.md).
+- Workers has no IMAP/SMTP listeners; the two targets keep separate stores.
+- Shared folder grants are web/API-only (IMAP authenticates as an account).
+- Drafts don't keep attachments; autosave is last-write-wins across tabs.
+- Overrides cover title/time/all-day/cancel only; changing a rule drops them.
+- Full-install restore only (merge/replace), not point-in-time/partial.
+- IMAP: LOGIN only (no AUTHENTICATE mechanisms), no SEARCH MODSEQ.
+
+## License
+
+No license has been chosen yet — add one before distributing or accepting
+contributions.

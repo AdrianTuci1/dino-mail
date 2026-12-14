@@ -32,7 +32,7 @@ app.use('*', (c, next) => (c.req.path.startsWith('/api/') ? next() : spaFallback
 const port = Number(readEnv(undefined, 'PORT') ?? 3000);
 
 serve({fetch: app.fetch, port}, info => {
-  console.log(`mailmaxxing listening on http://localhost:${info.port}`);
+  console.log(`morrow listening on http://localhost:${info.port}`);
 });
 
 // Self-contained mail: inbound SMTP on 2525 in dev, 25 in production.
