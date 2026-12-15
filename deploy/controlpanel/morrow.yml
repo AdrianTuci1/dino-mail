@@ -100,13 +100,13 @@ services:
         mode: host
     networks:
       - morrow
+    logging: *logging
     deploy:
       replicas: 1
       placement: *placement-core
       restart_policy: *restart
       update_config:
         order: start-first
-      logging: *logging
 
   caddy:
     image: caddy:2
@@ -126,11 +126,11 @@ services:
         mode: host
     networks:
       - morrow
+    logging: *logging
     deploy:
       replicas: 1
       placement: *placement-core
       restart_policy: *restart
-      logging: *logging
 
 networks:
   morrow:

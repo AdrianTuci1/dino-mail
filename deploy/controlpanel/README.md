@@ -1,5 +1,15 @@
 # Deploying Morrow on controlpanel (mail.staticlabs.ro)
 
+> **Live since 2026-12-15.** The stack runs on `controlpanel` at
+> **https://mail.staticlabs.ro** (web, IMAP 993/143, submission 465/587,
+> inbound SMTP 25), with a Let's Encrypt certificate renewed by cron and
+> outbound through Resend from `hello@staticlabs.ro`.
+>
+> **MX of `staticlabs.ro` is still Google (`smtp.google.com`).** Inbound mail
+> from the internet arrives only if MX points to `mail.staticlabs.ro`; direct
+> deliveries to port 25 already work. Switching MX moves all `@staticlabs.ro`
+> mail away from Google Workspace — decide that explicitly.
+
 This is the Swarm stack for the production mail host. It follows the
 `core-infra` Swarm conventions (pin to the manager, named volume, docker
 secrets, json-file logging), with one deliberate exception: the hostname is
