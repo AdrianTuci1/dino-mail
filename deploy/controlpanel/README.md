@@ -5,10 +5,13 @@
 > inbound SMTP 25), with a Let's Encrypt certificate renewed by cron and
 > outbound through Resend from `hello@staticlabs.ro`.
 >
-> **MX of `staticlabs.ro` is still Google (`smtp.google.com`).** Inbound mail
-> from the internet arrives only if MX points to `mail.staticlabs.ro`; direct
-> deliveries to port 25 already work. Switching MX moves all `@staticlabs.ro`
-> mail away from Google Workspace — decide that explicitly.
+> **Mail for `staticlabs.ro` was moved off Google Workspace on 2026-12-15:**
+> the MX now points to `mail.staticlabs.ro` (priority 10), replacing
+> `smtp.google.com`. A catch-all alias `*@staticlabs.ro` routes every address
+> to the `hello@staticlabs.ro` account until dedicated accounts exist, and a
+> DMARC monitor record (`p=none`, reports to `hello@staticlabs.ro`) was added.
+> The owner account is `hello@staticlabs.ro`; the setup password was issued at
+> deploy time and should be changed in Settings.
 
 This is the Swarm stack for the production mail host. It follows the
 `core-infra` Swarm conventions (pin to the manager, named volume, docker
