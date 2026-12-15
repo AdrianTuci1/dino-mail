@@ -12,6 +12,19 @@
 > DMARC monitor record (`p=none`, reports to `hello@staticlabs.ro`) was added.
 > The owner account is `hello@staticlabs.ro`; the setup password was issued at
 > deploy time and should be changed in Settings.
+>
+> **Sender identity (2026-12-15):** Settings → Sender identity & signature holds
+> display name `Staticlabs`, footer text, and the Staticlabs profile image
+> (uploaded; served publicly at `/api/branding/avatar`). Outgoing mail is
+> `From: Staticlabs <hello@staticlabs.ro>` with a text footer and an HTML
+> signature block carrying the logo (`docs/send.md`). Calendar events can list
+> invitees and send iTIP invitations (`Invitation: …`, `invite.ics`, METHOD:REQUEST;
+> updates bump SEQUENCE; deletions/removals send METHOD:CANCEL).
+>
+> **Deploy note:** the app publishes host-mode ports, so `update_config.order`
+> must stay `stop-first` — a start-first roll fails with "host-mode port already
+> in use". Redeploy an existing stack with
+> `docker service update --force --image morrow:0.1.0 morrow_app` after building.
 
 This is the Swarm stack for the production mail host. It follows the
 `core-infra` Swarm conventions (pin to the manager, named volume, docker
