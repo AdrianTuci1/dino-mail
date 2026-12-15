@@ -50,7 +50,7 @@ const ERROR_COPY: Record<LoginErrorCode, string> = {
   invalid_request: 'Cererea nu este validă. Verifică datele și încearcă din nou.',
   invalid_email: 'Adresa de email nu este validă.',
   weak_password: 'Parola trebuie să aibă cel puțin 8 caractere.',
-  setup_complete: 'Dino-Mail este deja configurat. Autentifică-te cu contul existent.',
+  setup_complete: 'DinoMail este deja configurat. Autentifică-te cu contul existent.',
   email_taken: 'Există deja un cont cu această adresă de email.',
   invalid_credentials: 'Email sau parolă greșită.',
   account_disabled: 'Contul este dezactivat.',
@@ -349,7 +349,7 @@ export function LoginScreen(props: {
   }
 
   const title = isSetup
-    ? 'Configurează Dino-Mail'
+    ? 'Configurează DinoMail'
     : isChange
       ? 'Schimbă parola'
       : mode === 'invite'
@@ -393,7 +393,7 @@ export function LoginScreen(props: {
         style={{width: '100%', maxWidth: 340, display: 'flex', flexDirection: 'column', gap: 14}}>
         <div className="brand" style={{marginBottom: 10}}>
           <BrandMark size={26} />
-          <span>Dino-Mail</span>
+          <span>DinoMail</span>
         </div>
 
         <div>

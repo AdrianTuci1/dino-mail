@@ -38,7 +38,7 @@ export interface ApiEvent {
   id: string;
   /**
    * Stable per-occurrence UID (`<id>@morrow` or `<id>-<originalStartISO>@morrow`);
-   * the `@morrow` suffix is a legacy identifier kept across the Dino-Mail rename.
+   * the `@morrow` suffix is a legacy identifier kept across the DinoMail rename.
    */
   uid: string;
   title: string;

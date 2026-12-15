@@ -196,7 +196,7 @@ Vary: Accept-Encoding
 ```
 
 The `morrow-backup-<iso>` file name and the `morrow-backup` manifest `format`
-are legacy identifiers kept across the Dino-Mail rename so backups written
+are legacy identifiers kept across the DinoMail rename so backups written
 before the rename still validate and restore.
 
 ### NDJSON format (`version: 1`)

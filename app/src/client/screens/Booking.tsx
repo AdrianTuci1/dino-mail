@@ -303,7 +303,7 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
         <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
           <div className="brand">
             <BrandMark size={26} />
-            <span>Dino-Mail</span>
+            <span>DinoMail</span>
           </div>
           <div className="spacer" />
           <button className="btn ghost sm" onClick={onBack}>

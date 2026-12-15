@@ -1,6 +1,6 @@
 # Domains
 
-How to make Dino-Mail receive mail for a domain: add the domain, publish four DNS
+How to make DinoMail receive mail for a domain: add the domain, publish four DNS
 records, verify them, then create mailboxes.
 
 The screen lives at **Admin → Domains** (`/admin/domains`) and the API at
@@ -30,7 +30,7 @@ The API enforces this with the matrix in `app/src/server/roles.ts`
 - For Resend-managed outbound, a Resend API key with domain access (not
   send-only) is needed for Verify / Create DNS records; see `docs/send.md`.
 - The domain's DNS zone must already exist at your DNS host (Cloudflare or
-  otherwise). Dino-Mail never creates zones.
+  otherwise). DinoMail never creates zones.
 
 ## 2. Add the domain
 
@@ -91,7 +91,7 @@ qualified name in each record's `fqdn` field. Every row has a copy button, and
 **Copy all** copies the whole set as `type<TAB>name<TAB>content`.
 
 The selector is stored per domain (`domains.dkim_selector`) when the domain is
-added. Domains created before the Dino-Mail rename keep their stored selector
+added. Domains created before the DinoMail rename keep their stored selector
 (usually the old default `morrow`) and its published DNS record; only new
 domains default to `dinomail`. Pass `dkim_selector` explicitly to choose another
 valid selector.

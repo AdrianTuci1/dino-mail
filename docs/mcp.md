@@ -1,6 +1,6 @@
-# MCP: agent access to Dino-Mail mail and calendar
+# MCP: agent access to DinoMail mail and calendar
 
-Dino-Mail ships an **Agent API** (`/api/agent/*`, see
+DinoMail ships an **Agent API** (`/api/agent/*`, see
 [`app/docs/agent-api.md`](../app/docs/agent-api.md)) for MCP servers and other
 HTTP agents. This document covers the bundled standalone MCP server in
 [`mcp/`](../mcp/README.md): a small stdio program that turns that API into fifteen
@@ -17,7 +17,7 @@ Design choices, upstream contract details and the developer-facing notes live in
 MCP host (Claude Desktop / Cursor / DSH / …)
         │  MCP JSON-RPC 2.0 over stdio
         ▼
-mcp/index.mjs  ──  Authorization: Bearer mm_…  ──▶  Dino-Mail app
+mcp/index.mjs  ──  Authorization: Bearer mm_…  ──▶  DinoMail app
                                                       /api/agent/me
                                                       /api/agent/folders
                                                       /api/agent/messages[…]
@@ -47,7 +47,7 @@ mcp/index.mjs  ──  Authorization: Bearer mm_…  ──▶  Dino-Mail app
 
 1. **Start the app** (VPS/Docker deployment, or `cd app && pnpm dev` for a local
    instance on `http://127.0.0.1:3000`).
-2. **Create an agent token**: Dino-Mail → **Settings → Agent access → New token**.
+2. **Create an agent token**: DinoMail → **Settings → Agent access → New token**.
    Pick scopes (`read` is enough for reading; add `send` for writing mail,
    `calendar` for calendar reads, `calendar.write` for calendar changes and
    `delete` for a permanent message delete), copy the `mm_…` value — it is shown
@@ -79,7 +79,7 @@ node index.mjs --version
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `MORROW_URL` | no | `http://127.0.0.1:3000` | Base URL of the Dino-Mail app, without `/api`. Use HTTPS off-localhost. |
+| `MORROW_URL` | no | `http://127.0.0.1:3000` | Base URL of the DinoMail app, without `/api`. Use HTTPS off-localhost. |
 | `MORROW_TOKEN` | **yes** | — | Agent token from Settings → Agent access (`mm_…`). |
 | `MORROW_TIMEOUT_MS` | no | `30000` | Per-request timeout for Agent API calls. |
 
@@ -87,7 +87,7 @@ Without `MORROW_TOKEN` the server exits with status 1 and a hint:
 
 ```
 [dino-mail-mcp] MORROW_TOKEN is not set.
-Create a token in the Dino-Mail app under Settings → Agent access, then expose it to this server:
+Create a token in the DinoMail app under Settings → Agent access, then expose it to this server:
   MORROW_TOKEN=mm_… node index.mjs
 Set MORROW_URL too when the app is not on http://127.0.0.1:3000.
 ```
@@ -124,7 +124,7 @@ silently dropping data.
 
 Tool results are compact JSON in a text block. Failures come back as MCP tool
 errors (`isError: true`) that keep the Agent API's stable code and message, e.g.
-`Dino-Mail API error (HTTP 403, insufficient_scope): This agent token does not have
+`DinoMail API error (HTTP 403, insufficient_scope): This agent token does not have
 the "send" scope.`
 
 ### Example exchanges
@@ -187,9 +187,11 @@ differently. Replace `/absolute/path/to/dino-mail/mcp/index.mjs` with the real
 path and the token with your own.
 
 The env var names (`MORROW_URL`, `MORROW_TOKEN`, `MORROW_TIMEOUT_MS`) are kept
-from before the Morrow → Dino-Mail rename and are unchanged. Config keys and
-`serverName` in the examples below use `dino-mail`; an existing host config that
-still says `morrow` keeps working (only its tool namespace stays `mcp__morrow__*`).
+from before the Morrow → DinoMail rename and are unchanged. Config keys and
+`serverName` in the examples below use the technical identifier `dino-mail`
+(matching the package name; the brand is DinoMail); an existing host config
+that still says `morrow` keeps working (only its tool namespace stays
+`mcp__morrow__*`).
 
 ### Claude Desktop
 
@@ -299,7 +301,7 @@ DSH specifics:
 * **Prefer one token per client.** Revoking one token (Settings → Agent access)
   does not disturb the others, and takes effect on the next request.
 * **Tokens are bearer passwords.** The app stores only their SHA-256 hash and
-  shows the plaintext once; serve Dino-Mail over HTTPS (`APP_URL=https://…`) when
+  shows the plaintext once; serve DinoMail over HTTPS (`APP_URL=https://…`) when
   the MCP host runs off the same machine, and never commit a token or paste it
   into a shared file. The MCP server logs just the first 7 characters.
 * **Read-mostly by design.** The Agent API — and therefore this server — has no
@@ -310,7 +312,7 @@ DSH specifics:
 * The Agent API rate limits every request per token (default 60/minute,
   1000/hour; see `app/docs/agent-api.md` §6). A limited call is an MCP error, so
   the host can wait and retry. Put the app behind the same proxy/edge limits as
-  the rest of Dino-Mail if it is internet-facing.
+  the rest of DinoMail if it is internet-facing.
 
 ## Limitations
 
@@ -336,7 +338,7 @@ DSH specifics:
 | `MORROW_TOKEN is not set` in the client's MCP log | Add the token to the host's `env`; MCP hosts do not inherit your shell environment. |
 | `HTTP 401, invalid_token` / `revoked_token` | Recreate the token; make sure it belongs to this app instance and was not revoked. |
 | `HTTP 403, insufficient_scope` | The tool needs a scope the token lacks (e.g. `send` for `reply_to_message`). Mint a token with that scope. |
-| `Could not reach Dino-Mail … fetch failed` | Check `MORROW_URL` (scheme included, no `/api` suffix) and that the app is running. |
+| `Could not reach DinoMail … fetch failed` | Check `MORROW_URL` (scheme included, no `/api` suffix) and that the app is running. |
 | Server exits with a Node error | Run the configured command by hand — usually `pnpm install` was not run in `mcp/`. |
 | `HTTP 400, not_repliable` | The message has no usable sender/Message-ID; use `send_message`. |
 | `HTTP 413, attachment_too_large` | The attachment is larger than the 8 MiB decoded agent download cap; fetch it in the web app instead. |

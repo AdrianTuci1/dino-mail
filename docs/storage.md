@@ -1,6 +1,6 @@
 # Attachments, export and backup (operations)
 
-Dino-Mail keeps the raw MIME of every message canonical in SQLite, and stores the
+DinoMail keeps the raw MIME of every message canonical in SQLite, and stores the
 decoded attachments in a separate **content-addressed** store (deduplicated by
 SHA-256). The backend is switchable, and a full-install export/backup is
 available both over HTTP and as a CLI script for the VPS.
@@ -97,7 +97,7 @@ GET /api/admin/backup
 - Streams NDJSON, gzip when `Accept-Encoding: gzip`.
 - `Content-Disposition: attachment; filename="morrow-backup-<iso>.ndjson.gz"`.
   The `morrow-backup-` prefix and the `morrow-backup` manifest `format` are legacy
-  names kept across the Dino-Mail rename so existing backups still restore.
+  names kept across the DinoMail rename so existing backups still restore.
 - Format: manifest line, one line per table row, attachment metadata line +
   1 MiB base64 chunk lines per stored payload, `end` totals line. Full spec:
   [`app/docs/storage.md`](../app/docs/storage.md#ndjson-format-version-1).

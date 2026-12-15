@@ -371,9 +371,9 @@ export async function sendTestEmail(to?: string): Promise<TestSendResult> {
 
   const message: Outgoing = {
     to: recipient,
-    subject: 'Dino-Mail send test',
+    subject: 'DinoMail send test',
     text: [
-      'This is a test message from Dino-Mail.',
+      'This is a test message from DinoMail.',
       '',
       `Provider: ${config.provider}`,
       `From: ${config.from_address}`,

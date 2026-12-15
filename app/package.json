@@ -5,7 +5,7 @@
   "license": "MIT",
   "packageManager": "pnpm@11.28.5",
   "type": "module",
-  "description": "Dino-Mail: self-contained mail, calendar, booking and admin.",
+  "description": "DinoMail: self-contained mail, calendar, booking and admin.",
   "scripts": {
     "dev": "vite & tsx watch src/server/node.ts",
     "dev:worker": "wrangler dev",

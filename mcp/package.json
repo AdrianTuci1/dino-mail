@@ -3,7 +3,7 @@
   "version": "0.3.0",
   "private": true,
   "license": "MIT",
-  "description": "MCP server for Dino-Mail mail and calendar over the Agent API (stdio).",
+  "description": "MCP server for DinoMail mail and calendar over the Agent API (stdio).",
   "type": "module",
   "main": "index.mjs",
   "bin": {

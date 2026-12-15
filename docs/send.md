@@ -1,6 +1,6 @@
 # Outbound mail
 
-Dino-Mail sends mail through one of three providers, chosen in **Admin → Sending**
+DinoMail sends mail through one of three providers, chosen in **Admin → Sending**
 (or, as a fallback, through environment variables):
 
 | Provider | What it does | Needs |

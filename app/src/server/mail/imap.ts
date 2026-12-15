@@ -1364,7 +1364,7 @@ class ImapConnection {
   }
 
   start(): void {
-    this.write(`* OK [CAPABILITY ${this.capabilities()}] Dino-Mail IMAP ready\r\n`);
+    this.write(`* OK [CAPABILITY ${this.capabilities()}] DinoMail IMAP ready\r\n`);
     this.socket.on('data', this.dataListener);
     this.socket.on('error', error => {
       console.error('[imap] socket error', error.message);
@@ -1537,7 +1537,7 @@ class ImapConnection {
         this.write(`${tag} OK NOOP completed\r\n`);
         return;
       case 'ID':
-        this.write(`* ID ("name" "Dino-Mail" "version" "0.1" "vendor" "dino-mail")\r\n${tag} OK ID completed\r\n`);
+        this.write(`* ID ("name" "DinoMail" "version" "0.1" "vendor" "dino-mail")\r\n${tag} OK ID completed\r\n`);
         return;
       case 'ENABLE':
         this.handleEnable(tag, args);
@@ -1546,7 +1546,7 @@ class ImapConnection {
         await this.handleLogin(tag, args);
         return;
       case 'LOGOUT':
-        this.write(`* BYE Dino-Mail IMAP server logging out\r\n${tag} OK LOGOUT completed\r\n`);
+        this.write(`* BYE DinoMail IMAP server logging out\r\n${tag} OK LOGOUT completed\r\n`);
         this.cleanup();
         this.socket.end();
         return;

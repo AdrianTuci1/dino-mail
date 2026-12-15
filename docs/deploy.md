@@ -1,4 +1,4 @@
-# Deploying Dino-Mail
+# Deploying DinoMail
 
 One codebase, two deploy targets, one command each. The UI and the Hono API are
 shared (`app/src/server/app.ts`); only the runtime entry differs.

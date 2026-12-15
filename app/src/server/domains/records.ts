@@ -19,7 +19,7 @@ import {generateKeyPairSync} from 'node:crypto';
 /**
  * Selector used when the caller does not pick one, for NEW domains only.
  * Stored per domain in `domains.dkim_selector`, so domains added before the
- * Dino-Mail rename keep their existing selector and published DNS records.
+ * DinoMail rename keep their existing selector and published DNS records.
  */
 export const DEFAULT_DKIM_SELECTOR = 'dinomail';
 

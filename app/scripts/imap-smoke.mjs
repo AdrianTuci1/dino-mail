@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * End-to-end smoke test for Dino-Mail's self-contained IMAP server.
+ * End-to-end smoke test for DinoMail's self-contained IMAP server.
  *
  * It talks to a running dev server over real sockets (imapflow client + an SMTP
  * seed through nodemailer) and checks the pieces Apple Mail needs:
@@ -87,7 +87,7 @@ async function findUid(client, subject) {
 }
 
 async function main() {
-  log(`Dino-Mail IMAP smoke test against ${HOST}:${IMAP_PORT} (run ${RUN})`);
+  log(`DinoMail IMAP smoke test against ${HOST}:${IMAP_PORT} (run ${RUN})`);
 
   const client = new ImapFlow({
     host: HOST,

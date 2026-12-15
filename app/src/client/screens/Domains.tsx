@@ -548,7 +548,7 @@ export function DomainsScreen() {
           ) : filtered.length === 0 ? (
             <div style={{padding: 18, fontSize: 12, color: 'var(--ink3)', lineHeight: 1.6}}>
               {domains.length === 0
-                ? 'No domains yet. Add the domain you receive mail for; Dino-Mail generates the MX, SPF, DKIM and DMARC records and checks them for you.'
+                ? 'No domains yet. Add the domain you receive mail for; DinoMail generates the MX, SPF, DKIM and DMARC records and checks them for you.'
                 : 'No domains match this filter.'}
             </div>
           ) : (

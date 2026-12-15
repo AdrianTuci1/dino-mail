@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * End-to-end smoke test for IMAP keywords = Dino-Mail categories.
+ * End-to-end smoke test for IMAP keywords = DinoMail categories.
  *
  * Starts a DISPOSABLE server (own ports + own SQLite file), creates a session and
  * an app password directly in that file, seeds real messages over SMTP, then

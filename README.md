@@ -1,10 +1,10 @@
-![Dino-Mail — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
+![DinoMail — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 
-![Dino-Mail in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
+![DinoMail in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
 
-# Dino-Mail
+# DinoMail
 
 Self-hosted mail, calendar, booking and admin in one product. Mail is ours end to
 end: our SMTP/IMAP server, our SQLite store, our API — no external mail server.
@@ -94,7 +94,7 @@ Health check after publishing (no auth):
 
 ```bash
 curl -s https://mail.example.com/api/health
-# {"ok":true,"service":"dino-mail","runtime":"node"}
+# {"ok":true,"service":"DinoMail","runtime":"node"}
 ```
 
 Agent access (create a token in **Settings → Agent access**, scope `read`/`send`):
@@ -184,7 +184,7 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - Full-install restore only (merge/replace), not point-in-time/partial.
 - IMAP: LOGIN only (no AUTHENTICATE mechanisms), no SEARCH MODSEQ.
 - Sender avatars in Gmail/Apple Mail for unknown senders are client-controlled
-  (a brand logo there needs BIMI + a Verified Mark Certificate); the Dino-Mail
+  (a brand logo there needs BIMI + a Verified Mark Certificate); the DinoMail
   mark appears in the HTML signature and as the web app's profile image.
 - Forms: no CAPTCHA/Turnstile and no hosted public form page yet; the form is
   embedded on the site. Rate limiting is in-memory and notification failure
@@ -192,10 +192,14 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 
 ## Naming and compatibility
 
-The product was renamed from **Morrow** to **Dino-Mail** and the repository moved
-to [`AdrianTuci1/dino-mail`](https://github.com/AdrianTuci1/dino-mail). Some
-identifiers keep their pre-rename names so existing data, sessions, backups and
-deployments keep working:
+The product brand is **DinoMail** (no hyphen; renamed from **Morrow**) and the
+repository is [`dino-mail`](https://github.com/AdrianTuci1/dino-mail). The
+hyphenated `dino-mail` slug is used only for technical identifiers: the repo
+URL/path, package names (`dino-mail`, `dino-mail-mcp`), asset/file names
+(`dino-mail-mark.svg`, `dino-mail-design-review.pdf`, `dino-mail-calendar.ics`),
+the Worker and R2 names, sample domains (`@dino-mail.app`) and internal
+headers/events/paths. Some identifiers keep their pre-rename names so existing
+data, sessions, backups and deployments keep working:
 
 - cookies `morrow_session` / `morrow_account` and the `MORROW_*` MCP env vars
   (`MORROW_URL`, `MORROW_TOKEN`, `MORROW_TIMEOUT_MS`);

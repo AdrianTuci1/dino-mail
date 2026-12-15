@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Restore / import for Dino-Mail backups — the counterpart of `scripts/backup.mjs`.
+ * Restore / import for DinoMail backups — the counterpart of `scripts/backup.mjs`.
  *
  * Inputs:
  *
@@ -78,7 +78,7 @@ import {createInterface} from 'node:readline';
 import {createGunzip} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 
-// Legacy format identifiers, kept so backups written before the Dino-Mail
+// Legacy format identifiers, kept so backups written before the DinoMail
 // rename still validate and restore (see docs/storage.md).
 const BACKUP_FORMAT = 'morrow-backup';
 const BACKUP_FORMAT_VPS = 'morrow-backup-vps';

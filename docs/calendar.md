@@ -236,10 +236,10 @@ Stable UIDs:
 | occurrence generated from an RRULE | `<eventId>-<originalOccurrenceStartISO>@morrow` | series master and detached overrides share `<eventId>@morrow` + `RECURRENCE-ID` |
 
 The `@morrow` suffix (and the `X-MORROW-SERIES` header below) is a **stable
-legacy identifier** kept across the Dino-Mail rename: existing events, stored
+legacy identifier** kept across the DinoMail rename: existing events, stored
 list/API UIDs and subscribers' calendar entries keep matching. Product-facing
 strings in the documents (PRODID, calendar names, download filename) use
-Dino-Mail.
+DinoMail.
 
 The list UID is based on the **generated** start, so a retimed occurrence keeps
 its identity (`occurrenceStart`). In the feed, a series is one master `VEVENT`
@@ -387,7 +387,7 @@ CRLF with 75-octet folding):
 ```
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Dino-Mail//Calendar//EN
+PRODID:-//DinoMail//Calendar//EN
 CALSCALE:GREGORIAN
 METHOD:REQUEST
 BEGIN:VEVENT
@@ -418,7 +418,7 @@ REQUEST to `adrian@tuci.dev` + `bogdan@example.com` and this CANCEL
 ```
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Dino-Mail//Calendar//EN
+PRODID:-//DinoMail//Calendar//EN
 CALSCALE:GREGORIAN
 METHOD:CANCEL
 BEGIN:VEVENT
@@ -661,10 +661,10 @@ CRLF shown as `\r\n`):
 ```
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Dino-Mail//Calendar//EN
+PRODID:-//DinoMail//Calendar//EN
 CALSCALE:GREGORIAN
 METHOD:PUBLISH
-X-WR-CALNAME:Dino-Mail calendar
+X-WR-CALNAME:DinoMail calendar
 X-WR-TIMEZONE:Europe/Bucharest
 BEGIN:VEVENT
 UID:0e6f524e-bfa8-4ad6-a2ca-f5309cd1914d@morrow

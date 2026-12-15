@@ -33,7 +33,7 @@ import {ATTACHMENT_CHUNK_SIZE, toBase64, toBytes} from './content.js';
 
 /**
  * Identifies the file format to importers. Kept as `morrow-backup` across the
- * Dino-Mail rename so backups written before the rename still restore.
+ * DinoMail rename so backups written before the rename still restore.
  */
 export const BACKUP_FORMAT = 'morrow-backup';
 

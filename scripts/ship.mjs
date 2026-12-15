@@ -145,7 +145,7 @@ function main() {
     run('pnpm', ['install'], {cwd: appDir});
   }
 
-  console.log(`\nDino-Mail — deploy target: ${target}${dryRun ? ' (dry run)' : ''}`);
+  console.log(`\nDinoMail — deploy target: ${target}${dryRun ? ' (dry run)' : ''}`);
   if (target === 'worker') {
     buildClient();
     shipWorker({dryRun});

@@ -26,7 +26,7 @@ export const backupRoutes = new Hono<BackupEnv>();
 
 /**
  * `Content-Disposition` file name: ISO timestamp safe for filesystems. The
- * `morrow-backup-` prefix is kept across the Dino-Mail rename so the restore
+ * `morrow-backup-` prefix is kept across the DinoMail rename so the restore
  * script's file matching and existing backup archives keep working.
  */
 export function backupFilename(createdAt: Date, gzipped: boolean): string {

@@ -1,9 +1,9 @@
 /**
- * Dino-Mail brand mark.
+ * DinoMail brand mark.
  *
  * Inline SVG of the dino glyph (the same paths as `app/public/dino-mail-mark.svg`):
  * a transparent dark mark (#161414) with no background box, frame or `<rect>`, so
- * it sits directly on the light UI next to the "Dino-Mail" wordmark.
+ * it sits directly on the light UI next to the "DinoMail" wordmark.
  *
  * Shared by the app shell (topbar + loading), Login/setup and the public Booking
  * page; `aria-hidden` because the wordmark beside it already names the product.

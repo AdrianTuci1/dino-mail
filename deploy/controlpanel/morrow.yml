@@ -1,6 +1,6 @@
-# Dino-Mail — mail.staticlabs.ro (controlpanel, Docker Swarm)
+# DinoMail — mail.staticlabs.ro (controlpanel, Docker Swarm)
 #
-# The product was renamed from Morrow to Dino-Mail; the stack, service, volume,
+# The product was renamed from Morrow to DinoMail; the stack, service, volume,
 # secret, network and image names below keep their pre-rename names so the live
 # deployment is updated in place (see README.md).
 #

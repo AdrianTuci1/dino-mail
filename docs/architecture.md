@@ -1,6 +1,6 @@
 # Architecture
 
-Dino-Mail is self-contained: mail data, the SMTP listener and the API live in this
+DinoMail is self-contained: mail data, the SMTP listener and the API live in this
 repository. There is no external mail server and no protocol proxy.
 
 ## Request flow

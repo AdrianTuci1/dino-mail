@@ -286,7 +286,7 @@ function calendarLines(
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Dino-Mail//Calendar//EN',
+    'PRODID:-//DinoMail//Calendar//EN',
     'CALSCALE:GREGORIAN',
     `METHOD:${method}`,
   ];
@@ -427,7 +427,7 @@ function occurrenceOfRow(row: EventRow): Occurrence {
 }
 
 /** A one-event calendar, used for the booking confirmation download. */
-export function buildEventIcs(row: EventRow, calendarName = 'Dino-Mail booking'): string {
+export function buildEventIcs(row: EventRow, calendarName = 'DinoMail booking'): string {
   return render(calendarLines(calendarName, [occurrenceLines(occurrenceOfRow(row))]));
 }
 
@@ -514,7 +514,7 @@ export function buildInviteIcs(options: InviteIcsOptions): string {
  */
 export function buildCalendarFeed(
   feed: FeedData,
-  calendarName = 'Dino-Mail calendar',
+  calendarName = 'DinoMail calendar',
 ): string {
   const eventLinesList: string[][] = [];
   for (const occurrence of feed.singles) eventLinesList.push(occurrenceLines(occurrence));

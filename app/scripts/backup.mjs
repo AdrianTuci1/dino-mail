@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Full-install backup for Dino-Mail.
+ * Full-install backup for DinoMail.
  *
  * Two targets, one script:
  *

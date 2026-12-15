@@ -58,7 +58,7 @@ export interface Occurrence {
   endsAt: number;
   /**
    * Stable per-occurrence ICS/list UID (`<id>-<originalStartISO>@morrow`).
-   * The `@morrow` suffix is a legacy identifier kept across the Dino-Mail
+   * The `@morrow` suffix is a legacy identifier kept across the DinoMail
    * rename so existing calendar entries and feed subscribers keep matching.
    */
   uid: string;
@@ -368,7 +368,7 @@ export function parseOccurrenceKey(raw: string): number | null {
 
 /**
  * Stable occurrence UID: single events keep `<id>@morrow` (a legacy identifier
- * kept across the Dino-Mail rename); generated occurrences
+ * kept across the DinoMail rename); generated occurrences
  * append the **original** (pre-override) occurrence start instant, so an
  * occurrence keeps its identity when an override retimes it.
  */

@@ -1,9 +1,9 @@
 # Forms
 
-Public form endpoints, stored submissions and **Reply via email** in Dino-Mail.
+Public form endpoints, stored submissions and **Reply via email** in DinoMail.
 
 A static site (e.g. `staticlabs.ro/contact`) posts to a public endpoint such as
-`https://mail.staticlabs.ro/api/forms/contact`. Dino-Mail:
+`https://mail.staticlabs.ro/api/forms/contact`. DinoMail:
 
 1. accepts the post **without a session** (the token in the URL is the credential),
 2. enforces per-form CORS, a `_gotcha` honeypot and an IP-based rate limit,

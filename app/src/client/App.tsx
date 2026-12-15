@@ -174,7 +174,7 @@ export function App() {
       <div style={{minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--surface)'}}>
         <div className="brand">
           <BrandMark size={26} />
-          <span>Dino-Mail</span>
+          <span>DinoMail</span>
         </div>
       </div>
     );
@@ -734,7 +734,7 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
         <header className="topbar">
           <button className="brand" onClick={() => navigate('/mail')}>
             <BrandMark size={26} />
-            <span>Dino-Mail</span>
+            <span>DinoMail</span>
           </button>
           <div style={{position: 'relative'}}>
             <button

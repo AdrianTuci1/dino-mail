@@ -34,7 +34,7 @@ type AppHonoEnv = {Bindings: AppEnv; Variables: AppVariables};
 export const app = new Hono<AppHonoEnv>();
 
 app.get('/api/health', c =>
-  c.json({ok: true, service: 'dino-mail', runtime: runtimeName(c.env)}),
+  c.json({ok: true, service: 'DinoMail', runtime: runtimeName(c.env)}),
 );
 
 /**

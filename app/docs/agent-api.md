@@ -727,7 +727,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 ```
 
 Instants are ISO-8601 UTC strings; `uid` is stable per occurrence. The `@morrow`
-suffix is a legacy identifier kept across the Dino-Mail rename so existing
+suffix is a legacy identifier kept across the DinoMail rename so existing
 events and clients keep matching. An invalid
 window answers `400 invalid_range`.
 
