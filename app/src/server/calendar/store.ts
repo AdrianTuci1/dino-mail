@@ -43,6 +43,11 @@ export interface ApiEvent {
   uid: string;
   title: string;
   description: string | null;
+  /**
+   * Optional organizer note included in invitation/cancellation email bodies
+   * (never in the ICS DESCRIPTION); null when unset.
+   */
+  emailNote: string | null;
   /** Start of this occurrence (effective, i.e. overridden when modified). */
   startsAt: string;
   /** End of this occurrence (effective). */
@@ -93,6 +98,8 @@ export interface ApiOverride {
 export interface EventInput {
   title: string;
   description?: string | null;
+  /** Optional invitation/cancellation email note; null/omitted = none. */
+  emailNote?: string | null;
   startsAt: number;
   endsAt: number;
   allDay?: boolean;
@@ -160,6 +167,7 @@ function isRecurringSeries(row: EventRow): boolean {
 function apiBase(row: EventRow): Omit<ApiEvent, keyof ApiOccurrenceFields> {
   return {
     id: row.id,
+    emailNote: row.email_note ?? null,
     location: row.location,
     createdAt: toIso(row.created_at),
     rrule: row.rrule,
@@ -376,6 +384,7 @@ export function createEvent(accountId: string, input: EventInput): EventRow {
     account_id: accountId,
     title: input.title,
     description: input.description ?? null,
+    email_note: input.emailNote ?? null,
     starts_at: input.startsAt,
     ends_at: input.endsAt,
     all_day: input.allDay ? 1 : 0,
@@ -390,8 +399,8 @@ export function createEvent(accountId: string, input: EventInput): EventRow {
   };
   db.prepare(
     `INSERT INTO events
-       (id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates, attendees, sequence)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates, attendees, sequence, email_note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.id,
     row.account_id,
@@ -408,6 +417,7 @@ export function createEvent(accountId: string, input: EventInput): EventRow {
     row.rdates,
     row.attendees,
     row.sequence,
+    row.email_note,
   );
   return row;
 }
@@ -425,6 +435,7 @@ export function updateEvent(
     ...existing,
     title: patch.title ?? existing.title,
     description: patch.description === undefined ? existing.description : patch.description,
+    email_note: patch.emailNote === undefined ? existing.email_note : patch.emailNote,
     starts_at: patch.startsAt ?? existing.starts_at,
     ends_at: patch.endsAt ?? existing.ends_at,
     all_day: patch.allDay === undefined ? existing.all_day : patch.allDay ? 1 : 0,
@@ -440,13 +451,14 @@ export function updateEvent(
   };
   db.prepare(
     `UPDATE events
-        SET title = ?, description = ?, starts_at = ?, ends_at = ?,
+        SET title = ?, description = ?, email_note = ?, starts_at = ?, ends_at = ?,
             all_day = ?, timezone = ?, location = ?, rrule = ?,
             exdates = ?, rdates = ?, attendees = ?, sequence = ?
       WHERE account_id = ? AND id = ?`,
   ).run(
     next.title,
     next.description,
+    next.email_note,
     next.starts_at,
     next.ends_at,
     next.all_day,

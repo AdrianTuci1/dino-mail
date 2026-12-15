@@ -37,6 +37,7 @@ import {
   notificationSubject,
   type FieldEntry,
 } from './format.js';
+import {notificationFormHeaders} from './inbox-tag.js';
 import {checkFormRateLimit} from './rate-limit.js';
 import type {FormRow} from './schema.js';
 import {
@@ -353,6 +354,10 @@ formsPublicRoutes.post('/api/forms/:token', async c => {
         text: buildNotificationText(notificationInput),
         html: buildNotificationHtml(notificationInput),
         replyTo: visitor.value.email,
+        // X-DinoMail-Form-Tag / X-DinoMail-Form / X-DinoMail-Form-Group: ingest
+        // reads them so the notification lands under Mail → Categories (`forms`
+        // + the form's inbox category); see inbox-tag.ts.
+        headers: notificationFormHeaders(form),
       },
       {accountId: account.id, fromAddress: account.email},
     );

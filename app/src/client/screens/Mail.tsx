@@ -1,10 +1,16 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import {
   ACCOUNT_SWITCHED_EVENT,
   addMessageTag,
   deleteMessage,
   emptyTrash,
-  fetchFolderMessages,
   fetchFolders,
   fetchMessage,
   folderIsVisible,
@@ -34,15 +40,23 @@ import {
 import {IDENTITY_CHANGED_EVENT} from '../settings-api';
 import {fetchDraft, type ComposeDraftPrefill} from '../compose-api';
 import '../mail-view.css';
+import '../mail-mobile.css';
 import {
   Archive,
+  ArrowLeft,
+  CalendarDays,
+  Check,
   Download,
   FolderInput,
   Forward,
   Mail,
+  MailCheck,
+  Minus,
+  Paperclip,
   Reply,
   RotateCw,
   Star,
+  StarOff,
   Tag,
   Trash2,
   X,
@@ -60,6 +74,230 @@ const FOLDER_LABELS: Record<string, string> = {
 
 const COLORS = ['#E9EEF7', '#EFEAE3', '#E7F0E9', '#F1E9EF'];
 const MOVE_TARGETS: MailFolderKey[] = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash'];
+/** Messages requested per list page (server allows 1..200; default stays 100). */
+const PAGE_SIZE = 50;
+/** Server-side upper bound for one page (used when refreshing a loaded window). */
+const MAX_PAGE_SIZE = 200;
+/** Settings → Mail: single-column Gmail-like list vs. list + reading pane. */
+type MailLayout = 'gmail' | 'split';
+const MAIL_PREFS_EVENT = 'dino-mail:mail-prefs-changed';
+const MAIL_LAYOUT_CACHE_PREFIX = 'dino-mail:mail-layout:';
+const GMAIL_LAYOUT: MailLayout = 'gmail';
+/** The layout the server reports when an account has no saved preference. */
+function asMailLayout(value: unknown): MailLayout | null {
+  return value === 'gmail' || value === 'split' ? value : null;
+}
+
+/** Per-account cache so a reload paints the saved layout before `/api/settings/mail` answers. */
+function readCachedMailLayout(accountId: string | null): MailLayout {
+  try {
+    const cached = window.localStorage.getItem(`${MAIL_LAYOUT_CACHE_PREFIX}${accountId ?? 'acting'}`);
+    return asMailLayout(cached) ?? GMAIL_LAYOUT;
+  } catch {
+    return GMAIL_LAYOUT;
+  }
+}
+
+function rememberMailLayout(accountId: string | null, layout: MailLayout): void {
+  try {
+    window.localStorage.setItem(`${MAIL_LAYOUT_CACHE_PREFIX}${accountId ?? 'acting'}`, layout);
+  } catch {
+    // Private mode / storage disabled: the server stays the source of truth.
+  }
+}
+
+/** GET /api/settings/mail — the acting account's layout (null on failure). */
+async function fetchMailLayout(): Promise<MailLayout | null> {
+  try {
+    const response = await fetch('/api/settings/mail');
+    if (!response.ok) return null;
+    const data = (await response.json()) as {layout?: unknown};
+    return asMailLayout(data.layout);
+  } catch {
+    return null;
+  }
+}
+
+/** A list response row as the server sends it (pagination + Gmail flags are additive). */
+type ApiMailRow = ApiMail & {
+  hasAttachments?: boolean;
+  hasCalendar?: boolean;
+};
+
+type MailPageResult =
+  | {
+      ok: true;
+      items: ApiMailRow[];
+      total: number;
+      limit: number;
+      offset: number;
+      hasMore: boolean;
+    }
+  | {ok: false; status: number; error: string; message: string};
+
+/**
+ * GET /api/mail/list?folder&tag&limit&offset — one page of a folder view.
+ *
+ * Kept local to Mail.tsx (instead of the older `fetchFolderMessages` helper in
+ * api.ts) because pagination and the Gmail row flags are additive list fields
+ * this screen owns. `total`/`hasMore` fall back gracefully against a server
+ * that predates pagination (one capped page, no Load more).
+ */
+async function fetchMailPage(
+  folder: string,
+  tag: string | null,
+  limit: number,
+  offset: number,
+): Promise<MailPageResult> {
+  const params = new URLSearchParams({folder, limit: String(limit), offset: String(offset)});
+  if (tag) params.set('tag', tag);
+  try {
+    const response = await fetch(`/api/mail/list?${params.toString()}`);
+    const data = (await response.json().catch(() => null)) as
+      | {
+          items?: unknown;
+          total?: unknown;
+          limit?: unknown;
+          offset?: unknown;
+          hasMore?: unknown;
+          error?: string;
+          message?: string;
+        }
+      | null;
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        error: data?.error ?? `http_${response.status}`,
+        message: data?.message ?? `Could not load this folder (HTTP ${response.status}).`,
+      };
+    }
+    const rawItems = Array.isArray(data?.items) ? data.items : [];
+    const items: ApiMailRow[] = rawItems
+      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+      .map(item => {
+        const rawTags = Array.isArray(item.tags) ? item.tags : [];
+        const tags = [...new Set(rawTags.filter((tag): tag is string => typeof tag === 'string').map(tag => tag.trim().toLowerCase()).filter(Boolean))];
+        return {...(item as unknown as ApiMail), tags} as ApiMailRow;
+      });
+    const parsedTotal = Number(data?.total);
+    const total = Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : items.length;
+    const serverLimit = Number(data?.limit);
+    const serverOffset = Number(data?.offset);
+    const hasMore =
+      typeof data?.hasMore === 'boolean' ? data.hasMore : offset + items.length < total;
+    return {
+      ok: true,
+      items,
+      total,
+      limit: Number.isFinite(serverLimit) && serverLimit > 0 ? serverLimit : limit,
+      offset: Number.isFinite(serverOffset) && serverOffset >= 0 ? serverOffset : offset,
+      hasMore,
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      error: 'network_error',
+      message: 'Could not reach the mail store. Check that the server is running.',
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Batch actions (POST /api/mail/batch)
+//
+// The list's selection bar sends one request for every selected conversation
+// instead of N per-message calls. The server validates the acting account,
+// folder permissions, the 200-id cap and returns affected/changed/ignored
+// counts; the client only ever sends ids it loaded from the current list.
+// ---------------------------------------------------------------------------
+
+type BatchAction =
+  | 'read'
+  | 'unread'
+  | 'star'
+  | 'unstar'
+  | 'move'
+  | 'delete'
+  | 'archive'
+  | 'spam'
+  | 'trash';
+
+interface BatchResponse {
+  ok: true;
+  action: BatchAction;
+  /** Messages the action applied to (including ones already in that state). */
+  affected: number;
+  /** Messages that actually changed (flag flipped / folder moved). */
+  changed: number;
+  /** Ids that were unknown, cross-account or in an ungranted folder. */
+  ignored: number;
+  ignoredIds?: string[];
+  folder?: MailFolderKey;
+  account?: string;
+}
+
+type BatchOutcome =
+  | {ok: true; data: BatchResponse}
+  | {ok: false; status: number; error: string; message: string};
+
+async function batchMail(input: {
+  action: BatchAction;
+  ids: string[];
+  folder?: MailFolderKey;
+}): Promise<BatchOutcome> {
+  try {
+    const response = await fetch('/api/mail/batch', {
+      method: 'POST',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify(input),
+    });
+    const data = (await response.json().catch(() => null)) as
+      | (Partial<BatchResponse> & {error?: string; message?: string})
+      | null;
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        error: data?.error ?? `http_${response.status}`,
+        message:
+          data?.message ?? `Could not apply the action to the selected conversations (HTTP ${response.status}).`,
+      };
+    }
+    return {ok: true, data: data as BatchResponse};
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      error: 'network_error',
+      message: 'Could not reach the mail store. Check that the server is running.',
+    };
+  }
+}
+
+/** Must match the mobile breakpoint in styles.css / mail-mobile.css. */
+const MOBILE_QUERY = '(max-width: 900px)';
+
+/**
+ * True on the single-pane layout (tablet/phone): the list is full-width and a
+ * conversation opens as a full-window reader with Back. On desktop the
+ * three-pane layout keeps the reader visible next to the list.
+ */
+function useMobileViewport(): boolean {
+  const [mobile, setMobile] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia(MOBILE_QUERY).matches;
+  });
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(MOBILE_QUERY);
+    const onChange = () => setMobile(query.matches);
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, []);
+  return mobile;
+}
 
 function initialsOf(name: string): string {
   return (
@@ -325,7 +563,12 @@ const MAIL_THEME_VARS = [
 
 /** Base styles inside the iframe: theme-driven, readable, no hard-coded white. */
 const MAIL_FRAME_BASE_CSS = [
-  'html,body{margin:0;padding:0;background:transparent;}',
+  // The frame's canvas follows the shell's surface token (`--mv-surface` is
+  // copied from the shell; `:root` theme values are injected after this base
+  // sheet), so dark themes render a dark email surface instead of a white
+  // canvas. Emails that hard-code dark text remain dark-on-dark (known
+  // limitation; the Plain text toggle is the escape hatch — see docs/mail-view.md).
+  'html,body{margin:0;padding:0;background:var(--mv-surface,transparent);}',
   // `display:flow-root` establishes a block formatting context, so child
   // margins cannot collapse out of the body: `scrollHeight` then measures the
   // real content height the auto-height observer relies on.
@@ -856,7 +1099,14 @@ function AttachmentChips({message}: {message: MailThreadMessage}) {
           href={attachmentDownloadUrl(message.id, attachment.index)}
           download={attachment.filename}
           title={`Download ${attachment.filename}`}
-          style={{marginTop: 0, padding: '6px 9px', maxWidth: 320, gap: 8, textDecoration: 'none', color: 'inherit'}}>
+          style={{
+            marginTop: 0,
+            padding: '6px 9px',
+            maxWidth: 'min(320px, 100%)',
+            gap: 8,
+            textDecoration: 'none',
+            color: 'inherit',
+          }}>
           <span className="file" style={{width: 22, height: 26}} />
           <span style={{minWidth: 0, display: 'flex', flexDirection: 'column'}}>
             <span
@@ -930,6 +1180,68 @@ function threadMessageWithTags(
   return {...message, tags};
 }
 
+/**
+ * Themed checkbox for multi-select (list rows + select-all).
+ *
+ * The native input covers the whole label (invisible but focusable and
+ * keyboard-operable) so the hit target is comfortable on touch; the visible
+ * box follows the theme tokens (accent / on-accent) instead of the browser's
+ * native checkbox colours. `indeterminate` is a DOM property, hence the ref.
+ */
+function SelectBox({
+  checked,
+  indeterminate = false,
+  label,
+  title,
+  testId,
+  className,
+  onToggle,
+}: {
+  checked: boolean;
+  indeterminate?: boolean;
+  label: string;
+  title?: string;
+  /** Stable hook for the UI smoke (`data-sel`). */
+  testId?: string;
+  className?: string;
+  onToggle: (event: ReactMouseEvent<HTMLInputElement>) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (inputRef.current) inputRef.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <label
+      className={`selwrap${className ? ` ${className}` : ''}`}
+      title={title}
+      onClick={event => event.stopPropagation()}>
+      <input
+        ref={inputRef}
+        type="checkbox"
+        className="selinput"
+        checked={checked}
+        onChange={() => {
+          // Selection is driven by onClick/onToggle so Shift-click can select a
+          // range; the empty handler keeps React's controlled-input warning away.
+        }}
+        onClick={onToggle}
+        aria-label={label}
+        aria-checked={indeterminate ? 'mixed' : undefined}
+        data-sel={testId}
+      />
+      <span
+        className={`selbox${checked || indeterminate ? ' on' : ''}${indeterminate ? ' ind' : ''}`}
+        aria-hidden="true">
+        {indeterminate ? (
+          <Minus size={12} strokeWidth={2.8} />
+        ) : checked ? (
+          <Check size={12} strokeWidth={2.6} />
+        ) : null}
+      </span>
+    </label>
+  );
+}
+
 interface MailScreenProps {
   folder: string;
   query: string;
@@ -970,11 +1282,18 @@ export function MailScreen({
   onCompose,
   onOpenDraft,
 }: MailScreenProps) {
-  const [items, setItems] = useState<ApiMail[]>([]);
+  const [items, setItems] = useState<ApiMailRow[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [thread, setThread] = useState<MailThreadView | null>(null);
   const [activeSearch, setActiveSearch] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(true);
+  // ---- pagination / Load more ------------------------------------------------
+  /** Total messages in the current folder/tag/search view (server `total`). */
+  const [total, setTotal] = useState(0);
+  /** More messages exist after the loaded window; drives the Load more button. */
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [threadLoading, setThreadLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
@@ -985,6 +1304,44 @@ export function MailScreen({
   const [tagDraft, setTagDraft] = useState('');
   /** Draft id currently being fetched for the composer (blocks double clicks). */
   const [openingDraftId, setOpeningDraftId] = useState<string | null>(null);
+  /**
+   * Multi-select state: selected *conversations* keyed by thread id (the same
+   * visible rows the checkboxes render) plus the last anchor for Shift-click
+   * ranges. Bulk actions expand the selection to every loaded message of those
+   * conversations and call POST /api/mail/batch once.
+   */
+  const [selectedThreads, setSelectedThreads] = useState<Set<string>>(() => new Set());
+  const [anchorThreadId, setAnchorThreadId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  /**
+   * Mobile master/detail: true while the full-window reader covers the list.
+   * Ignored on desktop, where the reader is always part of the three-pane
+   * layout; on phones/tablets it is what makes a tapped row open full-window
+   * and Back return to the preserved list.
+   */
+  const [readerOpen, setReaderOpen] = useState(false);
+  /**
+   * Mail layout (Settings → Mail): `gmail` (default) is the single-column
+   * Gmail-like list whose reader opens full-width with Back; `split` is the
+   * classic desktop list + reading pane. Phones/tablets always use the
+   * full-window master/detail reader in both layouts.
+   */
+  const [layout, setLayout] = useState<MailLayout>(() => readCachedMailLayout(accountId));
+  const gmailMode = layout === 'gmail';
+  const gmailRef = useRef(gmailMode);
+  gmailRef.current = gmailMode;
+  const accountIdRef = useRef(accountId);
+  accountIdRef.current = accountId;
+  const cardsRef = useRef<HTMLDivElement | null>(null);
+  /** Set by refreshAll(): re-fetch the loaded window instead of the first page. */
+  const refreshLoadedRef = useRef(false);
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = items.length;
+  const viewKeyRef = useRef('');
+  const isMobile = useMobileViewport();
+  // Read inside async list loads without making them re-run on viewport resize.
+  const mobileRef = useRef(isMobile);
+  mobileRef.current = isMobile;
 
   const groups = useMemo(() => groupByThread(items), [items]);
 
@@ -998,11 +1355,71 @@ export function MailScreen({
     setItems([]);
     setSelectedId(null);
     setThread(null);
+    setSelectedThreads(new Set());
+    setAnchorThreadId(null);
+    setReaderOpen(false);
+    setTotal(0);
+    setHasMore(false);
+    setLoadingMore(false);
+    setLoadMoreError(null);
     setActiveSearch(null);
     setReaderError(null);
     setError(null);
     setFolderAccess(null);
   }, [accountId]);
+
+  // Selection belongs to the visible list: a folder/category/search/account
+  // change, a layout switch or any reload (including after a bulk action) clears
+  // it so ids the user can no longer see are never acted upon.
+  useEffect(() => {
+    setSelectedThreads(new Set());
+    setAnchorThreadId(null);
+  }, [folder, category, query, accountId, version, reloadKey, layout]);
+
+  // On the single-pane layout, leaving the current view closes the full-window
+  // reader (e.g. picking another folder from the drawer while a mail is open).
+  useEffect(() => {
+    setReaderOpen(false);
+  }, [folder, category, query, accountId]);
+
+  // Mail layout (Settings → Mail): read the acting account's saved preference on
+  // mount/account switch, cache it per account for a flash-free reload, and
+  // follow live changes from Settings (`dino-mail:mail-prefs-changed`) plus
+  // window focus (e.g. the pref saved in another tab).
+  useEffect(() => {
+    let cancelled = false;
+    setLayout(readCachedMailLayout(accountId));
+    const load = async (): Promise<void> => {
+      const loaded = await fetchMailLayout();
+      if (cancelled || loaded === null) return;
+      setLayout(loaded);
+      rememberMailLayout(accountIdRef.current, loaded);
+    };
+    void load();
+    function onPrefsChanged(event: Event): void {
+      const detail = (event as CustomEvent<{layout?: unknown}>).detail;
+      const next = asMailLayout(detail?.layout);
+      if (!next) return;
+      setLayout(next);
+      rememberMailLayout(accountIdRef.current, next);
+    }
+    function onFocus(): void {
+      void load();
+    }
+    window.addEventListener(MAIL_PREFS_EVENT, onPrefsChanged);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(MAIL_PREFS_EVENT, onPrefsChanged);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [accountId]);
+
+  // Switching layout closes an open gmail reader: the split pane is already
+  // visible on desktop, and on mobile the list is the landing view again.
+  useEffect(() => {
+    setReaderOpen(false);
+  }, [layout]);
 
   // Identity edits can make a sender avatar appear (or change): forget cached
   // misses so the next mount/row retries instead of staying on initials.
@@ -1038,20 +1455,51 @@ export function MailScreen({
   const permissionOf = (key: string | null | undefined) => folderPermissionFrom(folderAccess, key);
   const canWriteFolder = (key: string | null | undefined) => permissionOf(key) !== 'read';
 
-  // List: folder contents, or debounced server-side search results, narrowed to
-  // the active plus-addressing category. The tag is sent to the server (which
-  // filters before LIMIT) and re-applied client-side, so a server that predates
+  // List: the first page of folder contents (50 newest; "Load more" appends the
+  // rest), or debounced server-side search results, narrowed to the active
+  // plus-addressing category. The tag is sent to the server (which filters
+  // before LIMIT/OFFSET) and re-applied client-side, so a server that predates
   // the `tag` parameter still shows a correct list instead of an unfiltered one.
+  //
+  // `refreshAll()` marks the run as a refresh: the loaded window (up to the
+  // server's 200 cap) is re-read so "Load more" pages survive a star/move/delete
+  // instead of dropping back to page 1. Folder/category/search/account/layout
+  // changes always restart at offset 0 and scroll the list to the top.
   useEffect(() => {
     let cancelled = false;
     const trimmed = query.trim();
     const categoryFilter = category?.trim().toLowerCase() ?? '';
+    const keepWindow = refreshLoadedRef.current;
+    refreshLoadedRef.current = false;
+    const requestLimit = keepWindow
+      ? Math.min(MAX_PAGE_SIZE, Math.max(PAGE_SIZE, loadedCountRef.current))
+      : PAGE_SIZE;
+    viewKeyRef.current = `${accountId ?? ''}|${folder}|${categoryFilter}|${trimmed}`;
     setListLoading(true);
     setError(null);
+    if (!keepWindow) {
+      setHasMore(false);
+      setLoadingMore(false);
+      setLoadMoreError(null);
+      // A new view starts at the top of the list, like a folder click in Gmail.
+      if (cardsRef.current) cardsRef.current.scrollTop = 0;
+    }
 
-    function inCategory(items: ApiMail[]): ApiMail[] {
-      if (categoryFilter.length === 0) return items;
-      return items.filter(item => item.tags.includes(categoryFilter));
+    function inCategory(rows: ApiMailRow[]): ApiMailRow[] {
+      if (categoryFilter.length === 0) return rows;
+      return rows.filter(item => item.tags.includes(categoryFilter));
+    }
+
+    /**
+     * Which row the reader shows after a list load. Split desktop auto-opens the
+     * newest conversation; gmail and the single-pane layout land on the list.
+     */
+    function nextSelected(current: string | null, rows: ApiMailRow[]): string | null {
+      if (current && rows.some(item => item.id === current && item.folder !== 'drafts')) {
+        return current;
+      }
+      if (mobileRef.current || gmailRef.current) return null;
+      return rows.find(item => item.folder !== 'drafts')?.id ?? null;
     }
 
     async function load(): Promise<void> {
@@ -1061,47 +1509,50 @@ export function MailScreen({
         if (data === null) {
           setError('Could not reach the mail store. Check that the server is running.');
           setItems([]);
+          setTotal(0);
+          setHasMore(false);
           setSelectedId(null);
         } else {
-          const matches = inCategory(data);
+          const matches = inCategory(data as ApiMailRow[]);
           setItems(matches);
+          // Search stays capped server-side (100); there is no Load more for it.
+          setTotal(matches.length);
+          setHasMore(false);
+          setLoadMoreError(null);
           setActiveSearch(trimmed);
           // Drafts are edited in the composer, not the reader, so never auto-select
           // one: pick the first real conversation instead (or nothing in Drafts).
-          setSelectedId(current => {
-            if (current && matches.some(item => item.id === current && item.folder !== 'drafts')) {
-              return current;
-            }
-            return matches.find(item => item.folder !== 'drafts')?.id ?? null;
-          });
+          setSelectedId(current => nextSelected(current, matches));
         }
         setListLoading(false);
         return;
       }
 
-      const result = await fetchFolderMessages(folder, categoryFilter.length > 0 ? categoryFilter : null);
+      const page = await fetchMailPage(
+        folder,
+        categoryFilter.length > 0 ? categoryFilter : null,
+        requestLimit,
+        0,
+      );
       if (cancelled) return;
-      if (!result.ok) {
+      if (!page.ok) {
         // 403 = the folder was not shared with this session (folder-level ACL).
         setError(
-          result.status === 403
-            ? result.message
-            : result.message || 'Could not reach the mail store.',
+          page.status === 403 ? page.message : page.message || 'Could not reach the mail store.',
         );
         setItems([]);
+        setTotal(0);
+        setHasMore(false);
         setSelectedId(null);
         setListLoading(false);
         return;
       }
-      const data = inCategory(result.items);
+      const data = inCategory(page.items);
       setItems(data);
+      setTotal(page.total);
+      setHasMore(page.hasMore && data.length > 0);
       setActiveSearch(null);
-      setSelectedId(current => {
-        if (current && data.some(item => item.id === current && item.folder !== 'drafts')) {
-          return current;
-        }
-        return data.find(item => item.folder !== 'drafts')?.id ?? null;
-      });
+      setSelectedId(current => nextSelected(current, data));
       setListLoading(false);
     }
 
@@ -1111,7 +1562,7 @@ export function MailScreen({
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [folder, query, category, version, reloadKey, accountId, restricted]);
+  }, [folder, query, category, version, reloadKey, accountId, restricted, layout]);
 
   // Selected row -> conversation id. Depends on the stable id, not the object,
   // so marking messages read does not refetch the thread.
@@ -1121,12 +1572,19 @@ export function MailScreen({
   );
   const selectedThreadId = selectedGroup?.threadId ?? null;
   const fallbackMessageId = selectedGroup?.latest.id ?? selectedId;
+  /**
+   * Is the reader actually on screen? Split desktop shows it permanently; gmail
+   * and the single-pane layout show it only while `readerOpen` (full-window
+   * with Back). When hidden, the reader effect must not load the thread — that
+   * would silently mark unread mail read after Back or a refresh.
+   */
+  const readerVisible = (!isMobile && !gmailMode) || readerOpen;
 
   // Reader: load the whole conversation; opening it marks every unread message read.
   useEffect(() => {
     const threadId = selectedThreadId;
     const fallbackId = fallbackMessageId;
-    if (!threadId || !fallbackId) {
+    if (!threadId || !fallbackId || !readerVisible) {
       setThread(null);
       setThreadLoading(false);
       setReaderError(null);
@@ -1172,11 +1630,62 @@ export function MailScreen({
     return () => {
       cancelled = true;
     };
-  }, [selectedThreadId, fallbackMessageId, reloadKey, onFoldersChanged, accountId, threadRestricted]);
+  }, [
+    selectedThreadId,
+    fallbackMessageId,
+    reloadKey,
+    onFoldersChanged,
+    accountId,
+    threadRestricted,
+    readerVisible,
+  ]);
 
   function refreshAll(): void {
+    // List effect re-reads the loaded window (up to the 200 cap) instead of
+    // resetting to page 1 whenever the list itself was merely refreshed.
+    refreshLoadedRef.current = true;
     setReloadKey(key => key + 1);
     onFoldersChanged?.();
+  }
+
+  /**
+   * "Load more": fetches the next page (offset = loaded messages) and appends it,
+   * de-duplicated by message id. `groupByThread` re-runs over the combined list,
+   * so a conversation whose messages span the page boundary merges into its
+   * existing row instead of appearing twice. The view key guards against a
+   * folder/search/layout change landing while the page is in flight.
+   */
+  async function loadMore(): Promise<void> {
+    if (loadingMore || listLoading || !hasMore) return;
+    if (query.trim().length > 0) return;
+    const offset = items.length;
+    const categoryFilter = category?.trim().toLowerCase() ?? '';
+    const viewKey = viewKeyRef.current;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    const page = await fetchMailPage(
+      folder,
+      categoryFilter.length > 0 ? categoryFilter : null,
+      PAGE_SIZE,
+      offset,
+    );
+    if (viewKeyRef.current !== viewKey) return;
+    setLoadingMore(false);
+    if (!page.ok) {
+      setLoadMoreError(page.message);
+      return;
+    }
+    const appended = page.items.filter(item => {
+      if (categoryFilter.length > 0 && !item.tags.includes(categoryFilter)) return false;
+      return true;
+    });
+    setItems(current => {
+      const known = new Set(current.map(item => item.id));
+      return [...current, ...appended.filter(item => !known.has(item.id))];
+    });
+    setTotal(page.total);
+    // An empty page with hasMore still true would loop forever: stop.
+    setHasMore(page.hasMore && appended.length > 0);
   }
 
   /**
@@ -1216,6 +1725,307 @@ export function MailScreen({
   const activeWritable = canWriteFolder(activeFolder);
   const visibleMoveTargets = MOVE_TARGETS.filter(target => folderIsVisible(folderAccess, target));
 
+  // ---- multi-select: what is selected, and what may be done with it ---------
+  const selectedGroups = useMemo(
+    () => groups.filter(group => selectedThreads.has(group.threadId)),
+    [groups, selectedThreads],
+  );
+  const selectedConversationCount = selectedGroups.length;
+  const selectedMessageCount = useMemo(
+    () => selectedGroups.reduce((total, group) => total + group.items.length, 0),
+    [selectedGroups],
+  );
+  const allSelected = groups.length > 0 && selectedConversationCount === groups.length;
+  const someSelected = selectedConversationCount > 0;
+  /** Every selected message lives in a writable folder (read-only grants disable the bar). */
+  const canBulkWrite =
+    selectedGroups.length > 0 &&
+    selectedGroups.every(group => group.items.every(item => canWriteFolder(item.folder)));
+  /** True when every selected message already lives in Trash (Delete would be a no-op). */
+  const allSelectedInTrash =
+    selectedGroups.length > 0 &&
+    selectedGroups.every(group => group.items.every(item => item.folder === 'trash'));
+
+  // Keep selection inside the visible list when rows disappear (moved by the
+  // reader or another tab) without dropping it on an in-place flag update.
+  useEffect(() => {
+    setSelectedThreads(current => {
+      if (current.size === 0) return current;
+      const visible = new Set(groups.map(group => group.threadId));
+      let changed = false;
+      const next = new Set<string>();
+      for (const threadId of current) {
+        if (visible.has(threadId)) next.add(threadId);
+        else changed = true;
+      }
+      return changed ? next : current;
+    });
+    setAnchorThreadId(current =>
+      current !== null && groups.some(group => group.threadId === current) ? current : null,
+    );
+  }, [groups]);
+
+  // A moved/deleted conversation can empty the open reader; fall back to the list
+  // on the single-pane layout instead of leaving an empty full-window pane.
+  useEffect(() => {
+    if (readerOpen && selectedGroup === null && !listLoading) setReaderOpen(false);
+  }, [readerOpen, selectedGroup, listLoading]);
+
+  // Escape: close the mobile reader first; otherwise clear the selection when
+  // no text field, overlay or modal owns the key. (Clear button does the same.)
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent): void {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target as HTMLElement | null;
+      const editable =
+        target !== null &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          (target.tagName === 'INPUT' &&
+            (target as HTMLInputElement).type !== 'checkbox' &&
+            (target as HTMLInputElement).type !== 'radio'));
+      if (editable) return;
+      // Compose, palette and centered modals own Escape while they are open.
+      if (document.querySelector('.overlay.on, .palette-overlay, .modal-card')) return;
+      if (readerOpen) {
+        event.preventDefault();
+        setReaderOpen(false);
+        return;
+      }
+      if (selectedThreads.size === 0) return;
+      event.preventDefault();
+      setSelectedThreads(new Set());
+      setAnchorThreadId(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [readerOpen, selectedThreads]);
+
+  function clearSelection(): void {
+    setSelectedThreads(new Set());
+    setAnchorThreadId(null);
+  }
+
+  /** Plain checkbox click: toggle one conversation and make it the range anchor. */
+  function toggleThread(threadId: string): void {
+    setSelectedThreads(current => {
+      const next = new Set(current);
+      if (next.has(threadId)) next.delete(threadId);
+      else next.add(threadId);
+      return next;
+    });
+    setAnchorThreadId(threadId);
+  }
+
+  /**
+   * Shift-click: add the contiguous visible range between the last anchor and
+   * the clicked row (inclusive), preserving selection outside the range. Without
+   * an anchor the clicked row becomes the anchor.
+   */
+  function selectRange(index: number): void {
+    if (groups.length === 0) return;
+    const clamped = Math.max(0, Math.min(index, groups.length - 1));
+    const anchorIndex =
+      anchorThreadId === null ? -1 : groups.findIndex(group => group.threadId === anchorThreadId);
+    const from = anchorIndex >= 0 ? anchorIndex : clamped;
+    const start = Math.min(from, clamped);
+    const end = Math.max(from, clamped);
+    setSelectedThreads(current => {
+      const next = new Set(current);
+      for (let i = start; i <= end; i += 1) {
+        const group = groups[i];
+        if (group) next.add(group.threadId);
+      }
+      return next;
+    });
+    if (anchorIndex < 0) setAnchorThreadId(groups[clamped]?.threadId ?? null);
+  }
+
+  function toggleSelectAll(): void {
+    if (allSelected) {
+      clearSelection();
+      return;
+    }
+    setSelectedThreads(new Set(groups.map(group => group.threadId)));
+    setAnchorThreadId(groups[0]?.threadId ?? null);
+  }
+
+  /** Row click: Shift selects a range; a plain click opens the conversation. */
+  function handleRowClick(group: MailGroup, index: number, event: ReactMouseEvent<HTMLDivElement>): void {
+    if (event.shiftKey) {
+      event.preventDefault();
+      selectRange(index);
+      return;
+    }
+    const item = group.latest;
+    // Drafts reopen in the composer rather than the reader.
+    if (item.folder === 'drafts') {
+      void openDraft(item.id);
+      return;
+    }
+    setSelectedId(item.id);
+    // Gmail layout (all viewports) and the single-pane mobile/tablet layout show
+    // the full-window reader over the preserved list. Split desktop keeps the
+    // reading pane always visible, so the state stays false there (Escape then
+    // clears selection instead of closing an invisible reader).
+    if (mobileRef.current || gmailRef.current) setReaderOpen(true);
+  }
+
+  /** Checkbox click: Shift selects a range, otherwise toggles the conversation. */
+  function handleRowCheck(
+    event: ReactMouseEvent<HTMLInputElement>,
+    group: MailGroup,
+    index: number,
+  ): void {
+    event.stopPropagation();
+    if (event.shiftKey) {
+      selectRange(index);
+      return;
+    }
+    toggleThread(group.threadId);
+  }
+
+  /** "Back" in the mobile reader: return to the list (state and scroll are kept). */
+  function backToList(): void {
+    setReaderOpen(false);
+  }
+
+  /**
+   * Applies one batch action to every loaded message of the selected
+   * conversations. Flag changes update the list/reader in place (so an open
+   * thread is not re-fetched and auto-marked read); moves/deletes reload the
+   * folder, badges and tags.
+   */
+  async function runBulk(action: BatchAction, destination?: MailFolderKey): Promise<void> {
+    if (bulkBusy || selectedGroups.length === 0) return;
+    if (!canBulkWrite) {
+      setError('This selection is read-only; changing it needs read_write access.');
+      return;
+    }
+    const ids: string[] = [];
+    for (const group of selectedGroups) {
+      for (const item of group.items) ids.push(item.id);
+    }
+    const uniqueIds = [...new Set(ids)];
+    if (uniqueIds.length === 0) return;
+    // The list holds at most 100 messages, so a selection stays under the
+    // server's 200-id cap; guard anyway so a future larger list fails cleanly.
+    if (uniqueIds.length > 200) {
+      setError('Select at most 200 messages at once.');
+      return;
+    }
+    setBulkBusy(true);
+    setError(null);
+    const result = await batchMail({
+      action,
+      ids: uniqueIds,
+      ...(action === 'move' && destination ? {folder: destination} : {}),
+    });
+    setBulkBusy(false);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    clearSelection();
+    if (action === 'read' || action === 'unread' || action === 'star' || action === 'unstar') {
+      const changedIds = new Set(uniqueIds);
+      if (action === 'read' || action === 'unread') {
+        const unread = action === 'unread';
+        setItems(current =>
+          current.map(row => (changedIds.has(row.id) ? {...row, unread} : row)),
+        );
+        setThread(current =>
+          current
+            ? {
+                ...current,
+                messages: current.messages.map(message =>
+                  changedIds.has(message.id) ? {...message, unread} : message,
+                ),
+              }
+            : current,
+        );
+      } else {
+        const flagged = action === 'star';
+        setItems(current =>
+          current.map(row => (changedIds.has(row.id) ? {...row, flagged} : row)),
+        );
+        setThread(current =>
+          current
+            ? {
+                ...current,
+                messages: current.messages.map(message =>
+                  changedIds.has(message.id) ? {...message, flagged} : message,
+                ),
+              }
+            : current,
+        );
+        // In the Starred view an unstared conversation has to leave the list.
+        if (folder === 'starred' && !flagged) {
+          refreshAll();
+          setReaderOpen(false);
+          return;
+        }
+      }
+      onFoldersChanged?.();
+      return;
+    }
+    // move / delete / archive / spam / trash: rows leave this view.
+    refreshAll();
+    setReaderOpen(false);
+  }
+
+  /** Target folder of the selection bar's "Move to" select. */
+  function bulkMoveTargetDisabled(target: MailFolderKey): boolean {
+    if (!canWriteFolder(target)) return true;
+    return (
+      selectedGroups.length > 0 &&
+      selectedGroups.every(group => group.items.every(item => item.folder === target))
+    );
+  }
+
+  /**
+   * Gmail-row star: stars/unstars every loaded message of one conversation
+   * through the batch endpoint (same semantics as the selection bar), updates
+   * the row/reader in place and refreshes the sidebar Starred count. The click
+   * never opens the reader.
+   */
+  async function toggleRowStar(group: MailGroup, event: ReactMouseEvent<HTMLButtonElement>): Promise<void> {
+    event.stopPropagation();
+    if (busy || bulkBusy) return;
+    const ids = group.items.map(item => item.id);
+    if (ids.length === 0) return;
+    const starred = !group.flagged;
+    setBusy(true);
+    setError(null);
+    const result = await batchMail({action: starred ? 'star' : 'unstar', ids});
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+    const idSet = new Set(ids);
+    setItems(current =>
+      current.map(row => (idSet.has(row.id) ? {...row, flagged: starred} : row)),
+    );
+    setThread(current =>
+      current
+        ? {
+            ...current,
+            messages: current.messages.map(message =>
+              idSet.has(message.id) ? {...message, flagged: starred} : message,
+            ),
+          }
+        : current,
+    );
+    // In the Starred view an unstared conversation has to leave the list.
+    if (folder === 'starred' && !starred) {
+      refreshAll();
+      return;
+    }
+    onFoldersChanged?.();
+  }
+
   async function toggleStar(): Promise<void> {
     if (!activeId || busy) return;
     setBusy(true);
@@ -1237,8 +2047,10 @@ export function MailScreen({
         : current,
     );
     // In the Starred view an unstared conversation has to leave the list.
-    setReloadKey(key => key + 1);
-    onFoldersChanged?.();
+    refreshAll();
+    // On the single-pane layout, unstaring from the Starred view returns to the
+    // list instead of leaving a full-window reader whose row just disappeared.
+    if (folder === 'starred' && activeFlagged) setReaderOpen(false);
   }
 
   async function markUnread(): Promise<void> {
@@ -1340,6 +2152,8 @@ export function MailScreen({
       return;
     }
     refreshAll();
+    // The moved conversation left this view; on mobile go back to the list.
+    setReaderOpen(false);
   }
 
   /** Permanently empties the acting account's Trash (owner/admin only). */
@@ -1359,6 +2173,7 @@ export function MailScreen({
       return;
     }
     refreshAll();
+    setReaderOpen(false);
   }
 
   async function remove(): Promise<void> {
@@ -1372,6 +2187,7 @@ export function MailScreen({
       return;
     }
     refreshAll();
+    setReaderOpen(false);
   }
 
   const listTitle = activeSearch ? 'Search' : (FOLDER_LABELS[folder] ?? 'Inbox');
@@ -1384,57 +2200,159 @@ export function MailScreen({
 
   return (
     <>
-      <section className="list">
+      <section className={`list${gmailMode ? ' gmail' : ''}${someSelected ? ' selmode' : ''}`}>
         <div className="listhead">
-          <span className="ltitle">{listTitle}</span>
-          <span className="count" title="Conversations in this view">
-            {groups.length}
-          </span>
-          {listLoading ? <span className="count">…</span> : null}
-          {category ? (
-            <span
-              className="tag cat-chip"
-              title={`Only mail in the “${category}” category`}
-              style={{flex: 'none', maxWidth: 150, overflow: 'hidden', whiteSpace: 'nowrap'}}>
-              <Tag size={10} strokeWidth={1.8} aria-hidden />
-              <span style={{minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis'}}>
-                Category: {category}
+          <SelectBox
+            className="headcheck"
+            checked={allSelected}
+            indeterminate={someSelected && !allSelected}
+            label={
+              allSelected
+                ? 'Deselect all conversations in this view'
+                : 'Select all conversations in this view'
+            }
+            title={allSelected ? 'Clear selection' : 'Select all loaded conversations'}
+            testId="all"
+            onToggle={() => toggleSelectAll()}
+          />
+          {someSelected ? (
+            <>
+              <span className="ltitle selcount" role="status" aria-live="polite">
+                {selectedConversationCount} selected
               </span>
+              {selectedMessageCount > selectedConversationCount ? (
+                <span className="count" title="Messages across the selected conversations">
+                  {selectedMessageCount} messages
+                </span>
+              ) : null}
+              <span className="spacer" />
               <button
                 type="button"
-                className="chipx"
-                aria-label={`Clear category filter ${category}`}
-                title="Clear category filter"
-                onClick={event => {
-                  event.stopPropagation();
-                  onClearCategory?.();
-                }}>
-                <X size={10} strokeWidth={2} aria-hidden />
+                className="btn ghost sm selclear"
+                title="Clear selection (Esc)"
+                aria-label="Clear selection"
+                onClick={() => clearSelection()}>
+                <X size={13} strokeWidth={2} aria-hidden />
+                Clear
               </button>
-            </span>
-          ) : null}
-          {accountEmail ? (
-            <span
-              className="tag"
-              title={`Mailbox: ${accountEmail}`}
-              style={{
-                maxWidth: 96,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                marginLeft: 'auto',
-              }}>
-              {accountEmail}
-            </span>
-          ) : null}
-          <button
-            className="filter"
-            onClick={() => refreshAll()}
-            title="Refresh this folder"
-            style={accountEmail ? {marginLeft: 0} : undefined}>
-            <RotateCw size={14} strokeWidth={1.7} aria-hidden />
-          </button>
+            </>
+          ) : (
+            <>
+              <span className="ltitle">{listTitle}</span>
+              <span className="count" title="Conversations in this view">
+                {groups.length}
+              </span>
+              {listLoading ? <span className="count">…</span> : null}
+              {category ? (
+                <span
+                  className="tag cat-chip"
+                  title={`Only mail in the “${category}” category`}
+                  style={{flex: 'none', maxWidth: 150, overflow: 'hidden', whiteSpace: 'nowrap'}}>
+                  <Tag size={10} strokeWidth={1.8} aria-hidden />
+                  <span style={{minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis'}}>
+                    Category: {category}
+                  </span>
+                  <button
+                    type="button"
+                    className="chipx"
+                    aria-label={`Clear category filter ${category}`}
+                    title="Clear category filter"
+                    onClick={event => {
+                      event.stopPropagation();
+                      onClearCategory?.();
+                    }}>
+                    <X size={10} strokeWidth={2} aria-hidden />
+                  </button>
+                </span>
+              ) : null}
+              {accountEmail ? (
+                <span className="tag account-pill" title={`Mailbox: ${accountEmail}`}>
+                  {accountEmail}
+                </span>
+              ) : null}
+              <button
+                className="filter"
+                onClick={() => refreshAll()}
+                title="Refresh this folder"
+                aria-label="Refresh this folder">
+                <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+              </button>
+            </>
+          )}
         </div>
+        {someSelected ? (
+          <div className="selbar" role="toolbar" aria-label="Actions for the selected conversations">
+            <button
+              type="button"
+              className="btn secondary sm"
+              title="Mark the selected conversations as read"
+              disabled={!canBulkWrite || bulkBusy}
+              onClick={() => void runBulk('read')}>
+              <MailCheck size={14} strokeWidth={1.7} aria-hidden />
+              Mark read
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              title="Mark the selected conversations as unread"
+              disabled={!canBulkWrite || bulkBusy}
+              onClick={() => void runBulk('unread')}>
+              <Mail size={14} strokeWidth={1.7} aria-hidden />
+              Mark unread
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              title="Star the selected conversations"
+              disabled={!canBulkWrite || bulkBusy}
+              onClick={() => void runBulk('star')}>
+              <Star size={14} strokeWidth={1.7} aria-hidden />
+              Star
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              title="Remove the star from the selected conversations"
+              disabled={!canBulkWrite || bulkBusy}
+              onClick={() => void runBulk('unstar')}>
+              <StarOff size={14} strokeWidth={1.7} aria-hidden />
+              Unstar
+            </button>
+            <span className="selmove-wrap" title="Move the selected conversations to a folder">
+              <FolderInput size={14} strokeWidth={1.7} aria-hidden />
+              <select
+                className="movesel selmove"
+                aria-label="Move selected conversations to folder"
+                value=""
+                disabled={!canBulkWrite || bulkBusy}
+                onChange={event => {
+                  const target = event.target.value as MailFolderKey;
+                  if (target) void runBulk('move', target);
+                }}>
+                <option value="">Move to ▾</option>
+                {visibleMoveTargets.map(target => (
+                  <option key={target} value={target} disabled={bulkMoveTargetDisabled(target)}>
+                    {FOLDER_LABELS[target]}
+                  </option>
+                ))}
+              </select>
+            </span>
+            <button
+              type="button"
+              className="btn secondary sm"
+              title={allSelectedInTrash ? 'The selection is already in Trash' : 'Move the selected conversations to Trash'}
+              disabled={!canBulkWrite || bulkBusy || allSelectedInTrash}
+              onClick={() => void runBulk('delete')}>
+              <Trash2 size={14} strokeWidth={1.7} aria-hidden />
+              Delete
+            </button>
+            {!canBulkWrite ? (
+              <span className="tiny selhint" title="Read-only folder access">
+                Read-only selection
+              </span>
+            ) : null}
+          </div>
+        ) : null}
         {restricted ? (
           <div
             className="tiny"
@@ -1443,7 +2361,7 @@ export function MailScreen({
             Folder-scoped access{visibleFolderNames.length > 0 ? `: ${visibleFolderNames}` : ''}
           </div>
         ) : null}
-        <div className="cards noborder">
+        <div className="cards noborder" ref={cardsRef}>
           {error ? <div className="empty">{error}</div> : null}
           {!error && !listLoading && groups.length === 0 ? (
             <div className="empty">
@@ -1456,21 +2374,52 @@ export function MailScreen({
                   : `No messages in ${FOLDER_LABELS[folder] ?? 'this folder'}.`}
             </div>
           ) : null}
-          {groups.map(group => {
+          {groups.map((group, index) => {
             const item = group.latest;
+            const flags = item as ApiMailRow;
             const selected = item.id === selectedId;
+            const picked = selectedThreads.has(group.threadId);
+            const rowTags = gmailMode && Array.isArray(item.tags) ? item.tags.slice(0, 3) : [];
+            const hasIcons = gmailMode && (flags.hasAttachments === true || flags.hasCalendar === true);
+            const showTags =
+              rowTags.length > 0 || group.flagged || showFolderTag || group.items.length > 1;
             return (
               <div
                 key={group.threadId}
-                className={`mailcard${group.unread ? ' unread' : ''}${selected ? ' sel' : ''}`}
-                onClick={() => {
-                  // Drafts reopen in the composer rather than the reader.
-                  if (item.folder === 'drafts') {
-                    void openDraft(item.id);
-                    return;
+                className={`mailcard${group.unread ? ' unread' : ''}${selected ? ' sel' : ''}${picked ? ' picked' : ''}${gmailMode ? ' gmail-row' : ''}`}
+                data-thread={group.threadId}
+                data-has-attachments={flags.hasAttachments === true ? 'true' : undefined}
+                data-has-calendar={flags.hasCalendar === true ? 'true' : undefined}
+                onClick={event => handleRowClick(group, index, event)}>
+                <SelectBox
+                  className="rowcheck"
+                  checked={picked}
+                  label={`Select conversation from ${item.sender}: ${item.subject}`}
+                  title={
+                    picked
+                      ? 'Deselect conversation'
+                      : 'Select conversation (Shift-click selects a range)'
                   }
-                  setSelectedId(item.id);
-                }}>
+                  testId={group.threadId}
+                  onToggle={event => handleRowCheck(event, group, index)}
+                />
+                {gmailMode ? (
+                  <button
+                    type="button"
+                    className={`rowstar${group.flagged ? ' on' : ''}`}
+                    title={group.flagged ? 'Remove star' : 'Star this conversation'}
+                    aria-label={group.flagged ? 'Remove star' : 'Star this conversation'}
+                    aria-pressed={group.flagged}
+                    disabled={busy || bulkBusy}
+                    onClick={event => void toggleRowStar(group, event)}>
+                    <Star
+                      size={15}
+                      strokeWidth={1.7}
+                      fill={group.flagged ? 'currentColor' : 'none'}
+                      aria-hidden
+                    />
+                  </button>
+                ) : null}
                 <SenderAvatar
                   variant="list"
                   name={item.sender}
@@ -1479,14 +2428,52 @@ export function MailScreen({
                   selfEmail={accountEmail}
                 />
                 <div className="meta">
-                  <div className="who">
-                    <span>{item.sender}</span>
-                    <span className="tm">{item.time}</span>
-                  </div>
+                  {gmailMode ? (
+                    <div className="who">
+                      <span className="who-name">{item.sender}</span>
+                      <span className="who-meta">
+                        {hasIcons ? (
+                          <span className="rowicons">
+                            {flags.hasCalendar === true ? (
+                              <span
+                                className="rowicon cal"
+                                title="Calendar invitation"
+                                aria-label="Calendar invitation">
+                                <CalendarDays size={13} strokeWidth={1.7} aria-hidden />
+                              </span>
+                            ) : null}
+                            {flags.hasAttachments === true ? (
+                              <span
+                                className="rowicon clip"
+                                title="Has attachments"
+                                aria-label="Has attachments">
+                                <Paperclip size={13} strokeWidth={1.7} aria-hidden />
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
+                        <span className="tm">{item.time}</span>
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="who">
+                      <span>{item.sender}</span>
+                      <span className="tm">{item.time}</span>
+                    </div>
+                  )}
                   <div className="subj">{item.subject}</div>
                   <div className="prev">{item.preview}</div>
-                  {(group.flagged || showFolderTag || group.items.length > 1) && (
+                  {showTags && (
                     <div className="tags">
+                      {rowTags.map(tag => (
+                        <span
+                          key={`${group.threadId}-tag-${tag}`}
+                          className="tag cat-chip"
+                          title={`Category: ${tag}`}>
+                          <Tag size={10} strokeWidth={1.7} aria-hidden />
+                          <span className="cat-chip-label">{tag}</span>
+                        </span>
+                      ))}
                       {group.items.length > 1 ? (
                         <span className="tag">{group.items.length} messages</span>
                       ) : null}
@@ -1502,15 +2489,55 @@ export function MailScreen({
                     </div>
                   )}
                 </div>
-                {group.unread && <span className="dot" />}
+                {group.unread && !gmailMode ? <span className="dot" /> : null}
               </div>
             );
           })}
+          {groups.length > 0 ? (
+            <div className="listfoot" data-list-footer>
+              <span className="listfoot-info">
+                {activeSearch !== null
+                  ? `${items.length} match${items.length === 1 ? '' : 'es'}${hasMore ? ' · showing the newest 100' : ''}`
+                  : `Showing ${items.length} of ${total} message${total === 1 ? '' : 's'}`}
+              </span>
+              {activeSearch === null && hasMore ? (
+                <button
+                  type="button"
+                  className="btn secondary sm loadmore"
+                  disabled={loadingMore || listLoading}
+                  aria-label="Load more messages"
+                  onClick={() => void loadMore()}>
+                  {loadingMore ? 'Loading…' : 'Load more'}
+                </button>
+              ) : null}
+              {loadMoreError ? (
+                <span className="listfoot-error" role="alert">
+                  {loadMoreError}{' '}
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    disabled={loadingMore}
+                    onClick={() => void loadMore()}>
+                    Retry
+                  </button>
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </section>
 
-      <main className="reader">
+      <main className={`reader${gmailMode ? ' gmail' : ''}${readerOpen ? ' open' : ''}`}>
         <div className="rtool">
+          <button
+            type="button"
+            className="mback"
+            title="Back to the message list"
+            aria-label="Back to the message list"
+            onClick={backToList}>
+            <ArrowLeft size={16} strokeWidth={2} aria-hidden />
+            Back
+          </button>
           <button
             className="iconbtn"
             title={activeWritable ? 'Mark conversation unread' : 'Read-only folder access'}

@@ -401,7 +401,7 @@ export function ComposeDialog({
 
   return (
     <div
-      className="overlay on"
+      className="overlay on compose-overlay"
       onClick={event => {
         if (event.target === event.currentTarget) close();
       }}>

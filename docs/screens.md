@@ -24,6 +24,22 @@ Ocean / Midnight) and optional background image; see
 [`theme-sand.png`](screens/theme-sand.png) and
 [`background.png`](screens/background.png).
 
+Layout and list: **Settings → Mail** stores a per-mailbox layout — **Gmail
+style** (default: single full-width, Gmail-like list; a conversation opens
+full-width with a Back button) or **Split** (list + reading pane) — via
+`GET/PUT /api/settings/mail`. Rows support multi-select (checkboxes, Shift-click
+ranges, select-all/indeterminate, bulk Mark read/unread, Star/Unstar, Move,
+Delete, Clear/Esc), folders paginate with "Showing X of Y messages" + **Load
+more**, and phones/tablets get an off-canvas sidebar drawer plus a full-window
+reader with Back and a full-screen composer. See [`mail-ui.md`](mail-ui.md);
+screenshots [`mail-gmail.png`](screens/mail-gmail.png),
+[`mail-load-more.png`](screens/mail-load-more.png),
+[`mail-multiselect.png`](screens/mail-multiselect.png),
+[`mobile-mail-list.png`](screens/mobile-mail-list.png),
+[`mobile-mail-reader.png`](screens/mobile-mail-reader.png),
+[`mobile-drawer.png`](screens/mobile-drawer.png),
+[`mobile-compose.png`](screens/mobile-compose.png).
+
 ## Calendar — `/calendar`
 
 PURPOSE: see and edit availability. Calendars will live in the local store (no
@@ -32,11 +48,20 @@ PURPOSE: see and edit availability. Calendars will live in the local store (no
 | Screen | Purpose | Astryx components |
 | --- | --- | --- |
 | Month | overview of the month | `Calendar` (`mode="single"`, `numberOfMonths`), `Card` |
-| Week | time-grid of one week | `Calendar` + TODO(api): no time-grid component; compose with `Stack`/`Divider` |
-| Day | agenda for one day | `Item`, `Text`, `Button` |
-| Event | create/edit an event | `TextInput`, `TextArea` TODO(api), `Switch` TODO(api), `Button`, `Dialog` |
+| Week | Mon–Sun time grid with all-day row; click a slot to create | custom grid (`calendar-extra.css`) |
+| Day | single-day hour grid + all-day row | custom grid (`calendar-extra.css`) |
+| Event editor | create/edit/cancel/delete, Content template, invitation note | `TextInput`, `TextArea`, `Switch`, `Button`, modal |
+| Content templates | reusable title/description/location/duration/invite note | side panel + editor |
+| Booking availability | visual week grid (click/drag paint), presets, duration | centered overlay (`Modal`) |
 
-The month grid, event chips and Upcoming rail are theme-token surfaces; see
+The month/week/day grids, event chips, Upcoming rail and overlays are
+theme-token surfaces; see [`calendar.png`](screens/calendar.png),
+[`calendar-week.png`](screens/calendar-week.png),
+[`calendar-day.png`](screens/calendar-day.png),
+[`calendar-availability.png`](screens/calendar-availability.png),
+[`calendar-templates.png`](screens/calendar-templates.png),
+[`calendar-delete-confirm.png`](screens/calendar-delete-confirm.png),
+[`calendar-mobile.png`](screens/calendar-mobile.png) and
 [`dark-calendar.png`](screens/dark-calendar.png).
 
 ## Booking — `/book`
@@ -46,31 +71,43 @@ availability through the app; the confirmation creates a calendar event in the s
 
 | Screen | Purpose | Astryx components |
 | --- | --- | --- |
-| Public page | pick a date and slot | `Card`, `Button` (date strip), `Stack`, `Heading`, `Text` |
-| Availability | show open slots for the chosen day | `Item` or `Button` list, `Badge` (timezone), `EmptyState` |
+| Public page | pick a date and slot; editable title/description/location from owner settings | `Card`, `Button` (date strip), `Stack`, `Heading`, `Text` |
+| Availability | show open slots for the chosen day (owner availability: duration/hours/weekdays) | `Item` or `Button` list, `Badge` (timezone), `EmptyState` |
 | Confirmation | collect name/email and confirm | `Card`, `TextInput`, `Button`, `Heading`, `Text` |
+
+See [`booking.png`](screens/booking.png) and
+[`booking-custom.png`](screens/booking-custom.png).
 
 ## Settings — `/settings`
 
-PURPOSE: per-account preferences. One flat scrolling page with hairline-separated
-sections: **Profile** → **Appearance** → **Sender identity & signature** →
-**Change password** → **App passwords** → **Agent access** → **Delivery &
-booking** → **Manage** → **Session**.
+PURPOSE: per-account preferences, split into eight focused views instead of one
+long scroll: **Profile** · **Mail** · **Appearance** · **Signature** ·
+**Password** · **App passwords** · **Agent tokens** · **Advanced**. Each view
+is deep-linkable as `/settings?view=<id>` (default `/settings` = Profile;
+unknown → Profile); the view chips are pinned under the header and become a
+horizontally scrollable row on phones. Back/Forward, reload and direct links
+all work; the left app sidebar, Settings header + Refresh and the `Settings ›
+<view>` breadcrumb stay. Full reference: [`settings.md`](settings.md).
 
-| Section | Purpose |
+| View (`?view=`) | Purpose |
 | --- | --- |
-| Profile | account email/role/mailbox summary (read-only) |
-| Appearance | theme cards (Light, Dark, Sand, Ocean, Midnight), optional per-account background image (PNG/JPEG/WebP ≤ 2 MiB), background opacity slider, Save with live preview; saved per mailbox and following the topbar account switch — see [`appearance.md`](appearance.md) |
-| Sender identity & signature | From display name, signature/footer text, profile image (topbar avatar + HTML signature logo) |
-| Change password | self-service password change (signs out other sessions) |
-| App passwords | Apple Mail / IMAP + SMTP credentials |
-| Agent access | bearer tokens for MCP servers / HTTP agents |
-| Delivery & booking | read-only sending provider + booking slug/timezone summary |
-| Manage / Session | shortcuts to Admin, Domains, Accounts, Calendar, Booking; sign out |
+| Profile (`profile`, default) | account email/role/mailbox summary (read-only), "Jump to" cards (Mail layout, Appearance, Sender identity, **Change password** highlighted) + More links |
+| Mail (`mail`) | per-mailbox mail layout: **Gmail style — single column** (default; full-width list, a message opens full-width with Back) vs **Split — list + reading pane**; Save → `GET/PUT /api/settings/mail` |
+| Appearance (`appearance`) | theme cards (Light, Dark, Sand, Ocean, Midnight), optional per-account background image (PNG/JPEG/WebP ≤ 2 MiB), background opacity slider, Save; live preview is scoped to the view (leaving reverts unsaved drafts); saved per mailbox and following the topbar account switch — see [`appearance.md`](appearance.md) |
+| Signature (`signature`) | Sender identity & signature: From display name, signature/footer text, profile image (topbar avatar + HTML signature logo) |
+| Password (`password`) | **Change password** (self-service; signs out other sessions) + **Session** sign out |
+| App passwords (`app-passwords`) | Apple Mail / IMAP + SMTP credentials: create, one-time secret, list, revoke |
+| Agent tokens (`agent-tokens`) | Agent access: bearer tokens for MCP servers / HTTP agents with scopes, create/revoke + audit rows |
+| Advanced (`advanced`) | read-only Delivery & booking summary (provider, from, booking slug/timezone) + Manage shortcuts to Admin/Domains/Accounts (owner/admin only), Calendar, Booking |
 
-Screenshots: [`appearance.png`](screens/appearance.png) (Appearance section,
-light), [`settings-identity.png`](screens/settings-identity.png) (Sender identity
-& signature + topbar avatar). Dark/extra themes are shown on Mail/Calendar/Admin
+Screenshots: [`settings.png`](screens/settings.png) (Profile),
+[`settings-mail.png`](screens/settings-mail.png) (Mail layout),
+[`settings-appearance.png`](screens/settings-appearance.png) and
+[`appearance.png`](screens/appearance.png) (Appearance),
+[`settings-password.png`](screens/settings-password.png) (Password),
+[`settings-identity.png`](screens/settings-identity.png) (Signature + topbar
+avatar), [`settings-mobile.png`](screens/settings-mobile.png) (Profile at
+390×844). Dark/extra themes are shown on Mail/Calendar/Admin
 ([`dark-mail.png`](screens/dark-mail.png),
 [`dark-calendar.png`](screens/dark-calendar.png),
 [`dark-admin.png`](screens/dark-admin.png),
@@ -84,24 +121,30 @@ PURPOSE: operate the installation. Visible only to `owner`/`admin`
 
 | Screen | Purpose | Astryx components |
 | --- | --- | --- |
-| Domains | list/add mail domains, show DNS status | `Table`, `Badge`, `Button`, `Dialog` |
-| Mailboxes | list mailboxes and quota, create one | `Table`, `Button`, `Dialog`, `TextInput` |
+| Domains | list/add mail domains; row opens separate detail view (`/admin/domains?domain=<id>`) with records, apply/verify, setup and delete | `Table`, `Badge`, `Button`, `Dialog` |
+| Mailboxes | list mailboxes; row opens separate detail view (`/admin?mailbox=<id>`) with stats, sign-in, settings, access grants and delete | `Table`, `Button`, `Dialog`, `TextInput` |
 | Accounts | list accounts, invite, disable | `Table`, `Avatar`, `Badge`, `Button` |
 | Roles | assign app roles | `Table`, `TabList`/`Tab`, `Badge`, `Button` |
 | Audit | read the admin action log | `Table`, `TextInput` (filter), `EmptyState` |
 
-The admin root is deliberately compact: header + **Quicklinks** (Cloudflare DNS,
-Resend domains, Resend API keys) + action buttons + the Mailboxes table/drawer.
-Secondary surfaces open in **centered overlay modals** (`.overlay.centered` +
+The admin root is deliberately compact: header with subtitle + **Quicklinks**
+(Cloudflare DNS, Resend domains, Resend API keys) + action buttons + the
+Mailboxes list. Mailboxes and Domains have **no side drawer**: clicking a row
+opens a separate detail view with Back, deep-linkable by query string
+(`/admin?mailbox=<id>`, `/admin/domains?domain=<id>`), with reload and browser
+Back/Forward support. Secondary surfaces open in **centered overlay modals**
+(`.overlay.centered` +
 `.modal-card`): **Sending** (wide ~1040px, provider form + DNS records + Resend
 domains), **App passwords**, **Aliases**, **New mailbox**, **Add domain** (on
 Domains, also auto-opened by `/admin/domains?add=1`) and the **Reset/Invite result**
 (`email sent` badge, clickable one-time link, Copy link, Open link, Dismiss).
 Modals close on Esc, backdrop click and the ✕ button; the compose dialog and
 calendar editors keep their bottom-right overlay style. See the screenshots
-[`admin.png`](screens/admin.png), [`admin-sending.png`](screens/admin-sending.png),
-[`domains.png`](screens/domains.png), [`accounts.png`](screens/accounts.png) and
-[`accounts-reset.png`](screens/accounts-reset.png).
+[`admin.png`](screens/admin.png), [`admin-mailbox-detail.png`](screens/admin-mailbox-detail.png),
+[`admin-sending.png`](screens/admin-sending.png),
+[`domains.png`](screens/domains.png), [`domain-detail.png`](screens/domain-detail.png),
+[`accounts.png`](screens/accounts.png), [`accounts-reset.png`](screens/accounts-reset.png)
+and [`admin-mobile.png`](screens/admin-mobile.png).
 
 `app/scripts/admin-ui-smoke.mjs` (headless Chrome, disposable server with a real
 SMTP relay sink and a second Cloudflare-less instance) drives all of the above,
@@ -114,7 +157,8 @@ Sand, Ocean and Midnight; the required UI smoke covers a centered modal and
 Admin → Forms in Dark. See [`dark-admin.png`](screens/dark-admin.png).
 
 `app/scripts/appearance-ui-smoke.mjs` (headless Chrome, disposable server, two
-accounts with real logins) drives Settings → Appearance, Dark/Sand themes, the
+accounts with real logins) drives Settings → Appearance
+(`/settings?view=appearance`), Dark/Sand themes, the
 background upload/opacity/remove flow and account switching, audits computed
 contrast/surfaces across Mail, Calendar, Booking, Admin (+ modal), Forms and
 Settings, and regenerates [`appearance.png`](screens/appearance.png),
@@ -123,3 +167,15 @@ Settings, and regenerates [`appearance.png`](screens/appearance.png),
 [`dark-admin.png`](screens/dark-admin.png),
 [`theme-sand.png`](screens/theme-sand.png) and
 [`background.png`](screens/background.png).
+
+`app/scripts/settings-views-smoke.mjs` (headless Chrome, disposable server, real
+auth) covers the split Settings views end-to-end: default Profile-only render,
+tab clicks updating `?view=`, deep links/reload/Back/Forward/keyboard arrows,
+Mail layout Choose/Save/reload via the real `/api/settings/mail` endpoint,
+Appearance preview revert on leaving the view, real password change (old fails,
+new works), app-password and agent-token create/reload/revoke, Advanced
+shortcuts, dark-theme contrast on every view, mobile 390px overflow + scrollable
+chips + stacked cards, and Sign out from Password → Session. It writes
+[`settings.png`](screens/settings.png), `settings-mail.png`,
+`settings-appearance.png`, `settings-identity.png`, `settings-password.png` and
+`settings-mobile.png`; see [`settings.md`](settings.md).

@@ -7,7 +7,9 @@
  */
 
 import {normalizeAddress} from '../mail/aliases.js';
+import {normalizeTag} from '../mail/routing.js';
 import type {FieldEntry} from './format.js';
+import {MAX_INBOX_TAG_LENGTH} from './inbox-tag.js';
 
 export const MAX_FORM_NAME = 120;
 export const MAX_ORIGINS = 20;
@@ -175,6 +177,11 @@ export interface FormPatch {
   allowed_origins?: string;
   success_redirect?: string | null;
   email_field?: string;
+  /**
+   * Inbox category of notification emails (normalised with `normalizeTag`).
+   * '' disables auto-tagging; omitted on create → `form-<public_token>`.
+   */
+  inbox_tag?: string;
   active?: boolean;
   store_submissions?: boolean;
   /** Only accepted on create; stored as `public_token`. */
@@ -316,6 +323,40 @@ export function validateFormInput(
       };
     }
     patch.email_field = body.email_field.trim();
+  }
+
+  if (body.inbox_tag !== undefined) {
+    if (typeof body.inbox_tag !== 'string') {
+      return {
+        ok: false,
+        error: 'invalid_inbox_tag',
+        message: 'inbox_tag must be a string such as "form-contact" (or "" to disable tagging).',
+      };
+    }
+    const trimmed = body.inbox_tag.trim();
+    if (trimmed.length === 0) {
+      // Explicit empty = no auto-tagging for this form (notifications carry no
+      // X-DinoMail-Form-Tag header and ingest adds nothing).
+      patch.inbox_tag = '';
+    } else {
+      if (trimmed.length > MAX_INBOX_TAG_LENGTH) {
+        return {
+          ok: false,
+          error: 'invalid_inbox_tag',
+          message: `inbox_tag must be at most ${MAX_INBOX_TAG_LENGTH} characters.`,
+        };
+      }
+      const normalized = normalizeTag(trimmed);
+      if (normalized === null) {
+        return {
+          ok: false,
+          error: 'invalid_inbox_tag',
+          message:
+            'inbox_tag must contain at least one character in a-z, 0-9, dot, dash or underscore (e.g. "form-contact").',
+        };
+      }
+      patch.inbox_tag = normalized;
+    }
   }
 
   if (body.active !== undefined) {

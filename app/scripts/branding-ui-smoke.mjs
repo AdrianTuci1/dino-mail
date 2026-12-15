@@ -562,7 +562,8 @@ async function main() {
     requireCondition(cookieResult.success !== false, 'Network.setCookie failed');
     console.log('chrome connected, session cookie set');
 
-    await cdp.send('Page.navigate', {url: `${appUrl}/settings`});
+    // Sender identity & signature is its own deep-linked Settings view.
+    await cdp.send('Page.navigate', {url: `${appUrl}/settings?view=signature`});
     await cdp.waitForJs(
       'Settings identity section + topbar',
       `document.readyState === 'complete' && !!document.querySelector('#sender-identity') && !!document.querySelector('header.topbar') && !!document.querySelector('#mm-identity-display-name')`,

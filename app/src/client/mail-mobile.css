@@ -1,0 +1,613 @@
+/* ---------------------------------------------------------------------------
+ * Mail: multi-select (checkboxes + batch action bar) and the mobile
+ * master/detail layout.
+ *
+ * Imported from screens/Mail.tsx after mail-view.css. Uses only the shell's
+ * theme tokens (--surface, --ink, --accent, --on-accent, --active, --info…),
+ * so selection, the action bar and the full-window reader stay readable in
+ * Light, Dark, Sand, Ocean, Midnight and with a workspace background.
+ *
+ * Breakpoint: 900px — the same one styles.css uses for the off-canvas sidebar
+ * and the full-screen composer. Above it the three-pane layout is unchanged
+ * (the reader is always visible, checkboxes appear on hover/focus/selection).
+ * At or below it the list is full-width and a tapped conversation opens the
+ * reader as a fixed full-window view with a prominent Back button.
+ * ------------------------------------------------------------------------- */
+
+/* ---------- selection checkboxes (row + select-all) ---------- */
+
+.selwrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  cursor: pointer;
+  border-radius: 9px;
+}
+
+/* The native input covers the whole label: focusable, keyboard-operable and a
+ * comfortable touch target, while the visible box is drawn below. */
+.selinput {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.selbox {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--control-border);
+  background: var(--surface);
+  color: var(--on-accent);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  transition:
+    background 0.1s ease,
+    border-color 0.1s ease;
+}
+
+.selbox svg {
+  display: block;
+}
+
+.selbox.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.selinput:focus-visible + .selbox {
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+}
+
+.selwrap:hover .selbox {
+  border-color: var(--ink3);
+}
+
+.selwrap:hover .selbox.on {
+  border-color: var(--accent);
+  opacity: 0.92;
+}
+
+/* Row checkbox: hidden on desktop until the row is hovered/focused, part of a
+ * selection, or the list is in selection mode; always visible on touch. It keeps
+ * its slot while hidden, so hovering never shifts the row's text. */
+.rowcheck {
+  padding: 6px;
+  margin: -6px 0 -6px -5px;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.mailcard:hover .rowcheck,
+.mailcard:focus-within .rowcheck,
+.mailcard.picked .rowcheck,
+.selmode .rowcheck {
+  opacity: 1;
+}
+
+.rowcheck:hover {
+  background: var(--hover);
+}
+
+/* Header select-all: always visible; sits in the same slot as the v1 title. */
+.headcheck {
+  padding: 6px;
+  margin: -6px 0 -6px -6px;
+}
+
+/* Selected rows: a tinted card with an accent edge, distinct from the reader's
+ * own `.sel` (last opened) highlight. Works in every theme via tokens. */
+.mailcard.picked,
+.cards.noborder .mailcard.picked {
+  background: var(--active);
+  border-color: var(--active-border);
+  box-shadow: inset 3px 0 0 var(--info);
+}
+
+.mailcard.picked:hover {
+  background: var(--active);
+}
+
+/* ---------- list header selection mode + batch action bar ---------- */
+
+.ltitle.selcount {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.selbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  flex: none;
+  background: var(--muted);
+  border-bottom: 1px solid var(--line2);
+}
+
+.selbar .btn {
+  height: 27px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  gap: 4px;
+  flex: none;
+}
+
+.selbar .btn:focus-visible,
+.selclear:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+
+.selmove-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ink3);
+  flex: none;
+}
+
+.selbar .movesel {
+  height: 27px;
+  font-size: 11.5px;
+  padding: 0 6px;
+  max-width: 126px;
+}
+
+.selhint {
+  font-size: 10.5px;
+  color: var(--ink3);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+/* ---------- Gmail layout: single full-width list + Gmail-like rows ----------
+ * Default layout (Settings → Mail, API /api/settings/mail). On desktop the
+ * sidebar stays; the list takes the whole content width and the reader is a
+ * full-window view (`.reader.open`) with Back. `split` keeps the list + reading
+ * pane and never adds these classes. */
+
+.list.gmail {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+  border-right: 0;
+}
+
+.list.gmail .cards {
+  padding: 0;
+}
+
+/* Flat rows with a hairline separator, like Gmail; selected rows get the
+ * accent edge while unread rows keep the theme's unread tint + bold text. */
+.list.gmail .cards.noborder .mailcard.gmail-row {
+  border: 0;
+  border-bottom: 1px solid var(--line2);
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: 9px 14px;
+  gap: 9px;
+  align-items: center;
+  min-height: 58px;
+  background: var(--surface);
+}
+
+.list.gmail .cards.noborder .mailcard.gmail-row:hover {
+  background: var(--row-hover);
+}
+
+.list.gmail .cards.noborder .mailcard.gmail-row.unread {
+  background: var(--unread-bg);
+}
+
+.list.gmail .cards.noborder .mailcard.gmail-row.unread:hover {
+  background: var(--row-hover);
+}
+
+.list.gmail .cards.noborder .mailcard.gmail-row.picked {
+  background: var(--active);
+  box-shadow: inset 3px 0 0 var(--info);
+}
+
+.list.gmail .cards.noborder .mailcard.gmail-row.picked:hover {
+  background: var(--active);
+}
+
+.list.gmail .mailcard.gmail-row .av {
+  width: 32px;
+  height: 32px;
+  margin-top: 0;
+}
+
+.list.gmail .mailcard.gmail-row .who {
+  align-items: center;
+  font-size: 13px;
+}
+
+.list.gmail .mailcard.gmail-row.unread .who {
+  font-weight: 750;
+}
+
+.list.gmail .mailcard.gmail-row .who-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list.gmail .mailcard.gmail-row .who-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.list.gmail .mailcard.gmail-row .subj {
+  font-size: 13px;
+  margin-top: 1px;
+}
+
+.list.gmail .mailcard.gmail-row.unread .subj {
+  font-weight: 700;
+}
+
+.list.gmail .mailcard.gmail-row .prev {
+  font-size: 12px;
+  margin-top: 1px;
+}
+
+.list.gmail .mailcard.gmail-row .tags {
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.list.gmail .mailcard.gmail-row .rowicons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ink3);
+}
+
+.list.gmail .mailcard.gmail-row .rowicon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  color: var(--ink3);
+}
+
+.list.gmail .mailcard.gmail-row .dot {
+  display: none;
+}
+
+/* Row star (Gmail rows only): outline until starred, warning tint when on. */
+.rowstar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--ink3);
+  margin: -2px 0;
+}
+
+.rowstar:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.rowstar.on {
+  color: var(--warning);
+}
+
+.rowstar:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.rowstar:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+
+/* Gmail rows put the checkbox flush left and keep the star next to it. */
+.list.gmail .rowcheck {
+  padding: 6px;
+  margin: -6px 0 -6px -8px;
+}
+
+/* ---------- list footer: "Showing X of Y messages" + Load more ---------- */
+
+.listfoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 14px calc(16px + env(safe-area-inset-bottom));
+  font-size: 11.5px;
+  color: var(--ink3);
+}
+
+.listfoot-info {
+  font-variant-numeric: tabular-nums;
+}
+
+.listfoot .btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.listfoot-error {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--error);
+  font-size: 11.5px;
+}
+
+/* ---------- full-window reader (Gmail layout on any viewport + single-pane
+ * mobile/tablet in either layout) ------------------------------------------
+ * Fixed over the whole viewport (including the shell topbar) with its own
+ * scroll; the list stays mounted underneath so folder, search, scroll position,
+ * loaded pages and selection are preserved for Back. Split desktop never gets
+ * `.open`, so its reading pane is untouched. */
+
+.mback {
+  display: none;
+}
+
+.reader.gmail {
+  display: none;
+}
+
+.reader.open {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  width: auto;
+  min-width: 0;
+  background: var(--surface);
+  padding: 0 20px calc(24px + env(safe-area-inset-bottom));
+  gap: 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 0;
+}
+
+.reader.open .rtool {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px 8px;
+  margin: 0 -20px;
+  border-bottom: 1px solid var(--line2);
+}
+
+.reader.open .mback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 650;
+  font-size: 12.5px;
+  flex: none;
+  order: -2;
+}
+
+.reader.open .mback svg {
+  flex: none;
+}
+
+.reader.open .mback:hover {
+  opacity: 0.92;
+}
+
+.reader.open .mback:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 2px;
+}
+
+.reader.open .rsubj {
+  font-size: 21px;
+  line-height: 1.25;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
+.reader.open .rmeta {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.reader.open .rbody {
+  max-width: none;
+  padding-bottom: 8px;
+}
+
+.reader.open .hr {
+  margin: 8px 0;
+}
+
+/* With a workspace background the full-window surfaces go nearly opaque so
+ * text keeps its contrast (the shell's glass panels stay translucent). */
+.app[data-has-bg="true"] .reader.open {
+  background: rgba(var(--surface-rgb), 0.94);
+  -webkit-backdrop-filter: blur(var(--panel-blur)) saturate(1.05);
+  backdrop-filter: blur(var(--panel-blur)) saturate(1.05);
+}
+
+.app[data-has-bg="true"] .reader.open .rtool {
+  background: rgba(var(--surface-rgb), 0.94);
+}
+
+/* Desk/laptop without hover (touchscreen): keep checkboxes tappable. */
+@media (hover: none) {
+  .rowcheck {
+    opacity: 1;
+  }
+}
+
+/* ---------- single-pane layout (phone + tablet, <= 900px) ---------- */
+
+@media (max-width: 900px) {
+  /* List takes the full width; the reader is hidden until a row is opened. */
+  .list {
+    width: 100%;
+    flex: 1;
+    border-right: 0;
+  }
+
+  .listhead {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .listhead .account-pill {
+    display: none;
+  }
+
+  .listhead .filter {
+    margin-left: auto;
+  }
+
+  .cards {
+    padding: 8px;
+  }
+
+  .mailcard {
+    padding: 10px;
+    gap: 9px;
+    border-radius: 18px;
+  }
+
+  /* Gmail rows stay flat/full-bleed on phones too. */
+  .list.gmail .cards {
+    padding: 0;
+  }
+
+  .list.gmail .cards.noborder .mailcard.gmail-row {
+    padding: 10px 12px;
+  }
+
+  .rowcheck {
+    opacity: 1;
+    padding: 8px;
+    margin: -8px 0 -8px -6px;
+  }
+
+  .list.gmail .rowcheck {
+    padding: 8px;
+    margin: -8px 0 -8px -8px;
+  }
+
+  .rowcheck .selbox,
+  .headcheck .selbox {
+    width: 18px;
+    height: 18px;
+  }
+
+  .headcheck {
+    padding: 8px;
+    margin: -8px 0 -8px -8px;
+  }
+
+  .rowstar {
+    width: 34px;
+    height: 34px;
+  }
+
+  .selbar {
+    padding: 7px 8px;
+    gap: 5px;
+  }
+
+  .selbar .btn {
+    height: 30px;
+    padding: 0 9px;
+  }
+
+  .selbar .movesel {
+    height: 30px;
+  }
+
+  .empty {
+    padding: 16px 6px;
+  }
+
+  /* Split layout on phones/tablets: the reading pane is hidden until opened. */
+  .reader {
+    display: none;
+  }
+
+  /* Full-window reader: tighter gutters + touch-sized actions. */
+  .reader.open {
+    padding: 0 14px calc(20px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+
+  .reader.open .rtool {
+    padding: max(10px, env(safe-area-inset-top)) 14px 8px;
+    margin: 0 -14px;
+  }
+
+  .reader.open .rtool .spacer {
+    display: none;
+  }
+
+  .reader.open .rtool .iconbtn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .reader.open .rtool .movesel {
+    height: 34px;
+  }
+
+  .reader.open .rtool .btn.sm {
+    height: 32px;
+  }
+
+  .reader.open .rsubj {
+    font-size: 17px;
+    margin-top: 2px;
+  }
+
+  .reader.open .rbody {
+    font-size: 13.5px;
+  }
+}

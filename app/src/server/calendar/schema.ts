@@ -20,6 +20,12 @@
  * columns replace the generated fields when set — `cancelled = 1` drops the
  * occurrence from the expanded set. `calendar_settings`
  * stores the per-account public-booking timezone and slug.
+ * `email_note` is the optional plain-text note the organizer adds to the
+ * invitation/cancellation email body (never to the ICS DESCRIPTION).
+ * `event_templates` stores reusable event content presets (title, description,
+ * location, invitation note, duration) per account. `calendar_settings` also
+ * holds the public booking page content (title/description/location) and
+ * availability (slot duration, per-weekday hours).
  * `account_id` scopes events to the signed-in account; a booking writes to the
  * install's default account.
  *
@@ -53,6 +59,14 @@ db.exec(`
     account_id TEXT PRIMARY KEY,
     booking_timezone TEXT NOT NULL DEFAULT 'Europe/Bucharest',
     booking_slug TEXT NOT NULL DEFAULT 'adrian',
+    booking_title TEXT,
+    booking_description TEXT,
+    booking_location TEXT,
+    booking_duration_minutes INTEGER NOT NULL DEFAULT 30,
+    booking_day_start TEXT NOT NULL DEFAULT '09:00',
+    booking_day_end TEXT NOT NULL DEFAULT '17:00',
+    booking_weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4',
+    booking_day_hours TEXT,
     updated_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS event_overrides (
@@ -69,6 +83,19 @@ db.exec(`
     PRIMARY KEY (event_id, occurrence_start_iso)
   );
   CREATE INDEX IF NOT EXISTS event_overrides_event ON event_overrides(event_id);
+  CREATE TABLE IF NOT EXISTS event_templates (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    location TEXT,
+    email_note TEXT,
+    duration_minutes INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS event_templates_account ON event_templates(account_id);
 `);
 
 /** Columns of `events`, read once for the additive migrations below. */
@@ -113,6 +140,60 @@ if (!columns.has('sequence')) {
   db.exec('ALTER TABLE events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0');
 }
 
+// Organizer's invitation note: shown in the invitation/cancellation email body
+// only (the ICS DESCRIPTION stays the event description). NULL on old rows.
+if (!columns.has('email_note')) {
+  db.exec('ALTER TABLE events ADD COLUMN email_note TEXT');
+}
+
+/**
+ * Columns of `calendar_settings`, read for the additive booking-page/content/
+ * availability migrations. An install written before those features existed has
+ * only account_id/booking_timezone/booking_slug/updated_at; the defaults below
+ * match the original 30-minute Mon–Fri 09:00–17:00 grid.
+ */
+function settingsColumns(): Set<string> {
+  const rows = db.prepare('PRAGMA table_info(calendar_settings)').all() as unknown as Array<{
+    name: string;
+  }>;
+  return new Set(rows.map(row => row.name));
+}
+
+const settingsCols = settingsColumns();
+
+if (!settingsCols.has('booking_title')) {
+  db.exec('ALTER TABLE calendar_settings ADD COLUMN booking_title TEXT');
+}
+if (!settingsCols.has('booking_description')) {
+  db.exec('ALTER TABLE calendar_settings ADD COLUMN booking_description TEXT');
+}
+if (!settingsCols.has('booking_location')) {
+  db.exec('ALTER TABLE calendar_settings ADD COLUMN booking_location TEXT');
+}
+if (!settingsCols.has('booking_duration_minutes')) {
+  db.exec(
+    'ALTER TABLE calendar_settings ADD COLUMN booking_duration_minutes INTEGER NOT NULL DEFAULT 30',
+  );
+}
+if (!settingsCols.has('booking_day_start')) {
+  db.exec(
+    "ALTER TABLE calendar_settings ADD COLUMN booking_day_start TEXT NOT NULL DEFAULT '09:00'",
+  );
+}
+if (!settingsCols.has('booking_day_end')) {
+  db.exec(
+    "ALTER TABLE calendar_settings ADD COLUMN booking_day_end TEXT NOT NULL DEFAULT '17:00'",
+  );
+}
+if (!settingsCols.has('booking_weekdays')) {
+  db.exec(
+    "ALTER TABLE calendar_settings ADD COLUMN booking_weekdays TEXT NOT NULL DEFAULT '0,1,2,3,4'",
+  );
+}
+if (!settingsCols.has('booking_day_hours')) {
+  db.exec('ALTER TABLE calendar_settings ADD COLUMN booking_day_hours TEXT');
+}
+
 /** Raw row shape of the `events` table. */
 export interface EventRow {
   id: string;
@@ -134,11 +215,13 @@ export interface EventRow {
   attendees: string | null;
   /** iTIP SEQUENCE: 0 on creation, +1 on every invitation-relevant update. */
   sequence: number;
+  /** Optional organizer note included in invitation/cancellation emails, or NULL. */
+  email_note: string | null;
 }
 
 /** Column list reused by every SELECT so row ordering stays in one place. */
 export const EVENT_COLUMNS =
-  'id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates, attendees, sequence';
+  'id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates, attendees, sequence, email_note';
 
 /**
  * Raw row shape of `event_overrides`: a detached occurrence edit

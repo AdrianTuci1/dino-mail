@@ -10,14 +10,22 @@
  *   GET    /api/calendar/events?from&to     list occurrences (overlapping window)
  *   POST   /api/calendar/events             create (optionally recurring)
  *   PATCH  /api/calendar/events/:id         partial update
- *   DELETE /api/calendar/events/:id         delete (a master deletes the series)
+ *   DELETE /api/calendar/events/:id         delete (a master deletes the series);
+ *                                           `?notify=0` / `{notifyAttendees:false}`
+ *                                           deletes silently (no CANCEL email)
  *   PUT    /api/calendar/events/:id/occurrences/:occurrenceStart
  *                                           create/update one occurrence override
  *                                           (RECURRENCE-ID; retitle/retime/cancel)
  *   DELETE /api/calendar/events/:id/occurrences/:occurrenceStart
  *                                           drop the override (restore generated)
- *   GET    /api/calendar/settings           owner booking timezone + slug
- *   PATCH  /api/calendar/settings           change booking timezone / slug
+ *   GET    /api/calendar/templates          event content templates (list)
+ *   POST   /api/calendar/templates          create a content template
+ *   PATCH  /api/calendar/templates/:id      update a content template
+ *   DELETE /api/calendar/templates/:id      delete a content template
+ *   GET    /api/calendar/settings           owner booking page (slug/timezone/
+ *                                           content/availability)
+ *   PATCH  /api/calendar/settings           change booking page content,
+ *                                           availability, timezone and/or slug
  *   GET    /api/calendar/feed-token         session-guarded token + subscribe URL
  *   GET    /api/calendar/feed.ics           iCalendar export (session or ?token=)
  *
@@ -35,10 +43,17 @@
  * invitations through the existing `sendMail` pipeline (see invites.ts): a
  * REQUEST with an `invite.ics` attachment on create and on every
  * invitation-relevant edit (which also bumps `sequence`), a CANCEL with
- * `cancel.ics` to attendees dropped by an edit and to all attendees on delete.
+ * `cancel.ics` to attendees dropped by an edit and to all attendees on delete
+ * (unless the owner unticks "Notify attendees" / sends `?notify=0`).
  * Sending is best-effort: the write has already succeeded and errors only show
  * up as `invites: {sent, failed}` on the response; a plain event (empty
  * `attendees`) sends nothing and keeps the old response shape.
+ *
+ * Delete vs cancel: `DELETE /events/:id` always deletes the stored row (for a
+ * series master: the master and every override), and the list/feed stop
+ * returning it. Cancelling one occurrence of a recurrence is a separate action:
+ * `PUT /events/:id/occurrences/:occurrenceStart {cancelled:true}` keeps the
+ * series and hides just that instance.
  */
 
 import {Hono} from 'hono';
@@ -67,10 +82,22 @@ import {
   parseRrule,
 } from './recurrence.js';
 import {
+  MAX_BOOKING_DESCRIPTION,
+  MAX_BOOKING_DURATION_MINUTES,
+  MAX_BOOKING_LOCATION,
+  MAX_BOOKING_TITLE,
+  MIN_BOOKING_DURATION_MINUTES,
+  normalizeClock,
+  parseDayHoursInput,
+  parseWeekdayList,
+} from './availability.js';
+import {
   getCalendarSettings,
   isValidBookingSlug,
+  resolveSchedule,
   toApiSettings,
   updateCalendarSettings,
+  type CalendarSettingsPatch,
 } from './settings.js';
 import {
   createEvent,
@@ -92,6 +119,16 @@ import {
   type EventPatch,
   type OccurrenceOverrideInput,
 } from './store.js';
+import {
+  createTemplate,
+  deleteTemplate,
+  getTemplate,
+  listTemplates,
+  toApiTemplate,
+  updateTemplate,
+  type TemplateInput,
+  type TemplatePatch,
+} from './templates.js';
 import type {EventRow} from './schema.js';
 import {
   APP_TIMEZONE,
@@ -110,6 +147,16 @@ export const calendarRoutes = new Hono<CalendarEnv>();
 const MAX_TITLE = 200;
 const MAX_DESCRIPTION = 4000;
 const MAX_LOCATION = 500;
+/** Invitation note: plain text for the email body only. */
+const MAX_EMAIL_NOTE = 4000;
+/** Event content templates have tighter title/location bounds than events. */
+const MAX_TEMPLATE_NAME = 120;
+const MAX_TEMPLATE_TITLE = 120;
+const MAX_TEMPLATE_LOCATION = 120;
+const MAX_TEMPLATE_DESCRIPTION = 4000;
+const MAX_TEMPLATE_EMAIL_NOTE = 4000;
+const MIN_TEMPLATE_DURATION = 5;
+const MAX_TEMPLATE_DURATION = 480;
 const MAX_TIMEZONE = 64;
 /** Most invitees one event may carry. */
 const MAX_ATTENDEES = 25;
@@ -277,6 +324,7 @@ function inviteRelevantChanged(before: EventRow, after: EventRow): boolean {
   return (
     before.title !== after.title ||
     before.description !== after.description ||
+    before.email_note !== after.email_note ||
     before.starts_at !== after.starts_at ||
     before.ends_at !== after.ends_at ||
     before.all_day !== after.all_day ||
@@ -365,6 +413,109 @@ function bookingSlugField(value: unknown): Field<string> {
     );
   }
   return {ok: true, value: slug};
+}
+
+/**
+ * Single-line booking-page text (title/location): trimmed; empty means "reset to
+ * the built-in default" (stored as NULL, exposed as the default). Newlines are
+ * rejected so a title can never break the public page header.
+ */
+function bookingLineField(
+  value: unknown,
+  wireName: string,
+  code: string,
+  max: number,
+): Field<string | null> {
+  if (value === null) return {ok: true, value: null};
+  if (typeof value !== 'string') {
+    return fail(code, `${wireName} must be a single-line string or null.`);
+  }
+  if (/[\r\n]/.test(value)) {
+    return fail(code, `${wireName} must be a single line.`);
+  }
+  const text = value.trim();
+  if (text.length > max) {
+    return fail(code, `${wireName} must be at most ${max} characters.`);
+  }
+  return {ok: true, value: text.length === 0 ? null : text};
+}
+
+/** Multi-line booking-page description: trimmed; empty resets to no description. */
+function bookingDescriptionField(value: unknown): Field<string | null> {
+  if (value === null) return {ok: true, value: null};
+  if (typeof value !== 'string') {
+    return fail('invalid_booking_description', 'bookingDescription must be a string or null.');
+  }
+  const text = value.replace(/\r\n?/g, '\n').trim();
+  if (text.length > MAX_BOOKING_DESCRIPTION) {
+    return fail(
+      'invalid_booking_description',
+      `bookingDescription must be at most ${MAX_BOOKING_DESCRIPTION} characters.`,
+    );
+  }
+  return {ok: true, value: text.length === 0 ? null : text};
+}
+
+/** Slot duration: integer 10..180 minutes. */
+function bookingDurationField(value: unknown): Field<number> {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < MIN_BOOKING_DURATION_MINUTES ||
+    value > MAX_BOOKING_DURATION_MINUTES
+  ) {
+    return fail(
+      'invalid_booking_duration',
+      `bookingDurationMinutes must be an integer between ${MIN_BOOKING_DURATION_MINUTES} and ${MAX_BOOKING_DURATION_MINUTES}.`,
+    );
+  }
+  return {ok: true, value};
+}
+
+/** Required template text field: trimmed, non-empty, max characters. */
+function templateRequiredField(
+  value: unknown,
+  wireName: string,
+  code: string,
+  max: number,
+): Field<string> {
+  if (typeof value !== 'string') return fail(code, `${wireName} is required.`);
+  const text = value.trim();
+  if (text.length === 0) return fail(code, `${wireName} must not be empty.`);
+  if (text.length > max) return fail(code, `${wireName} must be at most ${max} characters.`);
+  return {ok: true, value: text};
+}
+
+/** Optional template text field: null/empty clears; trimmed or raw per `trim`. */
+function templateTextField(
+  value: unknown,
+  wireName: string,
+  code: string,
+  max: number,
+  trim: boolean,
+): Field<string | null> {
+  if (value === null) return {ok: true, value: null};
+  if (typeof value !== 'string') return fail(code, `${wireName} must be a string or null.`);
+  const text = trim ? value.trim() : value.replace(/\r\n?/g, '\n');
+  if (text.length > max) return fail(code, `${wireName} must be at most ${max} characters.`);
+  return {ok: true, value: text.length === 0 ? null : text};
+}
+
+/** Template default duration: null, or integer 5..480 minutes. */
+function templateDurationField(value: unknown): Field<number | null> {
+  if (value === null) return {ok: true, value: null};
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < MIN_TEMPLATE_DURATION ||
+    value > MAX_TEMPLATE_DURATION
+  ) {
+    return fail(
+      'invalid_template_duration',
+      `durationMinutes must be an integer between ${MIN_TEMPLATE_DURATION} and ${MAX_TEMPLATE_DURATION}, or null.`,
+    );
+  }
+  return {ok: true, value};
 }
 
 /**
@@ -465,6 +616,11 @@ calendarRoutes.post('/events', requireRole('mailboxes.write'), async c => {
     if (!description.ok) return bad(c, description);
     input.description = description.value;
   }
+  if (body.emailNote !== undefined) {
+    const emailNote = nullableTextField(body.emailNote, 'email_note', MAX_EMAIL_NOTE, true);
+    if (!emailNote.ok) return bad(c, emailNote);
+    input.emailNote = emailNote.value;
+  }
   if (body.location !== undefined) {
     const location = nullableTextField(body.location, 'location', MAX_LOCATION, true);
     if (!location.ok) return bad(c, location);
@@ -555,6 +711,11 @@ calendarRoutes.patch('/events/:id', requireRole('mailboxes.write'), async c => {
     const description = nullableTextField(body.description, 'description', MAX_DESCRIPTION, false);
     if (!description.ok) return bad(c, description);
     patch.description = description.value;
+  }
+  if (body.emailNote !== undefined) {
+    const emailNote = nullableTextField(body.emailNote, 'email_note', MAX_EMAIL_NOTE, true);
+    if (!emailNote.ok) return bad(c, emailNote);
+    patch.emailNote = emailNote.value;
   }
   if (body.location !== undefined) {
     const location = nullableTextField(body.location, 'location', MAX_LOCATION, true);
@@ -650,19 +811,193 @@ calendarRoutes.patch('/events/:id', requireRole('mailboxes.write'), async c => {
 });
 
 /**
- * GET /api/calendar/settings — the signed-in account's booking timezone + slug.
- * The public booking routes use these when a link does not pin `?tz=`/`?slug=`.
+ * Event content templates: `GET/POST /api/calendar/templates` and
+ * `PATCH/DELETE /api/calendar/templates/:id`. Scoped to the acting account;
+ * reading needs `mailboxes.read`, writing `mailboxes.write` (owner/admin, the
+ * same rule as calendar writes). A template stores the reusable content of an
+ * event — name, title, description, location, invitation note and an optional
+ * default duration (5..480 min).
+ */
+calendarRoutes.get('/templates', requireRole('mailboxes.read'), c => {
+  return c.json({items: listTemplates(calendarAccountId(c)).map(toApiTemplate)});
+});
+
+calendarRoutes.post('/templates', requireRole('mailboxes.write'), async c => {
+  const accountId = calendarAccountId(c);
+  const body = await readJsonBody(c);
+  if (!body) return c.json({error: 'invalid_json', message: 'Expected a JSON object.'}, 400);
+
+  const name = templateRequiredField(body.name, 'name', 'invalid_template_name', MAX_TEMPLATE_NAME);
+  if (!name.ok) return bad(c, name);
+  const title = templateRequiredField(
+    body.title,
+    'title',
+    'invalid_template_title',
+    MAX_TEMPLATE_TITLE,
+  );
+  if (!title.ok) return bad(c, title);
+
+  const input: TemplateInput = {name: name.value, title: title.value};
+  if (body.description !== undefined) {
+    const description = templateTextField(
+      body.description,
+      'description',
+      'invalid_template_description',
+      MAX_TEMPLATE_DESCRIPTION,
+      false,
+    );
+    if (!description.ok) return bad(c, description);
+    input.description = description.value;
+  }
+  if (body.location !== undefined) {
+    const location = templateTextField(
+      body.location,
+      'location',
+      'invalid_template_location',
+      MAX_TEMPLATE_LOCATION,
+      true,
+    );
+    if (!location.ok) return bad(c, location);
+    input.location = location.value;
+  }
+  if (body.emailNote !== undefined) {
+    const emailNote = templateTextField(
+      body.emailNote,
+      'emailNote',
+      'invalid_template_email_note',
+      MAX_TEMPLATE_EMAIL_NOTE,
+      true,
+    );
+    if (!emailNote.ok) return bad(c, emailNote);
+    input.emailNote = emailNote.value;
+  }
+  if (body.durationMinutes !== undefined) {
+    const duration = templateDurationField(body.durationMinutes);
+    if (!duration.ok) return bad(c, duration);
+    input.durationMinutes = duration.value;
+  }
+
+  return c.json(toApiTemplate(createTemplate(accountId, input)), 201);
+});
+
+calendarRoutes.patch('/templates/:id', requireRole('mailboxes.write'), async c => {
+  const accountId = calendarAccountId(c);
+  const id = c.req.param('id');
+  if (!getTemplate(accountId, id)) {
+    return c.json({error: 'not_found', message: 'Template not found.'}, 404);
+  }
+  const body = await readJsonBody(c);
+  if (!body) return c.json({error: 'invalid_json', message: 'Expected a JSON object.'}, 400);
+
+  const patch: TemplatePatch = {};
+  if (body.name !== undefined) {
+    const name = templateRequiredField(body.name, 'name', 'invalid_template_name', MAX_TEMPLATE_NAME);
+    if (!name.ok) return bad(c, name);
+    patch.name = name.value;
+  }
+  if (body.title !== undefined) {
+    const title = templateRequiredField(
+      body.title,
+      'title',
+      'invalid_template_title',
+      MAX_TEMPLATE_TITLE,
+    );
+    if (!title.ok) return bad(c, title);
+    patch.title = title.value;
+  }
+  if (body.description !== undefined) {
+    const description = templateTextField(
+      body.description,
+      'description',
+      'invalid_template_description',
+      MAX_TEMPLATE_DESCRIPTION,
+      false,
+    );
+    if (!description.ok) return bad(c, description);
+    patch.description = description.value;
+  }
+  if (body.location !== undefined) {
+    const location = templateTextField(
+      body.location,
+      'location',
+      'invalid_template_location',
+      MAX_TEMPLATE_LOCATION,
+      true,
+    );
+    if (!location.ok) return bad(c, location);
+    patch.location = location.value;
+  }
+  if (body.emailNote !== undefined) {
+    const emailNote = templateTextField(
+      body.emailNote,
+      'emailNote',
+      'invalid_template_email_note',
+      MAX_TEMPLATE_EMAIL_NOTE,
+      true,
+    );
+    if (!emailNote.ok) return bad(c, emailNote);
+    patch.emailNote = emailNote.value;
+  }
+  if (body.durationMinutes !== undefined) {
+    const duration = templateDurationField(body.durationMinutes);
+    if (!duration.ok) return bad(c, duration);
+    patch.durationMinutes = duration.value;
+  }
+  if (Object.keys(patch).length === 0) {
+    return c.json({error: 'invalid_body', message: 'No updatable fields provided.'}, 400);
+  }
+
+  const row = updateTemplate(accountId, id, patch);
+  if (!row) return c.json({error: 'not_found', message: 'Template not found.'}, 404);
+  return c.json(toApiTemplate(row));
+});
+
+calendarRoutes.delete('/templates/:id', requireRole('mailboxes.write'), c => {
+  const accountId = calendarAccountId(c);
+  const id = c.req.param('id');
+  if (!deleteTemplate(accountId, id)) {
+    return c.json({error: 'not_found', message: 'Template not found.'}, 404);
+  }
+  return c.json({ok: true});
+});
+
+/**
+ * GET /api/calendar/settings — the signed-in account's booking page: slug,
+ * timezone, content (title/description/location) and availability (duration,
+ * per-weekday hours). The public booking routes use these when a link does not
+ * pin `?tz=`/`?slug=`.
  */
 calendarRoutes.get('/settings', requireRole('mailboxes.read'), c => {
   return c.json(toApiSettings(getCalendarSettings(calendarAccountId(c))));
 });
 
-/** PATCH /api/calendar/settings — change the booking timezone and/or slug. */
+/**
+ * PATCH /api/calendar/settings — change any subset of the booking page.
+ *
+ * Scalar content: `bookingTitle`, `bookingDescription`, `bookingLocation`
+ * (empty/null resets to the built-in default). Schedule: either the canonical
+ * `bookingDurationMinutes` / `bookingDayStart` / `bookingDayEnd` /
+ * `bookingWeekdays` (uniform schedule) and/or `bookingDayHours` (the full
+ * 7-entry Monday-first per-day list the visual picker sends; authoritative).
+ * An `availability: {durationMinutes, dayStart, dayEnd, weekdays, dayHours}`
+ * alias is accepted for convenience. Existing `bookingTimezone` / `bookingSlug`
+ * behave as before.
+ */
 calendarRoutes.patch('/settings', requireRole('mailboxes.write'), async c => {
   const body = await readJsonBody(c);
   if (!body) return c.json({error: 'invalid_json', message: 'Expected a JSON object.'}, 400);
 
-  const patch: {bookingTimezone?: string; bookingSlug?: string} = {};
+  let nested: Record<string, unknown> | null = null;
+  if (body.availability !== undefined) {
+    if (!isRecord(body.availability)) {
+      return c.json({error: 'invalid_body', message: 'availability must be an object.'}, 400);
+    }
+    nested = body.availability;
+  }
+  const value = (flat: string, nestedKey: string): unknown =>
+    body[flat] !== undefined ? body[flat] : nested?.[nestedKey];
+
+  const patch: CalendarSettingsPatch = {};
   if (body.bookingTimezone !== undefined) {
     const timezone = bookingTimezoneField(body.bookingTimezone);
     if (!timezone.ok) return bad(c, timezone);
@@ -673,11 +1008,117 @@ calendarRoutes.patch('/settings', requireRole('mailboxes.write'), async c => {
     if (!slug.ok) return bad(c, slug);
     patch.bookingSlug = slug.value;
   }
+  if (body.bookingTitle !== undefined) {
+    const title = bookingLineField(
+      body.bookingTitle,
+      'bookingTitle',
+      'invalid_booking_title',
+      MAX_BOOKING_TITLE,
+    );
+    if (!title.ok) return bad(c, title);
+    patch.bookingTitle = title.value;
+  }
+  if (body.bookingDescription !== undefined) {
+    const description = bookingDescriptionField(body.bookingDescription);
+    if (!description.ok) return bad(c, description);
+    patch.bookingDescription = description.value;
+  }
+  if (body.bookingLocation !== undefined) {
+    const location = bookingLineField(
+      body.bookingLocation,
+      'bookingLocation',
+      'invalid_booking_location',
+      MAX_BOOKING_LOCATION,
+    );
+    if (!location.ok) return bad(c, location);
+    patch.bookingLocation = location.value;
+  }
+
+  const durationRaw = value('bookingDurationMinutes', 'durationMinutes');
+  if (durationRaw !== undefined) {
+    const duration = bookingDurationField(durationRaw);
+    if (!duration.ok) return bad(c, duration);
+    patch.bookingDurationMinutes = duration.value;
+  }
+  const dayStartRaw = value('bookingDayStart', 'dayStart');
+  if (dayStartRaw !== undefined) {
+    const dayStart = normalizeClock(dayStartRaw);
+    if (dayStart === null) {
+      return c.json(
+        {
+          error: 'invalid_booking_hours',
+          message: 'bookingDayStart must be a time in HH:MM (00:00–23:59).',
+        },
+        400,
+      );
+    }
+    patch.bookingDayStart = dayStart;
+  }
+  const dayEndRaw = value('bookingDayEnd', 'dayEnd');
+  if (dayEndRaw !== undefined) {
+    const dayEnd = normalizeClock(dayEndRaw, {allow24: true});
+    if (dayEnd === null) {
+      return c.json(
+        {
+          error: 'invalid_booking_hours',
+          message: 'bookingDayEnd must be a time in HH:MM (00:01–24:00).',
+        },
+        400,
+      );
+    }
+    patch.bookingDayEnd = dayEnd;
+  }
+  const weekdaysRaw = value('bookingWeekdays', 'weekdays');
+  if (weekdaysRaw !== undefined) {
+    const weekdays = parseWeekdayList(weekdaysRaw);
+    if (!weekdays || weekdays.length === 0) {
+      return c.json(
+        {
+          error: 'invalid_booking_weekdays',
+          message:
+            'bookingWeekdays must list at least one weekday (0=Mon … 6=Sun), as an array or comma-separated list.',
+        },
+        400,
+      );
+    }
+    patch.bookingWeekdays = weekdays;
+  }
+  const dayHoursRaw = value('bookingDayHours', 'dayHours');
+  if (dayHoursRaw !== undefined) {
+    const dayHours = parseDayHoursInput(dayHoursRaw);
+    if (!dayHours) {
+      return c.json(
+        {
+          error: 'invalid_booking_day_hours',
+          message:
+            'bookingDayHours must be 7 per-weekday ranges (Mon–Sun, null for closed) with HH:MM start/end and start before end.',
+        },
+        400,
+      );
+    }
+    patch.bookingDayHours = dayHours;
+  }
   if (Object.keys(patch).length === 0) {
     return c.json({error: 'invalid_body', message: 'No updatable fields provided.'}, 400);
   }
 
-  const settings = updateCalendarSettings(calendarAccountId(c), patch);
+  const accountId = calendarAccountId(c);
+  const scheduleTouched =
+    patch.bookingWeekdays !== undefined ||
+    patch.bookingDayStart !== undefined ||
+    patch.bookingDayEnd !== undefined ||
+    patch.bookingDayHours !== undefined;
+  if (scheduleTouched) {
+    // Merge a partial schedule patch into the current per-day list and reject a
+    // combination that would leave a day ending before it starts (or no day).
+    const resolved = resolveSchedule(getCalendarSettings(accountId), patch);
+    if (!resolved.ok) {
+      return c.json({error: 'invalid_booking_hours', message: resolved.message}, 400);
+    }
+    patch.bookingDayHours = resolved.dayHours;
+  }
+
+  const settings = updateCalendarSettings(accountId, patch);
   return c.json(toApiSettings(settings));
 });
 
@@ -889,10 +1330,46 @@ calendarRoutes.delete(
   },
 );
 
-/** DELETE /api/calendar/events/:id — deletes the event (and its series). */
+/**
+ * DELETE /api/calendar/events/:id — deletes the event (a series master deletes
+ * the whole series plus its overrides). This is a real delete: the list and the
+ * ICS feed no longer return the event or any occurrence.
+ *
+ * By default every current invitee gets a CANCEL email (best-effort, reported as
+ * `invites`). The owner can un-tick "Notify attendees" in the delete dialog,
+ * which the UI sends as `?notify=0` (or `{notifyAttendees:false}`); the delete
+ * then happens silently and the response is a plain `{ok:true}`. No attendees
+ * means no email either way. Cancelling a single occurrence of a series is a
+ * different call (`PUT /occurrences/:occurrenceStart {cancelled:true}`) and
+ * keeps the rest of the series.
+ */
 calendarRoutes.delete('/events/:id', requireRole('mailboxes.write'), async c => {
   const accountId = calendarAccountId(c);
   const id = c.req.param('id');
+
+  // `?notify=0` (primary) or a JSON body `{notifyAttendees: false}` opt out of
+  // the cancellation email. Anything else keeps the historical notify behaviour.
+  let notify = true;
+  const notifyQuery = c.req.query('notify');
+  if (notifyQuery !== undefined) {
+    const normalized = notifyQuery.trim().toLowerCase();
+    if (['0', 'false', 'no', 'off'].includes(normalized)) notify = false;
+    else if (!['1', 'true', 'yes', 'on', ''].includes(normalized)) {
+      return c.json({error: 'invalid_notify', message: 'notify must be true or false.'}, 400);
+    }
+  } else if ((c.req.header('content-type') ?? '').toLowerCase().includes('application/json')) {
+    const body = await readJsonBody(c);
+    if (body && body.notifyAttendees !== undefined) {
+      if (typeof body.notifyAttendees !== 'boolean') {
+        return c.json(
+          {error: 'invalid_notify', message: 'notifyAttendees must be a boolean.'},
+          400,
+        );
+      }
+      notify = body.notifyAttendees;
+    }
+  }
+
   // Read the row first: after the delete its attendees/fields are needed for the
   // best-effort CANCEL email (invites.ts).
   const existing = getEvent(accountId, id);
@@ -901,7 +1378,7 @@ calendarRoutes.delete('/events/:id', requireRole('mailboxes.write'), async c => 
   if (!deleted) return c.json({error: 'not_found'}, 404);
   const attendees = readAttendees(existing.attendees);
   let invites: InviteSummary | undefined;
-  if (attendees.length > 0) {
+  if (notify && attendees.length > 0) {
     invites = await sendDeleteInvites(accountId, existing);
   }
   return c.json(invites ? {ok: true, invites} : {ok: true});

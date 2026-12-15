@@ -621,6 +621,21 @@ async function main() {
     const owner = db.prepare('SELECT id, email, role FROM accounts WHERE email = ?').get(OWNER_EMAIL);
     requireCondition(owner, 'owner row missing after setup');
 
+    // Mail now defaults to the single-column Gmail layout (reader opens
+    // full-width with Back). This smoke covers the split desktop layout — list +
+    // reading pane side by side, reader auto-opened on the newest mail — so pin
+    // the account to `split` before Chrome loads /mail. The Gmail layout and the
+    // layout setting itself are covered by mail-select-mobile-smoke.mjs.
+    const layoutPref = await api('/api/settings/mail', {
+      method: 'PUT',
+      cookie: ownerCookie,
+      body: {layout: 'split'},
+    });
+    requireCondition(
+      layoutPref.status === 200 && layoutPref.body?.layout === 'split' && layoutPref.body?.defaults?.layout === 'gmail',
+      `split layout preference: ${JSON.stringify(layoutPref.body)}`,
+    );
+
     const identity = await api('/api/settings/identity', {
       method: 'PUT',
       cookie: ownerCookie,

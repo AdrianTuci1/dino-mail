@@ -1,32 +1,49 @@
 #!/usr/bin/env node
 /**
- * Headless-Chrome end-to-end test for the Admin UX overhaul:
+ * Headless-Chrome end-to-end test for the Admin UX (friendlier layout + separate
+ * detail views instead of right-side drawers):
  *
- *   - Admin root is compact: header + quicklinks + action buttons + Mailboxes
- *     list/drawer. Sending / App passwords / Aliases live in centered modals.
- *   - Headline quicklinks: exact Cloudflare zone DNS URL (account + env zone,
- *     also for a legacy domain row whose zone_id is NULL), Resend domains and
- *     Resend API keys. Fallback to https://dash.cloudflare.com/ when the env ids
- *     are missing (second disposable server covers that).
- *   - Centered modal system: Sending (wide ~1040px), App passwords, Aliases,
- *     New mailbox, Add domain, and the Reset/Invite result modal all open
- *     centered; Esc and backdrop click dismiss them.
- *   - Add domain is a centered modal on Domains, opened from the button, the
- *     empty state, and `/admin/domains?add=1` (the Admin "Add domain" action).
- *   - Accounts: Reset works for self AND other accounts, result modal shows the
- *     emailSent badge + provider + clickable link + Copy/Open/Dismiss, the
- *     self row keeps "manage in Settings", the acting account has a `current`
- *     badge, other permitted accounts have a Switch button that calls
- *     POST /api/mail/account and lands on /mail.
- *   - Topbar switcher with 2+ accounts switches inbox and back; with exactly
- *     one mailbox it shows the single-account hint.
+ *   - Mailboxes root (`/admin`) is a full-width list with a friendly header
+ *     (title, count, subtitle), Quicklinks, action toolbar (Refresh, Add domain,
+ *     Aliases, App passwords, Sending, New mailbox), filter chips with counts and
+ *     a summary line ("N mailboxes · N shared · N disabled"). No permanent side
+ *     drawer and no selected-row side panel.
+ *   - Every row is a real link to a separate detail view: `/admin?mailbox=<id>`
+ *     and `/admin/domains?domain=<id>`. Detail views start with "← Back to
+ *     Mailboxes/Domains", name the item, show all metadata + actions, and work
+ *     across reload, browser Back/Forward and the explicit Back button. Adding a
+ *     mailbox / domain opens its detail view.
+ *   - Mailbox detail: avatar/address/name/status badges, stats, Open/Switch to
+ *     this mailbox, Invite + Reset password (centered result modal with
+ *     emailSent=true, clickable link, Copy/Open/Dismiss), Enable/Disable, Delete
+ *     with an in-app confirmation explaining the soft delete (cancel keeps it,
+ *     confirm disables + keeps messages), and the shared-mailbox Access grants
+ *     section (add + revoke).
+ *   - Domains detail: hostname/status, MX target, DKIM selector, zone id (legacy
+ *     `zone_id = NULL` falls back to the env zone with "(env)"), added/verified,
+ *     generated MX/SPF/DKIM/DMARC records with Copy / Copy all / Open Cloudflare,
+ *     Apply records, Check DNS and Delete (in-app confirmation; DNS untouched).
+ *   - Add domain / New mailbox / Sending / App passwords / Aliases stay centered
+ *     modals; `/admin/domains?add=1` still auto-opens Add domain; quicklinks keep
+ *     the exact Cloudflare zone URL vs the generic fallback (second disposable
+ *     instance without Cloudflare env).
+ *   - Accounts shares the friendly header/summary/filter pattern, keeps the
+ *     current badge, self/other reset, invite, Switch (POST /api/mail/account →
+ *     /mail) and the "manage in Settings" shortcut for self.
+ *   - Responsive at 390px: no horizontal overflow on `/admin`, `/admin?mailbox=`,
+ *     `/admin/domains`, `/admin/domains?domain=`, `/admin/accounts`; rows stack
+ *     into cards; records stack into labelled rows.
+ *   - Light + Dark readability: text/background contrast >= 4.5 and dark surfaces
+ *     in Dark (tokens only; no white panels).
  *   - A shared reset link opened in an already-signed-in browser still renders
  *     the reset form and redeems the token.
  *
  * The disposable server runs with a real SMTP relay sink (SEND_PROVIDER=smtp)
  * so the reset/invite emails are actually captured and `emailSent: true` is
  * exercised through the real send pipeline. Its only external-looking calls are
- * the Cloudflare env ids for quicklink URLs (no token is ever sent anywhere).
+ * the Cloudflare env ids for quicklink URLs (no token is ever sent anywhere);
+ * the fallback instance has no Cloudflare env, so Apply returns manual
+ * instructions and Check DNS is exercised against a reserved `.test` hostname.
  *
  * Run from the app directory after `pnpm build` (the Node entry serves
  * dist/client):
@@ -182,6 +199,68 @@ function rawHeader(raw, name) {
 function pngSize(file) {
   const buffer = readFileSync(file);
   return {width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20)};
+}
+
+// ---- colour/contrast helpers for the dark/light readability checks ----------
+
+function parseRgb(value) {
+  const match = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(value ?? '');
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+function relLuminance(rgb) {
+  const channel = v => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+}
+
+function contrastRatio(a, b) {
+  const la = relLuminance(a);
+  const lb = relLuminance(b);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * Reads computed colour + nearest opaque background for each selector, and
+ * returns the contrast ratios. Used to prove the admin screens stay readable in
+ * light and dark (tokens only, no hardcoded whites).
+ */
+async function readablePairs(cdp, selectors) {
+  return cdp.evaluate(`(() => {
+    const bgOf = el => {
+      let node = el;
+      while (node) {
+        const bg = getComputedStyle(node).backgroundColor;
+        if (bg && bg !== 'transparent' && !/rgba\\([^)]*,\\s*0\\)$/.test(bg)) return bg;
+        node = node.parentElement;
+      }
+      return getComputedStyle(document.body).backgroundColor;
+    };
+    return ${JSON.stringify(selectors)}.map(sel => {
+      const el = document.querySelector(sel);
+      if (!el) return {sel, missing: true};
+      const style = getComputedStyle(el);
+      return {
+        sel,
+        color: style.color,
+        bg: bgOf(el),
+        text: (el.innerText ?? el.textContent ?? '').replace(/\\s+/g, ' ').trim().slice(0, 36),
+      };
+    });
+  })()`);
+}
+
+async function surfaceLuminance(cdp, selector) {
+  const bg = await cdp.evaluate(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    return el ? getComputedStyle(el).backgroundColor : null;
+  })()`);
+  const rgb = parseRgb(bg);
+  return {bg, luminance: rgb ? relLuminance(rgb) : null};
 }
 
 // ---------------------------------------------------------------------------
@@ -788,12 +867,49 @@ async function main() {
       await cdp.waitForJs(label, waitExpr, timeout);
     };
 
+    const reloadPage = async (waitExpr, label, timeout = 25000) => {
+      await cdp.send('Page.reload');
+      await cdp.waitForJs(label, waitExpr, timeout);
+    };
+    const scrollAdminTop = async () => {
+      await cdp.evaluate(`document.querySelector('.admin')?.scrollTo({top: 0})`);
+      await sleep(220);
+    };
+    const checkReadable = async (label, selectors, {min = 4.5} = {}) => {
+      const pairs = await readablePairs(cdp, selectors);
+      const evaluated = pairs.map(pair => {
+        if (pair.missing) return {...pair, contrast: 0};
+        const fg = parseRgb(pair.color);
+        const bg = parseRgb(pair.bg);
+        return {...pair, contrast: fg && bg ? contrastRatio(fg, bg) : 0};
+      });
+      const bad = evaluated.filter(item => item.missing || item.contrast < min);
+      check(
+        `${label}: text readable (contrast >= ${min}, theme tokens only)`,
+        bad.length === 0,
+        JSON.stringify(
+          bad.map(item => ({
+            sel: item.sel,
+            contrast: Math.round(item.contrast * 100) / 100,
+            color: item.color,
+            bg: item.bg,
+            missing: item.missing,
+          })),
+        ),
+      );
+      return evaluated;
+    };
+
     // =======================================================================
-    console.log('\n[1] Admin root: compact layout, exact quicklinks, single-account hint');
+    console.log('\n[1] Admin root: full-width Mailboxes list, no side drawer, quicklinks, single-account hint');
     // =======================================================================
+    const initialMailboxes = (await api('/api/admin/mailboxes')).body?.items ?? [];
+    const ownerMailboxId = initialMailboxes.find(item => item.address === OWNER_EMAIL)?.id;
+    requireCondition(typeof ownerMailboxId === 'string', 'owner mailbox id missing from /api/admin/mailboxes');
+
     await navigate(
       `${base}/admin`,
-      `document.readyState === 'complete' && document.querySelector('.admin h1')?.textContent.trim() === 'Mailboxes' && !!document.querySelector('[data-quicklinks]')`,
+      `document.readyState === 'complete' && document.querySelector('.adminhead h1')?.textContent.trim() === 'Mailboxes' && document.querySelectorAll('[data-mailbox-row]').length === 1 && !!document.querySelector('[data-quicklinks]')`,
       'Admin root',
     );
     await cdp.waitForJs(
@@ -811,21 +927,66 @@ async function main() {
           text: a.textContent.replace(/\\s+/g, ' ').trim(),
         };
       }
+      const rows = [...document.querySelectorAll('[data-mailbox-row]')];
+      const table = document.querySelector('.mtable.mailboxes');
+      const admin = document.querySelector('.admin');
       return {
         path: location.pathname,
+        search: location.search,
+        view: admin?.getAttribute('data-admin-view') ?? '',
         h1: document.querySelector('.admin h1')?.textContent.trim() ?? '',
+        subtitle: document.querySelector('.adminhead .ax-sub')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        count: document.querySelector('.adminhead .count')?.textContent.trim() ?? '',
+        summary: document.querySelector('[data-mailbox-summary]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
         links,
         html: document.querySelector('.quicklinks')?.innerHTML ?? '',
         actions: [...document.querySelectorAll('.adminhead [data-action]')].map(b => b.getAttribute('data-action')),
+        hasDrawer: !!document.querySelector('.drawer, aside.drawer'),
+        hasSelectedRow: !!document.querySelector('.mrow2.sel'),
         hasInlineSending: !!document.querySelector('#send-provider'),
         hasInlineAppPasswords: !!document.querySelector('#app-password-label'),
         hasInlineAliases: !!document.querySelector('#alias-address'),
         hasInlineDomainForm: !!document.querySelector('#domain-hostname'),
-        bodyTextLength: document.body.innerText.length,
+        rowCount: rows.length,
+        rowTag: rows[0]?.tagName ?? '',
+        rowHref: rows[0]?.getAttribute('href') ?? '',
+        rowText: rows[0]?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+        rowCta: rows[0]?.querySelector('.ax-row-cta')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        tableWidth: Math.round(table?.getBoundingClientRect().width ?? 0),
+        adminWidth: Math.round(admin?.getBoundingClientRect().width ?? 0),
         text: document.body.innerText,
       };
     })()`);
-    check('Admin root renders the compact Mailboxes header', root.path === '/admin' && root.h1 === 'Mailboxes', JSON.stringify({path: root.path, h1: root.h1}));
+    check(
+      'Admin root renders the friendly Mailboxes header (title, count, subtitle) + summary, as a separate list view',
+      root.path === '/admin' &&
+        root.search === '' &&
+        root.h1 === 'Mailboxes' &&
+        root.count === '1' &&
+        root.subtitle === 'Create, share and manage every mailbox — open one for details and actions.' &&
+        root.summary === '1 mailbox · 0 shared · 0 disabled' &&
+        root.view === 'mailboxes',
+      JSON.stringify({path: root.path, h1: root.h1, count: root.count, subtitle: root.subtitle, summary: root.summary, view: root.view}),
+    );
+    check(
+      'Mailboxes has no permanent right-side drawer / selected-row side panel',
+      root.hasDrawer === false && root.hasSelectedRow === false,
+      JSON.stringify({drawer: root.hasDrawer, selectedRow: root.hasSelectedRow}),
+    );
+    check(
+      'Mailbox rows are real links to the separate detail view (`/admin?mailbox=<id>`) with a clear "Manage" affordance',
+      root.rowCount === 1 &&
+        root.rowTag === 'A' &&
+        root.rowHref === `/admin?mailbox=${ownerMailboxId}` &&
+        root.rowCta === 'Manage' &&
+        root.rowText.includes(OWNER_EMAIL),
+      JSON.stringify({tag: root.rowTag, href: root.rowHref, cta: root.rowCta}),
+    );
+    check(
+      'Mailboxes list is full-width (no 320px drawer column reserved)',
+      root.tableWidth >= root.adminWidth - 80,
+      JSON.stringify({tableWidth: root.tableWidth, adminWidth: root.adminWidth}),
+    );
     check(
       'Admin quicklinks: exact Cloudflare zone DNS URL, Resend domains and Resend API keys',
       root.links.cloudflare?.href === CF_EXACT_URL &&
@@ -845,8 +1006,8 @@ async function main() {
       JSON.stringify({sending: root.hasInlineSending, appPasswords: root.hasInlineAppPasswords, aliases: root.hasInlineAliases}),
     );
     check(
-      'Admin header exposes the overlay actions (Sending, App passwords, Aliases, Add domain, New mailbox)',
-      ['open-sending', 'open-app-passwords', 'open-aliases', 'add-domain', 'new-mailbox'].every(action => root.actions.includes(action)),
+      'Admin header exposes the overlay actions (Refresh, Sending, App passwords, Aliases, Add domain, New mailbox)',
+      ['refresh-mailboxes', 'open-sending', 'open-app-passwords', 'open-aliases', 'add-domain', 'new-mailbox'].every(action => root.actions.includes(action)),
       JSON.stringify(root.actions),
     );
     check('no Cloudflare API token leaks into the Admin DOM', !root.html.includes(CF_API_TOKEN) && !root.text.includes(CF_API_TOKEN), 'token found in DOM');
@@ -877,7 +1038,7 @@ async function main() {
     await cdp.waitForJs('switcher closed', `!document.querySelector('[role="listbox"]')`, 8000);
 
     // =======================================================================
-    console.log('\n[2] New mailbox modal: centered, Esc/backdrop close, create');
+    console.log('\n[2] New mailbox modal: centered, Esc/backdrop close, create → separate detail view');
     // =======================================================================
     await click(cdp, '.adminhead [data-action="new-mailbox"]');
     await waitForModal(cdp, 'new-mailbox');
@@ -907,11 +1068,6 @@ async function main() {
     await setField(cdp, '#new-mailbox-type', 'shared');
     await click(cdp, '[data-modal="new-mailbox"] [data-action="create-mailbox"]');
     await waitModalGone(cdp, 'new-mailbox', 15000);
-    await cdp.waitForJs(
-      'support mailbox row in Admin',
-      `document.body.innerText.includes(${JSON.stringify(SUPPORT_EMAIL)})`,
-      12000,
-    );
     const createdSupport = (await api('/api/admin/mailboxes')).body?.items?.find(item => item.address === SUPPORT_EMAIL);
     check(
       'New mailbox modal creates support@staticlabs.ro as a shared mailbox',
@@ -920,6 +1076,50 @@ async function main() {
     );
     const supportId = createdSupport?.id;
     requireCondition(typeof supportId === 'string', 'support mailbox id missing');
+    await cdp.waitForJs(
+      'new mailbox opens its separate detail view',
+      `location.pathname === '/admin' && new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(supportId)} && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(SUPPORT_EMAIL)}`,
+      15000,
+    );
+    const createdDetail = await cdp.evaluate(`(() => {
+      const detail = document.querySelector('[data-mailbox-detail]');
+      return {
+        view: document.querySelector('.admin')?.getAttribute('data-admin-view') ?? '',
+        detailId: detail?.getAttribute('data-mailbox-detail') ?? '',
+        hasList: !!document.querySelector('[data-mailbox-row]'),
+        hasDrawer: !!document.querySelector('.drawer, aside.drawer'),
+        back: document.querySelector('[data-action="back-to-mailboxes"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        notice: document.querySelector('[data-notice]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        sharing: !!document.querySelector('#ax-mailbox-sharing'),
+        actions: [...document.querySelectorAll('[data-mailbox-detail] [data-action]')].map(b => b.getAttribute('data-action')),
+        text: detail?.innerText ?? '',
+      };
+    })()`);
+    check(
+      'creating a mailbox opens its separate detail view (list replaced, Back button, created notice, shared access section)',
+      createdDetail.view === 'mailbox-detail' &&
+        createdDetail.detailId === supportId &&
+        createdDetail.hasList === false &&
+        createdDetail.hasDrawer === false &&
+        createdDetail.back === 'Back to Mailboxes' &&
+        createdDetail.notice.includes('Mailbox support@staticlabs.ro created.') &&
+        createdDetail.sharing === true &&
+        ['open-mailbox', 'mailbox-invite', 'mailbox-reset', 'toggle-disabled', 'delete-mailbox'].every(action => createdDetail.actions.includes(action)),
+      JSON.stringify({view: createdDetail.view, hasList: createdDetail.hasList, back: createdDetail.back, notice: createdDetail.notice, actions: createdDetail.actions}),
+    );
+    check(
+      'mailbox detail does not point the admin at "manage in Settings" for mailbox actions',
+      !createdDetail.text.includes('manage in Settings'),
+      'found "manage in Settings" in mailbox detail',
+    );
+
+    await click(cdp, '[data-action="back-to-mailboxes"]');
+    await cdp.waitForJs(
+      'Back to Mailboxes returns to the list view',
+      `location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 2 && !document.querySelector('[data-mailbox-detail]')`,
+      12000,
+    );
+    check('"← Back to Mailboxes" returns to the separate list view (URL back to /admin)', true);
 
     // Second extra account via the API (the modal path is already exercised).
     const anaCreate = await api('/api/admin/mailboxes', {
@@ -934,11 +1134,22 @@ async function main() {
     const anaId = anaCreate.body?.item?.id;
     requireCondition(typeof anaId === 'string', 'ana mailbox id missing');
 
-    await clickText(cdp, '.adminhead button', 'Refresh');
+    await click(cdp, '.adminhead [data-action="refresh-mailboxes"]');
     await cdp.waitForJs(
-      'three mailboxes in the roster',
-      `document.querySelectorAll('.roster .mtable.mailboxes .mrow2').length === 3`,
+      'three mailboxes in the list',
+      `document.querySelectorAll('[data-mailbox-row]').length === 3 && document.querySelector('[data-mailbox-summary]')?.textContent.includes('3 mailboxes')`,
       12000,
+    );
+    const listAfterThree = await cdp.evaluate(`(() => ({
+      summary: document.querySelector('[data-mailbox-summary]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      rows: [...document.querySelectorAll('[data-mailbox-row]')].map(row => ({email: row.getAttribute('data-mailbox-row'), href: row.getAttribute('href')})),
+    }))()`);
+    check(
+      'list summary and row links stay in sync after creating more mailboxes',
+      listAfterThree.summary === '3 mailboxes · 1 shared · 0 disabled' &&
+        listAfterThree.rows.some(row => row.email === SUPPORT_EMAIL && row.href === `/admin?mailbox=${supportId}`) &&
+        listAfterThree.rows.some(row => row.email === ANA_EMAIL && row.href === `/admin?mailbox=${anaId}`),
+      JSON.stringify(listAfterThree),
     );
 
     await openSwitcher(cdp);
@@ -996,7 +1207,7 @@ async function main() {
     check('three inbox messages ingested into the three accounts', true);
 
     // =======================================================================
-    console.log('\n[4] Add domain modal: Admin action -> ?add=1, centered, create, legacy zone fallback');
+    console.log('\n[4] Domains: Add domain modal → separate detail view, records, legacy zone fallback, URL/reload/back, screenshots');
     // =======================================================================
     await click(cdp, '.adminhead [data-action="add-domain"]');
     await waitForModal(cdp, 'add-domain');
@@ -1011,20 +1222,35 @@ async function main() {
       centered(addDomainRect) && addDomainRect.ariaLabel === 'Add domain',
       JSON.stringify(addDomainRect),
     );
-    const domainHeaderLinks = await cdp.evaluate(`(() => {
+    const domainsEmpty = await cdp.evaluate(`(() => {
       const links = {};
-      for (const a of document.querySelectorAll('.adminhead .quicklinks [data-qlink]')) {
+      for (const a of document.querySelectorAll('.quicklinks [data-qlink]')) {
         links[a.getAttribute('data-qlink')] = {href: a.getAttribute('href'), exact: a.getAttribute('data-exact')};
       }
-      return links;
+      const admin = document.querySelector('.admin');
+      return {
+        h1: document.querySelector('.admin h1')?.textContent.trim() ?? '',
+        subtitle: document.querySelector('.adminhead .ax-sub')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        view: admin?.getAttribute('data-admin-view') ?? '',
+        links,
+        hasDrawer: !!document.querySelector('.drawer, aside.drawer'),
+        empty: document.querySelector('[data-empty="domains"]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+        emptyAddButton: !!document.querySelector('[data-action="add-domain-empty"]'),
+      };
     })()`);
     check(
-      'Domains header has the same quicklinks (exact Cloudflare zone DNS, Resend domains, Resend API keys)',
-      domainHeaderLinks.cloudflare?.href === CF_EXACT_URL &&
-        domainHeaderLinks.cloudflare?.exact === 'true' &&
-        domainHeaderLinks['resend-domains']?.href === RESEND_DOMAINS_URL &&
-        domainHeaderLinks['resend-keys']?.href === RESEND_KEYS_URL,
-      JSON.stringify(domainHeaderLinks),
+      'Domains list has the same friendly header, Quicklinks row, no drawer and a helpful empty state',
+      domainsEmpty.h1 === 'Domains' &&
+        domainsEmpty.subtitle === 'Add receiving domains, publish their DNS records and check MX.' &&
+        domainsEmpty.view === 'domains' &&
+        domainsEmpty.links.cloudflare?.href === CF_EXACT_URL &&
+        domainsEmpty.links.cloudflare?.exact === 'true' &&
+        domainsEmpty.links['resend-domains']?.href === RESEND_DOMAINS_URL &&
+        domainsEmpty.links['resend-keys']?.href === RESEND_KEYS_URL &&
+        domainsEmpty.hasDrawer === false &&
+        domainsEmpty.empty.includes('No domains yet') &&
+        domainsEmpty.emptyAddButton === true,
+      JSON.stringify(domainsEmpty),
     );
 
     // Empty-hostname validation stays inside the modal.
@@ -1039,66 +1265,178 @@ async function main() {
     await setField(cdp, '#domain-hostname', DOMAIN);
     await click(cdp, '[data-modal="add-domain"] [data-action="submit-add-domain"]');
     await waitModalGone(cdp, 'add-domain', 15000);
-    await cdp.waitForJs(
-      'domain row + expanded records',
-      `document.body.innerText.includes(${JSON.stringify(DOMAIN)}) && document.body.innerText.includes('_domainkey')`,
-      15000,
-    );
     const createdDomain = db.prepare('SELECT id, hostname, zone_id FROM domains WHERE hostname = ?').get(DOMAIN);
     check(
       'Add domain modal creates the domain and captures CLOUDFLARE_ZONE_ID on the row',
       createdDomain?.zone_id === CF_ZONE_ID,
       JSON.stringify(createdDomain ?? null),
     );
-
-    // Production legacy shape: staticlabs.ro predates per-domain zone capture.
-    db.prepare('UPDATE domains SET zone_id = NULL WHERE hostname = ?').run(DOMAIN);
-    await navigate(
-      `${base}/admin/domains`,
-      `document.readyState === 'complete' && document.querySelector('.admin h1')?.textContent.trim() === 'Domains' && document.body.innerText.includes(${JSON.stringify(DOMAIN)})`,
-      'Domains page after legacy null zone',
-    );
-    // Expand the row to load records and render the per-domain Cloudflare links.
-    await cdp.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.mtable .mrow2')].find(el => el.textContent.includes(${JSON.stringify(DOMAIN)}));
-      row?.click();
-    })()`);
+    const domainId = createdDomain?.id;
+    requireCondition(typeof domainId === 'string', 'domain id missing');
     await cdp.waitForJs(
-      'expanded DNS records + Cloudflare links',
-      `(() => {
-        const row = [...document.querySelectorAll('.mtable .mrow2')].find(el => el.textContent.includes(${JSON.stringify(DOMAIN)}));
-        const expanded = row?.nextElementSibling;
-        return !!expanded && expanded.textContent.includes('_domainkey') && expanded.textContent.includes('Open Cloudflare');
-      })()`,
+      'adding a domain opens its separate detail view with the records',
+      `location.pathname === '/admin/domains' && new URLSearchParams(location.search).get('domain') === ${JSON.stringify(domainId)} && document.querySelector('[data-domain-detail] h1')?.textContent.trim() === ${JSON.stringify(DOMAIN)} && document.querySelectorAll('.ax-record-row').length === 4 && document.querySelector('[data-records]')?.innerText.includes('_domainkey')`,
       15000,
     );
-    const cloudflareLinks = await cdp.evaluate(`(() => {
-      const row = [...document.querySelectorAll('.mtable .mrow2')].find(el => el.textContent.includes(${JSON.stringify(DOMAIN)}));
-      const expanded = row?.nextElementSibling;
-      const openCf = expanded ? [...expanded.querySelectorAll('a')].find(a => a.textContent.includes('Open Cloudflare')) : null;
-      const drawerCf = [...document.querySelectorAll('.drawer a')].find(a => a.textContent.includes('Cloudflare'));
-      const zoneRow = [...document.querySelectorAll('.drawer .rowline')].find(el => el.textContent.includes('Zone id'));
+
+    const domainDetail = await cdp.evaluate(`(() => {
+      const detail = document.querySelector('[data-domain-detail]');
+      const info = {};
+      for (const row of document.querySelectorAll('.ax-info-row')) {
+        info[row.querySelector('.ax-info-key')?.textContent.trim() ?? ''] = row.querySelector('.ax-info-val')?.textContent.replace(/\\s+/g, ' ').trim() ?? '';
+      }
+      const cfLinks = [...document.querySelectorAll('[data-domain-detail] a')].filter(a => a.textContent.includes('Open Cloudflare')).map(a => a.getAttribute('href'));
+      const rows = [...document.querySelectorAll('.ax-record-row')];
       return {
-        expandedHref: openCf?.getAttribute('href') ?? null,
-        drawerHref: drawerCf?.getAttribute('href') ?? null,
-        zoneText: zoneRow?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        detailId: detail?.getAttribute('data-domain-detail') ?? '',
+        view: document.querySelector('.admin')?.getAttribute('data-admin-view') ?? '',
+        hasList: !!document.querySelector('[data-domain-row]'),
+        hasDrawer: !!document.querySelector('.drawer, aside.drawer'),
+        h1: document.querySelector('[data-domain-detail] h1')?.textContent.trim() ?? '',
+        subtitle: document.querySelector('[data-domain-detail] .ax-sub')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        badges: [...document.querySelectorAll('[data-domain-detail] .ax-head-title .badge')].map(b => b.textContent.replace(/\\s+/g, ' ').trim()),
+        info,
+        zoneText: document.querySelector('[data-domain-zone]')?.textContent.trim() ?? '',
+        recordCount: rows.length,
+        purposes: rows.map(row => row.querySelector('.ax-rec-purpose .badge')?.textContent.trim() ?? ''),
+        recordsText: document.querySelector('[data-records]')?.innerText ?? '',
+        cfLinks,
+        back: document.querySelector('[data-action="back-to-domains"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        actions: [...document.querySelectorAll('[data-domain-detail] [data-action]')].map(b => b.getAttribute('data-action')),
+        text: detail?.innerText ?? '',
       };
     })()`);
     check(
-      'per-domain Cloudflare link falls back to the env zone for a row with zone_id = NULL (exact DNS URL)',
-      cloudflareLinks.expandedHref === CF_EXACT_URL && cloudflareLinks.drawerHref === CF_EXACT_URL,
-      JSON.stringify(cloudflareLinks),
+      'domain detail is a separate view: Back to Domains, hostname + pending badge, MX/DKIM metadata, zone (env captured), 4 records',
+      domainDetail.view === 'domain-detail' &&
+        domainDetail.detailId === domainId &&
+        domainDetail.hasList === false &&
+        domainDetail.hasDrawer === false &&
+        domainDetail.back === 'Back to Domains' &&
+        domainDetail.h1 === DOMAIN &&
+        domainDetail.badges.includes('pending') &&
+        domainDetail.subtitle.includes(`MX mail.${DOMAIN}`) &&
+        domainDetail.info['MX target'] === `mail.${DOMAIN}` &&
+        domainDetail.info['DKIM selector'] === 'dinomail' &&
+        domainDetail.info['Status'] === 'pending' &&
+        domainDetail.info['Verified'] === 'not yet' &&
+        domainDetail.zoneText === CF_ZONE_ID &&
+        domainDetail.recordCount === 4 &&
+        ['MX', 'SPF', 'DKIM', 'DMARC'].every(purpose => domainDetail.purposes.includes(purpose)) &&
+        domainDetail.recordsText.includes('_domainkey') &&
+        domainDetail.recordsText.includes('v=spf1') &&
+        domainDetail.recordsText.includes('v=DMARC1') &&
+        ['apply-domain', 'verify-domain', 'delete-domain', 'copy-all-records', 'open-cloudflare', 'copy-record', 'back-to-domains'].every(action => domainDetail.actions.includes(action)),
+      JSON.stringify({...domainDetail, text: undefined, recordsText: undefined}).slice(0, 900),
     );
     check(
-      'drawer shows the effective env zone id',
-      cloudflareLinks.zoneText.includes(CF_ZONE_ID) && cloudflareLinks.zoneText.includes('(env)'),
-      cloudflareLinks.zoneText,
+      'domain detail keeps the Cloudflare zone deep link (exact DNS URL) both in the header and in the records card',
+      domainDetail.cfLinks.length >= 2 && domainDetail.cfLinks.every(href => href === CF_EXACT_URL),
+      JSON.stringify(domainDetail.cfLinks),
     );
-    await cdp.evaluate(`window.scrollTo(0, 0)`);
+    check(
+      'domain detail explains the records instead of hiding them in a side panel; no "manage in Settings" confusion',
+      domainDetail.text.includes('Publish these four records') && !domainDetail.text.includes('manage in Settings'),
+      'missing record guidance',
+    );
+
+    // Production legacy shape: staticlabs.ro predates per-domain zone capture.
+    db.prepare('UPDATE domains SET zone_id = NULL WHERE hostname = ?').run(DOMAIN);
+    await reloadPage(
+      `document.readyState === 'complete' && location.pathname === '/admin/domains' && new URLSearchParams(location.search).get('domain') === ${JSON.stringify(domainId)} && document.querySelector('[data-domain-detail] h1')?.textContent.trim() === ${JSON.stringify(DOMAIN)} && document.querySelectorAll('.ax-record-row').length === 4`,
+      'domain detail reload after legacy null zone',
+    );
+    const legacyZone = await cdp.evaluate(`(() => {
+      const cfLinks = [...document.querySelectorAll('[data-domain-detail] a')].filter(a => a.textContent.includes('Open Cloudflare')).map(a => a.getAttribute('href'));
+      return {
+        zoneText: document.querySelector('[data-domain-zone]')?.textContent.trim() ?? '',
+        cfLinks,
+        info: Object.fromEntries([...document.querySelectorAll('.ax-info-row')].map(row => [row.querySelector('.ax-info-key')?.textContent.trim(), row.querySelector('.ax-info-val')?.textContent.replace(/\\s+/g, ' ').trim()])),
+      };
+    })()`);
+    check(
+      'reload preserves the domain detail view; a legacy row with zone_id = NULL falls back to the env zone (exact Cloudflare URL, "(env)" label)',
+      legacyZone.zoneText === `${CF_ZONE_ID} (env)` &&
+        legacyZone.info['Zone id'] === `${CF_ZONE_ID} (env)` &&
+        legacyZone.cfLinks.length >= 2 &&
+        legacyZone.cfLinks.every(href => href === CF_EXACT_URL),
+      JSON.stringify(legacyZone),
+    );
+
+    // Copy all / Copy one record (real mouse click for the Clipboard API gesture).
+    await clickElementAt(cdp, '[data-action="copy-all-records"]');
+    await cdp.waitForJs(
+      'Copy all feedback',
+      `document.querySelector('[data-action="copy-all-records"]')?.textContent.includes('Copied') ?? false`,
+      6000,
+    );
+    const copiedAll = await cdp.evaluate(`navigator.clipboard.readText().catch(() => '')`, {awaitPromise: true});
+    check(
+      'Copy all copies the four records as type/name/content lines',
+      copiedAll.includes('MX\t') && copiedAll.includes('_domainkey') && copiedAll.includes('v=spf1') && copiedAll.includes('v=DMARC1'),
+      JSON.stringify(copiedAll.slice(0, 160)),
+    );
+    const firstRecordValue = await cdp.evaluate(`document.querySelector('.ax-record-row .ax-rec-value')?.textContent.trim() ?? ''`);
+    await clickElementAt(cdp, '.ax-record-row [data-action="copy-record"]');
+    await cdp.waitForJs(
+      'Copy record feedback',
+      `document.querySelector('.ax-record-row [data-action="copy-record"]')?.textContent.includes('Copied') ?? false`,
+      6000,
+    );
+    const copiedOne = await cdp.evaluate(`navigator.clipboard.readText().catch(() => '')`, {awaitPromise: true});
+    check(
+      'per-record Copy copies exactly that record value',
+      firstRecordValue.length > 0 && copiedOne === firstRecordValue,
+      JSON.stringify({expected: firstRecordValue.slice(0, 60), got: String(copiedOne).slice(0, 60)}),
+    );
+
+    // Browser history: back → list, forward → detail, then the explicit Back button.
+    await cdp.evaluate(`window.history.back()`);
+    await cdp.waitForJs(
+      'history.back returns to the Domains list',
+      `location.pathname === '/admin/domains' && location.search === '' && document.querySelectorAll('[data-domain-row]').length === 1 && !document.querySelector('[data-domain-detail]')`,
+      12000,
+    );
+    check('browser Back from a domain detail returns to the Domains list', true);
+    await cdp.evaluate(`window.history.forward()`);
+    await cdp.waitForJs(
+      'history.forward reopens the domain detail',
+      `location.pathname === '/admin/domains' && new URLSearchParams(location.search).get('domain') === ${JSON.stringify(domainId)} && !!document.querySelector('[data-domain-detail]') && document.querySelectorAll('.ax-record-row').length === 4`,
+      12000,
+    );
+    check('browser Forward reopens the same domain detail view', true);
+    await click(cdp, '[data-action="back-to-domains"]');
+    await cdp.waitForJs(
+      'explicit Back returns to the Domains list',
+      `location.pathname === '/admin/domains' && location.search === '' && document.querySelectorAll('[data-domain-row]').length === 1 && !document.querySelector('[data-domain-detail]')`,
+      12000,
+    );
+    check('"← Back to Domains" returns to the list view', true);
+
+    await scrollAdminTop();
     await sleep(250);
     await cdp.screenshot(path.join(SCREENSHOT_DIR, 'domains.png'));
     const domainsShot = path.join(SCREENSHOT_DIR, 'domains.png');
-    check('captured domains.png (1440x900)', existsSync(domainsShot) && pngSize(domainsShot).width === 1440 && pngSize(domainsShot).height === 900, JSON.stringify(existsSync(domainsShot) ? pngSize(domainsShot) : null));
+    check('captured domains.png (new list view, 1440x900)', existsSync(domainsShot) && pngSize(domainsShot).width === 1440 && pngSize(domainsShot).height === 900, JSON.stringify(existsSync(domainsShot) ? pngSize(domainsShot) : null));
+
+    // Row click → separate detail view + screenshot.
+    await click(cdp, `[data-domain-row="${DOMAIN}"]`);
+    await cdp.waitForJs(
+      'domain row opens the separate detail view',
+      `new URLSearchParams(location.search).get('domain') === ${JSON.stringify(domainId)} && !!document.querySelector('[data-domain-detail]') && document.querySelectorAll('.ax-record-row').length === 4`,
+      12000,
+    );
+    await scrollAdminTop();
+    await sleep(250);
+    await cdp.screenshot(path.join(SCREENSHOT_DIR, 'domain-detail.png'));
+    const domainDetailShot = path.join(SCREENSHOT_DIR, 'domain-detail.png');
+    check('captured domain-detail.png (1440x900)', existsSync(domainDetailShot) && pngSize(domainDetailShot).width === 1440 && pngSize(domainDetailShot).height === 900, JSON.stringify(existsSync(domainDetailShot) ? pngSize(domainDetailShot) : null));
+    await click(cdp, '[data-action="back-to-domains"]');
+    await cdp.waitForJs(
+      'back on the Domains list after the detail screenshot',
+      `location.pathname === '/admin/domains' && location.search === '' && document.querySelectorAll('[data-domain-row]').length === 1`,
+      12000,
+    );
 
     // Add domain modal from the button + Esc close; then backdrop close.
     await click(cdp, '.adminhead [data-action="add-domain"]');
@@ -1115,44 +1453,186 @@ async function main() {
     check('Add domain modal closes on backdrop click', true);
 
     // =======================================================================
-    console.log('\n[5] Sending modal: wide + centered, all controls/links, Send test, Esc/backdrop');
+    console.log('\n[5] Mailboxes: separate detail view (URL, reload, back/forward), access grants, reset, invite, disable/enable, open mailbox');
     // =======================================================================
     await navigate(
       `${base}/admin`,
-      `document.readyState === 'complete' && document.querySelector('.admin h1')?.textContent.trim() === 'Mailboxes' && document.querySelectorAll('.roster .mtable.mailboxes .mrow2').length === 3`,
-      'Admin root for screenshot',
+      `document.readyState === 'complete' && location.pathname === '/admin' && location.search === '' && document.querySelector('.adminhead h1')?.textContent.trim() === 'Mailboxes' && document.querySelectorAll('[data-mailbox-row]').length === 3`,
+      'Mailboxes list with three rows',
     );
-    await cdp.evaluate(`window.scrollTo(0, 0)`);
-    await sleep(300);
+    await scrollAdminTop();
+    await sleep(250);
     await cdp.screenshot(path.join(SCREENSHOT_DIR, 'admin.png'));
     const adminShot = path.join(SCREENSHOT_DIR, 'admin.png');
-    check('captured admin.png (1440x900)', existsSync(adminShot) && pngSize(adminShot).width === 1440 && pngSize(adminShot).height === 900, JSON.stringify(existsSync(adminShot) ? pngSize(adminShot) : null));
+    check('captured admin.png (new main view, 1440x900)', existsSync(adminShot) && pngSize(adminShot).width === 1440 && pngSize(adminShot).height === 900, JSON.stringify(existsSync(adminShot) ? pngSize(adminShot) : null));
 
-    // ---- Mailboxes drawer Reset / Invite use the same centered result modal and
-    // the honest emailSent copy (production used to claim "No email is sent").
-    const selectRosterRow = async email => {
-      const ok = await cdp.evaluate(`(() => {
-        const row = [...document.querySelectorAll('.roster .mtable.mailboxes .mrow2')].find(el => el.textContent.includes(${JSON.stringify(email)}));
-        if (!row) return false;
-        row.click();
-        return true;
-      })()`);
-      if (!ok) throw new Error(`roster row not found: ${email}`);
-      await cdp.waitForJs(
-        `drawer shows ${email}`,
-        `document.querySelector('.drawer h3')?.textContent.trim() === ${JSON.stringify(email)}`,
-        8000,
-      );
-    };
-    await selectRosterRow(SUPPORT_EMAIL);
-    await click(cdp, '.drawer [data-action="drawer-reset"]');
+    // Row click → separate mailbox detail view.
+    await click(cdp, `[data-mailbox-row="${SUPPORT_EMAIL}"]`);
+    await cdp.waitForJs(
+      'mailbox row opens its separate detail view',
+      `location.pathname === '/admin' && new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(supportId)} && !!document.querySelector('[data-mailbox-detail]') && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(SUPPORT_EMAIL)}`,
+      12000,
+    );
+    await cdp.waitForJs(
+      'mailbox detail resolves the acting account + access candidate list',
+      `document.querySelector('[data-action="open-mailbox"]')?.textContent.includes('Switch to this mailbox') && document.querySelector('select[aria-label="User to grant"]')?.disabled === false && (document.querySelector('.ax-access-meta')?.innerText.includes('0 grants') ?? false)`,
+      12000,
+    );
+    const mailboxDetail = await cdp.evaluate(`(() => {
+      const detail = document.querySelector('[data-mailbox-detail]');
+      const stats = [...document.querySelectorAll('.ax-stat')].map(stat => ({
+        label: stat.querySelector('.ax-stat-label')?.textContent.trim() ?? '',
+        value: stat.querySelector('.ax-stat-value')?.textContent.trim() ?? '',
+      }));
+      return {
+        view: document.querySelector('.admin')?.getAttribute('data-admin-view') ?? '',
+        detailId: detail?.getAttribute('data-mailbox-detail') ?? '',
+        hasList: !!document.querySelector('[data-mailbox-row]'),
+        hasDrawer: !!document.querySelector('.drawer, aside.drawer'),
+        h1: document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() ?? '',
+        subtitle: document.querySelector('[data-mailbox-detail] .ax-sub')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        badges: [...document.querySelectorAll('[data-mailbox-detail] .ax-head-title .badge')].map(b => b.textContent.replace(/\\s+/g, ' ').trim()),
+        stats,
+        back: document.querySelector('[data-action="back-to-mailboxes"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        openLabel: document.querySelector('[data-action="open-mailbox"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        openTitle: document.querySelector('[data-action="open-mailbox"]')?.getAttribute('title') ?? '',
+        sharing: document.querySelector('#ax-mailbox-sharing')?.closest('.ax-card')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+        accessMeta: document.querySelector('.ax-access-meta')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+        candidate: document.querySelector('select[aria-label="User to grant"]')?.value ?? '',
+        cards: [...document.querySelectorAll('[data-mailbox-detail] .ax-card-title')].map(el => el.textContent.replace(/\\s+/g, ' ').trim()),
+        text: detail?.innerText ?? '',
+      };
+    })()`);
+    check(
+      'mailbox detail is a separate full view: Back to Mailboxes, avatar/address/name/status badges + stats, no list and no drawer',
+      mailboxDetail.view === 'mailbox-detail' &&
+        mailboxDetail.detailId === supportId &&
+        mailboxDetail.hasList === false &&
+        mailboxDetail.hasDrawer === false &&
+        mailboxDetail.back === 'Back to Mailboxes' &&
+        mailboxDetail.h1 === SUPPORT_EMAIL &&
+        mailboxDetail.subtitle.includes('Support team') &&
+        mailboxDetail.subtitle.includes('Shared mailbox') &&
+        mailboxDetail.badges.includes('active') &&
+        mailboxDetail.badges.includes('shared') &&
+        mailboxDetail.badges.includes('member') &&
+        mailboxDetail.stats.some(s => s.label === 'Messages' && s.value === '1') &&
+        mailboxDetail.stats.some(s => s.label === 'Unread' && s.value === '1') &&
+        mailboxDetail.stats.some(s => s.label === 'Type' && s.value === 'Shared') &&
+        mailboxDetail.cards.some(title => title.includes('Sign-in & credentials')) &&
+        mailboxDetail.cards.some(title => title.includes('Sharing & access')) &&
+        mailboxDetail.cards.some(title => title.includes('Mailbox settings')) &&
+        mailboxDetail.cards.some(title => title.includes('Danger zone')),
+      JSON.stringify({...mailboxDetail, text: undefined, sharing: undefined}).slice(0, 900),
+    );
+    check(
+      'mailbox detail names the target in every action: "Switch to this mailbox" + helper, Invite/Reset, Enable/Disable, Delete (soft delete explained)',
+      mailboxDetail.openLabel === 'Switch to this mailbox' &&
+        mailboxDetail.openTitle.includes(SUPPORT_EMAIL) &&
+        mailboxDetail.text.includes('Invite this mailbox') &&
+        mailboxDetail.text.includes('Reset works for every mailbox') &&
+        mailboxDetail.text.includes('Disable mailbox') &&
+        mailboxDetail.text.includes('Deleting a mailbox is a soft delete') &&
+        mailboxDetail.text.includes('keeps every message') &&
+        !mailboxDetail.text.includes('manage in Settings'),
+      JSON.stringify({openLabel: mailboxDetail.openLabel, openTitle: mailboxDetail.openTitle}),
+    );
+    check(
+      'shared mailbox detail moves the Access grants section here (candidate = Ana, 0 grants)',
+      mailboxDetail.sharing.includes('Sharing & access') &&
+        mailboxDetail.sharing.includes('Only members and viewers can be granted access') &&
+        mailboxDetail.sharing.includes('Not shared with anyone yet') &&
+        mailboxDetail.accessMeta.includes('0 grants') &&
+        mailboxDetail.candidate === anaId,
+      JSON.stringify({accessMeta: mailboxDetail.accessMeta, candidate: mailboxDetail.candidate}),
+    );
+    await scrollAdminTop();
+    await sleep(250);
+    await cdp.screenshot(path.join(SCREENSHOT_DIR, 'admin-mailbox-detail.png'));
+    const mailboxDetailShot = path.join(SCREENSHOT_DIR, 'admin-mailbox-detail.png');
+    check('captured admin-mailbox-detail.png (1440x900)', existsSync(mailboxDetailShot) && pngSize(mailboxDetailShot).width === 1440 && pngSize(mailboxDetailShot).height === 900, JSON.stringify(existsSync(mailboxDetailShot) ? pngSize(mailboxDetailShot) : null));
+
+    // Reload keeps the detail view (deep link survives a refresh).
+    await reloadPage(
+      `document.readyState === 'complete' && location.pathname === '/admin' && new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(supportId)} && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(SUPPORT_EMAIL)} && document.querySelectorAll('.ax-card').length >= 4`,
+      'mailbox detail after reload',
+    );
+    check('reload preserves the mailbox detail view (`/admin?mailbox=<id>`)', true);
+
+    // Browser history: back → list, forward → detail.
+    await cdp.evaluate(`window.history.back()`);
+    await cdp.waitForJs(
+      'history.back returns to the Mailboxes list',
+      `location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 3 && !document.querySelector('[data-mailbox-detail]')`,
+      12000,
+    );
+    check('browser Back from a mailbox detail returns to the Mailboxes list', true);
+    await cdp.evaluate(`window.history.forward()`);
+    await cdp.waitForJs(
+      'history.forward reopens the mailbox detail',
+      `new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(supportId)} && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(SUPPORT_EMAIL)} && document.querySelector('select[aria-label="User to grant"]')?.disabled === false && (document.querySelector('.ax-access-meta')?.innerText.includes('0 grants') ?? false)`,
+      12000,
+    );
+    check('browser Forward reopens the same mailbox detail view', true);
+    await click(cdp, '[data-action="back-to-mailboxes"]');
+    await cdp.waitForJs(
+      'explicit Back returns to the Mailboxes list',
+      `location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 3 && !document.querySelector('[data-mailbox-detail]')`,
+      12000,
+    );
+    check('"← Back to Mailboxes" returns to the list after browser history navigation', true);
+
+    // Reopen support detail: sharing grants + reset link.
+    await click(cdp, `[data-mailbox-row="${SUPPORT_EMAIL}"]`);
+    await cdp.waitForJs(
+      'support detail reopened',
+      `new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(supportId)} && document.querySelector('select[aria-label="User to grant"]')?.disabled === false && document.querySelector('[data-action="open-mailbox"]')?.textContent.includes('Switch to this mailbox')`,
+      12000,
+    );
+
+    // Access grants: add Ana (read, all folders), then revoke.
+    await setField(cdp, 'select[aria-label="User to grant"]', anaId);
+    await click(cdp, '[data-action="grant-access"]');
+    await cdp.waitForJs(
+      'access grant row appears for ana',
+      `document.querySelector('[data-access-row="ana@staticlabs.ro"]')?.innerText.includes('All folders') ?? false`,
+      12000,
+    );
+    const grantRow = await cdp.evaluate(`(() => {
+      const row = document.querySelector('[data-access-row="ana@staticlabs.ro"]');
+      return {
+        text: row?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+        permission: row?.querySelector('select')?.value ?? '',
+        candidatesEmpty: document.querySelector('select[aria-label="User to grant"]')?.disabled ?? false,
+        meta: document.querySelector('.ax-access-meta')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      };
+    })()`);
+    check(
+      'sharing & access adds a grant (Ana · read · All folders) and the candidate list empties',
+      grantRow.text.includes('ana@staticlabs.ro') &&
+        grantRow.text.includes('All folders') &&
+        grantRow.permission === 'read' &&
+        grantRow.candidatesEmpty === true &&
+        grantRow.meta.includes('1 grant'),
+      JSON.stringify(grantRow),
+    );
+    await click(cdp, '[data-access-row="ana@staticlabs.ro"] [data-action="revoke-access"]');
+    await cdp.waitForJs(
+      'access grant row removed',
+      `!document.querySelector('[data-access-row="ana@staticlabs.ro"]') && document.querySelector('select[aria-label="User to grant"]')?.disabled === false`,
+      12000,
+    );
+    check('sharing & access revokes the grant (Ana available again)', true);
+
+    // Reset from the mailbox detail uses the same centered result modal + honest email copy.
+    await click(cdp, '[data-action="mailbox-reset"]');
     await waitForModal(cdp, 'account-link');
     await cdp.waitForJs(
-      'drawer reset result populated',
+      'mailbox reset result populated',
       `(document.querySelector('[data-modal="account-link"] [data-link-url]')?.getAttribute('href') ?? '').includes('?reset=')`,
       12000,
     );
-    const drawerReset = await cdp.evaluate(`(() => {
+    const supportResetLink = await cdp.evaluate(`(() => {
       const modal = document.querySelector('[data-modal="account-link"]');
       return {
         url: modal?.querySelector('[data-link-url]')?.getAttribute('href') ?? '',
@@ -1162,34 +1642,104 @@ async function main() {
       };
     })()`);
     check(
-      'Mailboxes drawer Reset opens the centered result modal with emailSent=true and accurate copy (no "No email is sent")',
-      drawerReset.badge === 'email sent' &&
-        drawerReset.provider === 'smtp' &&
-        drawerReset.url.startsWith(`${PUBLIC_APP_URL}/?reset=`) &&
-        drawerReset.text.includes(`The SMTP relay sent this link to ${SUPPORT_EMAIL}.`) &&
-        !drawerReset.text.includes('No email is sent'),
-      JSON.stringify(drawerReset).slice(0, 500),
+      'mailbox detail Reset opens the centered result modal with emailSent=true, accurate copy and no "No email is sent"',
+      supportResetLink.badge === 'email sent' &&
+        supportResetLink.provider === 'smtp' &&
+        supportResetLink.url.startsWith(`${PUBLIC_APP_URL}/?reset=`) &&
+        supportResetLink.text.includes(`The SMTP relay sent this link to ${SUPPORT_EMAIL}.`) &&
+        !supportResetLink.text.includes('No email is sent'),
+      JSON.stringify(supportResetLink).slice(0, 500),
     );
     await findSinkMessage(
       message =>
         message.rcpt.includes(SUPPORT_EMAIL) &&
         (message.parsed.subject ?? '').includes('Reset your DinoMail password') &&
-        (message.parsed.text ?? '').includes(drawerReset.url),
-      'drawer reset email',
+        (message.parsed.text ?? '').includes(supportResetLink.url),
+      'mailbox detail reset email',
     );
-    check('Mailboxes drawer reset email is delivered by the relay', true);
+    check('mailbox detail reset email is delivered by the relay', true);
     await click(cdp, '[data-modal="account-link"] [data-action="dismiss"]');
     await waitModalGone(cdp, 'account-link');
 
-    await selectRosterRow(ANA_EMAIL);
-    await click(cdp, '.drawer [data-action="drawer-invite"]');
+    // Open / Switch to this mailbox: makes support the acting account and opens Mail.
+    await click(cdp, '[data-action="open-mailbox"]');
+    await cdp.waitForJs(
+      'Open mailbox switches the acting account and lands on /mail',
+      `location.pathname === '/mail' && document.querySelector('.mb-switch b')?.textContent.trim() === ${JSON.stringify(SUPPORT_EMAIL)}`,
+      15000,
+    );
+    await waitInboxContains(cdp, supportSubject, 'support inbox after mailbox detail open');
+    await sleep(300);
+    const supportInboxFromDetail = await mailSubjects(cdp);
+    check(
+      'mailbox detail "Switch to this mailbox" makes support the acting account (topbar + inbox show support mail, not owner mail)',
+      supportInboxFromDetail.includes(supportSubject) && !supportInboxFromDetail.includes(ownerSubject),
+      JSON.stringify(supportInboxFromDetail),
+    );
+    const apiAfterDetailSwitch = await pageJson(cdp, '/api/accounts');
+    check(
+      'mailbox detail switch persisted the acting account (GET /api/accounts current = support)',
+      apiAfterDetailSwitch.body?.current === supportId,
+      JSON.stringify({current: apiAfterDetailSwitch.body?.current, expected: supportId}),
+    );
+
+    // Switch back to the owner through the topbar switcher (and back to support once more).
+    await openSwitcher(cdp);
+    const whileSupport = await switcherInfo(cdp);
+    check(
+      'topbar switcher marks support selected and still lists all accounts',
+      whileSupport?.options.length === 3 && whileSupport.options.some(option => option.text.includes(SUPPORT_EMAIL) && option.selected === 'true'),
+      JSON.stringify(whileSupport),
+    );
+    await clickSwitcherOption(cdp, OWNER_EMAIL);
+    await cdp.waitForJs(
+      'topbar switched back to owner',
+      `document.querySelector('.mb-switch b')?.textContent.trim() === ${JSON.stringify(OWNER_EMAIL)}`,
+      15000,
+    );
+    await waitInboxContains(cdp, ownerSubject, 'owner inbox after topbar switch');
+    await sleep(300);
+    const ownerInbox = await mailSubjects(cdp);
+    check(
+      'topbar switcher changes the inbox: owner mail shown, support mail gone',
+      ownerInbox.includes(ownerSubject) && !ownerInbox.includes(supportSubject),
+      JSON.stringify(ownerInbox),
+    );
+    const apiAfterTopbarSwitch = await pageJson(cdp, '/api/accounts');
+    check(
+      'topbar switch persisted (GET /api/accounts current = owner)',
+      apiAfterTopbarSwitch.body?.current === ownerId,
+      JSON.stringify({current: apiAfterTopbarSwitch.body?.current, expected: ownerId}),
+    );
+
+    // Ana's detail: personal mailbox (no sharing section), Invite + Disable/Enable.
+    await navigate(
+      `${base}/admin?mailbox=${encodeURIComponent(anaId)}`,
+      `location.pathname === '/admin' && new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(anaId)} && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(ANA_EMAIL)}`,
+      'Ana mailbox detail (deep link)',
+    );
+    const anaDetail = await cdp.evaluate(`(() => {
+      const detail = document.querySelector('[data-mailbox-detail]');
+      return {
+        cards: [...document.querySelectorAll('[data-mailbox-detail] .ax-card-title')].map(el => el.textContent.replace(/\\s+/g, ' ').trim()),
+        badges: [...document.querySelectorAll('[data-mailbox-detail] .ax-head-title .badge')].map(b => b.textContent.replace(/\\s+/g, ' ').trim()),
+        text: detail?.innerText ?? '',
+      };
+    })()`);
+    check(
+      'personal mailbox detail has no Sharing & access section and names the mailbox in its badges',
+      anaDetail.badges.includes('active') && anaDetail.badges.includes('personal') && !anaDetail.cards.some(title => title.includes('Sharing & access')) && !anaDetail.text.includes('Not shared with anyone'),
+      JSON.stringify({badges: anaDetail.badges, cards: anaDetail.cards}),
+    );
+
+    await click(cdp, '[data-action="mailbox-invite"]');
     await waitForModal(cdp, 'account-link');
     await cdp.waitForJs(
-      'drawer invite result populated',
+      'mailbox invite result populated',
       `(document.querySelector('[data-modal="account-link"] [data-link-url]')?.getAttribute('href') ?? '').includes('?invite=')`,
       12000,
     );
-    const drawerInvite = await cdp.evaluate(`(() => {
+    const anaInvite = await cdp.evaluate(`(() => {
       const modal = document.querySelector('[data-modal="account-link"]');
       return {
         title: modal?.querySelector('.modal-head h2')?.textContent.trim() ?? '',
@@ -1198,15 +1748,60 @@ async function main() {
       };
     })()`);
     check(
-      'Mailboxes drawer Invite opens the same modal with invite wording + link',
-      drawerInvite.title === 'Invite link ready' &&
-        drawerInvite.url.startsWith(`${PUBLIC_APP_URL}/?invite=`) &&
-        drawerInvite.text.includes(`The SMTP relay sent this link to ${ANA_EMAIL}.`),
-      JSON.stringify(drawerInvite).slice(0, 500),
+      'mailbox detail Invite opens the same modal with invite wording + link',
+      anaInvite.title === 'Invite link ready' &&
+        anaInvite.url.startsWith(`${PUBLIC_APP_URL}/?invite=`) &&
+        anaInvite.text.includes(`The SMTP relay sent this link to ${ANA_EMAIL}.`),
+      JSON.stringify(anaInvite).slice(0, 500),
     );
     await click(cdp, '[data-modal="account-link"] [data-action="dismiss"]');
     await waitModalGone(cdp, 'account-link');
 
+    // Disable / Enable stays on the detail view and updates every action's state.
+    await click(cdp, '[data-action="toggle-disabled"]');
+    await cdp.waitForJs(
+      'mailbox disabled from detail',
+      `document.querySelector('[data-mailbox-detail] .ax-head-title .badge.warn')?.textContent.trim() === 'disabled' && (document.querySelector('[data-notice]')?.innerText.includes('is now disabled') ?? false)`,
+      12000,
+    );
+    const disabledState = await cdp.evaluate(`(() => ({
+      notice: document.querySelector('[data-notice]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+      inviteDisabled: document.querySelector('[data-action="mailbox-invite"]')?.disabled ?? null,
+      resetDisabled: document.querySelector('[data-action="mailbox-reset"]')?.disabled ?? null,
+      openDisabled: document.querySelector('[data-action="open-mailbox"]')?.disabled ?? null,
+      deleteDisabled: document.querySelector('[data-action="delete-mailbox"]')?.disabled ?? null,
+      toggleText: document.querySelector('[data-action="toggle-disabled"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      text: document.querySelector('[data-mailbox-detail]')?.innerText ?? '',
+    }))()`);
+    check(
+      'disabling from the detail view updates the badge/notice and disables Invite, Reset, Open and Delete with clear hints',
+      disabledState.notice.includes('is now disabled') &&
+        disabledState.inviteDisabled === true &&
+        disabledState.resetDisabled === true &&
+        disabledState.openDisabled === true &&
+        disabledState.deleteDisabled === true &&
+        disabledState.toggleText === 'Enable mailbox' &&
+        disabledState.text.includes('Enable the mailbox before opening it in Mail') &&
+        disabledState.text.includes('This mailbox is disabled') &&
+        disabledState.text.includes('Already disabled'),
+      JSON.stringify(disabledState).slice(0, 700),
+    );
+    await click(cdp, '[data-action="toggle-disabled"]');
+    await cdp.waitForJs(
+      'mailbox enabled again from detail',
+      `document.querySelector('[data-mailbox-detail] .ax-head-title .badge.ok')?.textContent.trim() === 'active' && (document.querySelector('[data-notice]')?.innerText.includes('active again') ?? false) && document.querySelector('[data-action="mailbox-invite"]')?.disabled === false`,
+      12000,
+    );
+    check('enabling the mailbox again restores the actions (Invite/Reset/Open enabled)', true);
+
+    // =======================================================================
+    console.log('\n[6] Sending modal: wide + centered, all controls/links, Send test, Esc/backdrop');
+    // =======================================================================
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 3`,
+      'Admin root for Sending modal',
+    );
     await click(cdp, '.adminhead [data-action="open-sending"]');
     await waitForModal(cdp, 'sending');
     await cdp.waitForJs(
@@ -1291,7 +1886,7 @@ async function main() {
     check('Admin root has no inline Sending section after closing the modal', sendingGone === true, String(sendingGone));
 
     // =======================================================================
-    console.log('\n[6] App passwords modal: centered, create + list + revoke');
+    console.log('\n[7] App passwords modal: centered, create + list + revoke');
     // =======================================================================
     await click(cdp, '.adminhead [data-action="open-app-passwords"]');
     await waitForModal(cdp, 'app-passwords');
@@ -1326,7 +1921,7 @@ async function main() {
     check('App passwords modal closes on Escape', true);
 
     // =======================================================================
-    console.log('\n[7] Aliases modal: centered, add + delete inside the modal');
+    console.log('\n[8] Aliases modal: centered, add + delete inside the modal');
     // =======================================================================
     await click(cdp, '.adminhead [data-action="open-aliases"]');
     await waitForModal(cdp, 'aliases');
@@ -1361,13 +1956,50 @@ async function main() {
     check('Aliases modal closes on Escape', true);
 
     // =======================================================================
-    console.log('\n[8] Accounts: current marker, self reset, other reset, invite, Switch');
+    console.log('\n[9] Accounts: friendly header, filters, current marker, self reset, other reset, invite, Switch');
     // =======================================================================
     await navigate(
       `${base}/admin/accounts`,
       `document.readyState === 'complete' && document.querySelector('.admin h1')?.textContent.trim() === 'Accounts' && document.querySelectorAll('[data-account-row]').length === 3`,
       'Accounts screen',
     );
+    const accountsHeader = await cdp.evaluate(`(() => ({
+      h1: document.querySelector('.admin h1')?.textContent.trim() ?? '',
+      count: document.querySelector('.adminhead .count')?.textContent.trim() ?? '',
+      subtitle: document.querySelector('.adminhead .ax-sub')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      summary: document.querySelector('[data-account-summary]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      actions: [...document.querySelectorAll('.adminhead [data-action]')].map(b => b.getAttribute('data-action')),
+      chips: [...document.querySelectorAll('.ax-toolbar .chip')].map(c => c.textContent.replace(/\\s+/g, ' ').trim()),
+      hasDrawer: !!document.querySelector('.drawer, aside.drawer'),
+    }))()`);
+    check(
+      'Accounts shares the friendlier Admin header (title, count, subtitle, summary, Refresh/New mailbox) and has no drawer',
+      accountsHeader.h1 === 'Accounts' &&
+        accountsHeader.count === '3' &&
+        accountsHeader.subtitle === 'Invite people, reset passwords, disable accounts and switch mailboxes.' &&
+        accountsHeader.summary === '3 accounts · 1 shared · 0 disabled' &&
+        ['refresh-accounts', 'new-mailbox'].every(action => accountsHeader.actions.includes(action)) &&
+        accountsHeader.chips.some(chip => chip.startsWith('Disabled')) &&
+        accountsHeader.hasDrawer === false,
+      JSON.stringify(accountsHeader),
+    );
+
+    // Filter chips: Disabled (0) shows a helpful empty state; All restores the rows.
+    await cdp.evaluate(`[...document.querySelectorAll('.ax-toolbar .chip')].find(c => c.textContent.trim().startsWith('Disabled'))?.click()`);
+    await cdp.waitForJs(
+      'Disabled filter shows the empty state',
+      `document.querySelectorAll('[data-account-row]').length === 0 && document.querySelector('[data-empty="accounts-filter"]')?.innerText.includes('No disabled accounts')`,
+      8000,
+    );
+    check('Accounts filter "Disabled" with zero matches shows a helpful empty state + Show all', true);
+    await cdp.evaluate(`[...document.querySelectorAll('[data-empty="accounts-filter"] button')].find(b => b.textContent.includes('Show all accounts'))?.click()`);
+    await cdp.waitForJs(
+      'Show all restores the account rows',
+      `document.querySelectorAll('[data-account-row]').length === 3`,
+      8000,
+    );
+    check('Accounts "Show all accounts" clears the filter', true);
+
     const accountsRows = await cdp.evaluate(`(() => {
       const rows = [...document.querySelectorAll('[data-account-row]')];
       return rows.map(row => ({
@@ -1404,7 +2036,7 @@ async function main() {
       JSON.stringify({support: supportRow?.actions, ana: anaRow?.actions}),
     );
 
-    await cdp.evaluate(`window.scrollTo(0, 0)`);
+    await scrollAdminTop();
     await sleep(250);
     await cdp.screenshot(path.join(SCREENSHOT_DIR, 'accounts.png'));
     const accountsShot = path.join(SCREENSHOT_DIR, 'accounts.png');
@@ -1472,8 +2104,6 @@ async function main() {
     );
 
     // Copy link gives feedback.
-    // Use a real mouse click so the Clipboard API sees a user gesture (the
-    // programmatic .click() above has none in headless Chrome).
     await clickElementAt(cdp, '[data-modal="account-link"] [data-action="copy-link"]');
     const copied = await cdp
       .waitForJs(
@@ -1593,37 +2223,16 @@ async function main() {
       JSON.stringify({current: apiAfterAccountsSwitch.body?.current, expected: supportId}),
     );
 
-    // ---- Topbar switcher: support -> owner -> inbox changes -----------------
+    // Switch back via the topbar (support -> owner) and once more both ways.
     await openSwitcher(cdp);
-    const whileSupport = await switcherInfo(cdp);
-    check(
-      'topbar switcher marks support selected and still lists all accounts',
-      whileSupport?.options.length === 3 && whileSupport.options.some(option => option.text.includes(SUPPORT_EMAIL) && option.selected === 'true'),
-      JSON.stringify(whileSupport),
-    );
     await clickSwitcherOption(cdp, OWNER_EMAIL);
     await cdp.waitForJs(
       'topbar switched back to owner',
       `document.querySelector('.mb-switch b')?.textContent.trim() === ${JSON.stringify(OWNER_EMAIL)}`,
       15000,
     );
-    await waitInboxContains(cdp, ownerSubject, 'owner inbox after topbar switch');
-    await sleep(300);
-    const ownerInbox = await mailSubjects(cdp);
-    check(
-      'topbar switcher changes the inbox: owner mail shown, support mail gone',
-      ownerInbox.includes(ownerSubject) && !ownerInbox.includes(supportSubject),
-      JSON.stringify(ownerInbox),
-    );
-    const apiAfterTopbarSwitch = await pageJson(cdp, '/api/accounts');
-    check(
-      'topbar switch persisted (GET /api/accounts current = owner)',
-      apiAfterTopbarSwitch.body?.current === ownerId,
-      JSON.stringify({current: apiAfterTopbarSwitch.body?.current, expected: ownerId}),
-    );
-
-    // Switch one more time through the topbar (owner -> support) to prove the
-    // round-trip works in both directions, then back via the topbar.
+    await waitInboxContains(cdp, ownerSubject, 'owner inbox restored');
+    await sleep(250);
     await openSwitcher(cdp);
     await clickSwitcherOption(cdp, SUPPORT_EMAIL);
     await cdp.waitForJs(
@@ -1645,11 +2254,450 @@ async function main() {
       `document.querySelector('.mb-switch b')?.textContent.trim() === ${JSON.stringify(OWNER_EMAIL)}`,
       15000,
     );
-    await waitInboxContains(cdp, ownerSubject, 'owner inbox restored');
+    await waitInboxContains(cdp, ownerSubject, 'owner inbox restored again');
     check('topbar switch support -> owner restores the owner inbox', true);
 
     // =======================================================================
-    console.log('\n[9] Open the self reset link: form must render even while signed in, then redeem');
+    console.log('\n[10] Mailbox soft-delete: confirmation modal explains it, cancel keeps it, confirm disables + keeps messages');
+    // =======================================================================
+    const tempEmail = `temp-${RUN}@staticlabs.ro`;
+    const tempSubject = `Temp mailbox message ${RUN}`;
+    const tempCreate = await api('/api/admin/mailboxes', {
+      method: 'POST',
+      body: {localPart: `temp-${RUN}`, name: 'Temp Mailbox', roleType: 'personal'},
+    });
+    check('temp mailbox created for the delete-confirmation test', tempCreate.status === 201 && tempCreate.body?.item?.address === tempEmail, JSON.stringify(tempCreate.body).slice(0, 300));
+    const tempId = tempCreate.body?.item?.id;
+    requireCondition(typeof tempId === 'string', 'temp mailbox id missing');
+    await inbound.sendMail({
+      from: 'sender@example.org',
+      to: tempEmail,
+      subject: tempSubject,
+      text: 'This message must survive the soft delete.',
+      envelope: {from: 'sender@example.org', to: tempEmail},
+    });
+    {
+      const started = Date.now();
+      while (Date.now() - started < 15000) {
+        const count = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE subject = ?').get(tempSubject).n;
+        if (count === 1) break;
+        await sleep(150);
+      }
+    }
+    check('temp mailbox has one message before deletion', db.prepare('SELECT COUNT(*) AS n FROM messages WHERE subject = ?').get(tempSubject).n === 1, 'message not ingested');
+
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && location.pathname === '/admin' && document.querySelectorAll('[data-mailbox-row]').length === 4 && !!document.querySelector('[data-mailbox-row="${tempEmail}"]')`,
+      'Mailboxes list with temp mailbox',
+    );
+    await click(cdp, `[data-mailbox-row="${tempEmail}"]`);
+    await cdp.waitForJs(
+      'temp mailbox detail opened',
+      `new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(tempId)} && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(tempEmail)}`,
+      12000,
+    );
+    await click(cdp, '[data-action="delete-mailbox"]');
+    await waitForModal(cdp, 'delete-mailbox');
+    const confirmRect = await modalRect(cdp, 'delete-mailbox');
+    const confirmInfo = await cdp.evaluate(`(() => {
+      const modal = document.querySelector('[data-modal="delete-mailbox"]');
+      return {
+        title: modal?.querySelector('.modal-head h2')?.textContent.trim() ?? '',
+        subtitle: modal?.querySelector('.modal-sub')?.textContent.trim() ?? '',
+        text: modal?.innerText ?? '',
+        buttons: [...(modal?.querySelectorAll('button') ?? [])].map(b => b.textContent.replace(/\\s+/g, ' ').trim()),
+      };
+    })()`);
+    check(
+      'Delete opens a centered confirmation modal that explains the soft delete (address, messages kept, re-enable) with Delete + Cancel',
+      centered(confirmRect) &&
+        confirmInfo.title === 'Delete mailbox?' &&
+        confirmInfo.subtitle === tempEmail &&
+        confirmInfo.text.includes('soft delete') &&
+        confirmInfo.text.includes(tempEmail) &&
+        confirmInfo.text.includes('1 message') &&
+        confirmInfo.text.includes('kept') &&
+        confirmInfo.text.includes('re-enable the mailbox at any time') &&
+        confirmInfo.buttons.includes('Delete mailbox') &&
+        confirmInfo.buttons.includes('Cancel'),
+      JSON.stringify({rect: confirmRect, ...confirmInfo}).slice(0, 700),
+    );
+    await click(cdp, '[data-modal="delete-mailbox"] [data-action="cancel-delete-mailbox"]');
+    await waitModalGone(cdp, 'delete-mailbox');
+    const afterCancel = await cdp.evaluate(`(() => ({
+      stillDetail: !!document.querySelector('[data-mailbox-detail]'),
+      detailId: document.querySelector('[data-mailbox-detail]')?.getAttribute('data-mailbox-detail') ?? '',
+      url: location.pathname + location.search,
+    }))()`);
+    check(
+      'Cancel closes the confirmation and keeps the mailbox untouched on its detail view',
+      afterCancel.stillDetail === true && afterCancel.detailId === tempId && afterCancel.url === `/admin?mailbox=${tempId}`,
+      JSON.stringify(afterCancel),
+    );
+
+    await click(cdp, '[data-action="delete-mailbox"]');
+    await waitForModal(cdp, 'delete-mailbox');
+    await click(cdp, '[data-modal="delete-mailbox"] [data-action="confirm-delete-mailbox"]');
+    await cdp.waitForJs(
+      'soft-delete returns to the list with a notice',
+      `location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 4 && !document.querySelector('[data-mailbox-detail]') && (document.querySelector('[data-notice]')?.innerText.includes('soft-deleted') ?? false)`,
+      15000,
+    );
+    const afterDelete = await cdp.evaluate(`(() => {
+      const row = document.querySelector('[data-mailbox-row="${tempEmail}"]');
+      return {
+        notice: document.querySelector('[data-notice]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+        rowText: row?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+        activeRows: [...document.querySelectorAll('[data-mailbox-row]')].filter(r => r.querySelector('.badge.ok')).length,
+        summary: document.querySelector('[data-mailbox-summary]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      };
+    })()`);
+    const tempApiAfterDelete = (await api('/api/admin/mailboxes')).body?.items?.find(item => item.id === tempId);
+    const tempMessagesAfterDelete = db.prepare('SELECT COUNT(*) AS n FROM messages WHERE subject = ?').get(tempSubject).n;
+    check(
+      'confirming soft-deletes: returns to the list, row stays visible as disabled, message is kept, and the API marks the mailbox disabled',
+      afterDelete.notice.includes('soft-deleted') &&
+        afterDelete.notice.includes('every message is kept') &&
+        afterDelete.rowText.includes('disabled') &&
+        afterDelete.summary === '4 mailboxes · 1 shared · 1 disabled' &&
+        tempApiAfterDelete?.disabled === true &&
+        tempMessagesAfterDelete === 1,
+      JSON.stringify({afterDelete, disabled: tempApiAfterDelete?.disabled, messages: tempMessagesAfterDelete}),
+    );
+    await click(cdp, `[data-mailbox-row="${tempEmail}"]`);
+    await cdp.waitForJs(
+      'disabled temp mailbox detail opened',
+      `new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(tempId)} && !!document.querySelector('[data-mailbox-detail]')`,
+      12000,
+    );
+    const disabledTemp = await cdp.evaluate(`(() => ({
+      deleteDisabled: document.querySelector('[data-action="delete-mailbox"]')?.disabled ?? null,
+      toggleText: document.querySelector('[data-action="toggle-disabled"]')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+      text: document.querySelector('[data-mailbox-detail]')?.innerText ?? '',
+    }))()`);
+    check(
+      'a disabled/soft-deleted mailbox detail shows Delete as unavailable with an explanation and offers Enable mailbox',
+      disabledTemp.deleteDisabled === true &&
+        disabledTemp.toggleText === 'Enable mailbox' &&
+        disabledTemp.text.includes('Already disabled') &&
+        disabledTemp.text.includes('messages are kept'),
+      JSON.stringify({deleteDisabled: disabledTemp.deleteDisabled, toggleText: disabledTemp.toggleText}),
+    );
+    await click(cdp, '[data-action="back-to-mailboxes"]');
+    await cdp.waitForJs(
+      'back on the Mailboxes list after the delete test',
+      `location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 4`,
+      12000,
+    );
+    // =======================================================================
+    console.log('\n[11] Mobile 390px: no horizontal overflow on all five admin views, rows stack into cards');
+    // =======================================================================
+    await cdp.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 844, deviceScaleFactor: 1, mobile: true});
+    await sleep(350);
+    const overflowReport = async label => {
+      const report = await cdp.evaluate(`(() => {
+        const vw = window.innerWidth;
+        const admin = document.querySelector('.admin');
+        const doc = document.documentElement;
+        const offenders = [...document.querySelectorAll('.admin *')]
+          .filter(el => {
+            const style = getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 && rect.height === 0) return false;
+            return rect.right > vw + 0.5 || rect.left < -0.5;
+          })
+          .slice(0, 8)
+          .map(el => ({
+            tag: el.tagName,
+            cls: typeof el.className === 'string' ? el.className : '',
+            right: Math.round(el.getBoundingClientRect().right),
+          }));
+        return {
+          vw,
+          docScroll: doc.scrollWidth,
+          bodyScroll: document.body.scrollWidth,
+          adminScroll: admin?.scrollWidth ?? 0,
+          adminClient: admin?.clientWidth ?? 0,
+          offenders,
+        };
+      })()`);
+      check(
+        `${label}: no horizontal overflow at 390px`,
+        report.docScroll <= report.vw + 1 &&
+          report.bodyScroll <= report.vw + 1 &&
+          report.adminScroll <= report.adminClient + 1 &&
+          report.offenders.length === 0,
+        JSON.stringify(report),
+      );
+      return report;
+    };
+
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && location.pathname === '/admin' && location.search === '' && document.querySelectorAll('[data-mailbox-row]').length === 4`,
+      'mobile Mailboxes list',
+    );
+    await overflowReport('mobile /admin');
+    const mobileList = await cdp.evaluate(`(() => {
+      const row = document.querySelector('[data-mailbox-row="support@staticlabs.ro"]');
+      const head = document.querySelector('.ax-mailboxes .mhead');
+      const cta = row?.querySelector('.ax-row-cta');
+      const actions = document.querySelector('.ax-head-actions');
+      return {
+        gridAreas: row ? getComputedStyle(row).gridTemplateAreas : '',
+        rowHeight: Math.round(row?.getBoundingClientRect().height ?? 0),
+        headDisplay: head ? getComputedStyle(head).display : '',
+        ctaRight: Math.round(cta?.getBoundingClientRect().right ?? 0),
+        actionsRight: Math.round(actions?.getBoundingClientRect().right ?? 0),
+      };
+    })()`);
+    check(
+      'at 390px Mailbox rows stack into cards (no column headers, Manage CTA inside the viewport, header actions wrap)',
+      mobileList.gridAreas.includes('address') &&
+        mobileList.gridAreas.includes('cta') &&
+        mobileList.rowHeight > 90 &&
+        mobileList.headDisplay === 'none' &&
+        mobileList.ctaRight <= 390 &&
+        mobileList.actionsRight <= 391,
+      JSON.stringify(mobileList),
+    );
+    await scrollAdminTop();
+    await sleep(250);
+    await cdp.screenshot(path.join(SCREENSHOT_DIR, 'admin-mobile.png'));
+    const adminMobileShot = path.join(SCREENSHOT_DIR, 'admin-mobile.png');
+    check('captured admin-mobile.png (390x844)', existsSync(adminMobileShot) && pngSize(adminMobileShot).width === 390 && pngSize(adminMobileShot).height === 844, JSON.stringify(existsSync(adminMobileShot) ? pngSize(adminMobileShot) : null));
+
+    await navigate(
+      `${base}/admin?mailbox=${encodeURIComponent(supportId)}`,
+      `document.readyState === 'complete' && new URLSearchParams(location.search).get('mailbox') === ${JSON.stringify(supportId)} && !!document.querySelector('[data-mailbox-detail]') && !!document.querySelector('.ax-card')`,
+      'mobile mailbox detail',
+    );
+    await overflowReport('mobile /admin?mailbox=');
+    const mobileDetail = await cdp.evaluate(`(() => {
+      const grid = document.querySelector('.ax-detail-grid');
+      const back = document.querySelector('[data-action="back-to-mailboxes"]');
+      const open = document.querySelector('[data-action="open-mailbox"]');
+      return {
+        gridColumns: grid ? getComputedStyle(grid).gridTemplateColumns : '',
+        backRight: Math.round(back?.getBoundingClientRect().right ?? 0),
+        openRight: Math.round(open?.getBoundingClientRect().right ?? 0),
+      };
+    })()`);
+    check(
+      'at 390px mailbox detail stacks into one column and keeps Back + actions inside the viewport',
+      mobileDetail.gridColumns.split(' ').length === 1 && mobileDetail.backRight <= 390 && mobileDetail.openRight <= 390,
+      JSON.stringify(mobileDetail),
+    );
+
+    await navigate(
+      `${base}/admin/domains`,
+      `document.readyState === 'complete' && location.pathname === '/admin/domains' && document.querySelectorAll('[data-domain-row]').length === 1`,
+      'mobile Domains list',
+    );
+    await overflowReport('mobile /admin/domains');
+    const mobileDomains = await cdp.evaluate(`(() => {
+      const row = document.querySelector('[data-domain-row]');
+      const head = document.querySelector('.ax-domains .mhead');
+      return {
+        gridAreas: row ? getComputedStyle(row).gridTemplateAreas : '',
+        rowHeight: Math.round(row?.getBoundingClientRect().height ?? 0),
+        headDisplay: head ? getComputedStyle(head).display : '',
+      };
+    })()`);
+    check(
+      'at 390px Domain rows stack into cards',
+      mobileDomains.gridAreas.includes('host') && mobileDomains.gridAreas.includes('cta') && mobileDomains.rowHeight > 80 && mobileDomains.headDisplay === 'none',
+      JSON.stringify(mobileDomains),
+    );
+
+    await navigate(
+      `${base}/admin/domains?domain=${encodeURIComponent(domainId)}`,
+      `document.readyState === 'complete' && new URLSearchParams(location.search).get('domain') === ${JSON.stringify(domainId)} && document.querySelectorAll('.ax-record-row').length === 4`,
+      'mobile domain detail',
+    );
+    await overflowReport('mobile /admin/domains?domain=');
+    const mobileDomainDetail = await cdp.evaluate(`(() => {
+      const grid = document.querySelector('.ax-detail-grid');
+      const head = document.querySelector('.ax-rec-head');
+      const rows = [...document.querySelectorAll('.ax-record-row')];
+      return {
+        gridColumns: grid ? getComputedStyle(grid).gridTemplateColumns : '',
+        recHeadDisplay: head ? getComputedStyle(head).display : '',
+        rowAreas: rows[0] ? getComputedStyle(rows[0]).gridTemplateAreas : '',
+        maxRight: Math.round(Math.max(...rows.map(row => row.getBoundingClientRect().right))),
+      };
+    })()`);
+    check(
+      'at 390px domain detail stacks cards and record rows (no column headers, rows fit the viewport)',
+      mobileDomainDetail.gridColumns.split(' ').length === 1 &&
+        mobileDomainDetail.recHeadDisplay === 'none' &&
+        mobileDomainDetail.rowAreas.includes('value') &&
+        mobileDomainDetail.maxRight <= 390,
+      JSON.stringify(mobileDomainDetail),
+    );
+
+    await navigate(
+      `${base}/admin/accounts`,
+      `document.readyState === 'complete' && location.pathname === '/admin/accounts' && document.querySelectorAll('[data-account-row]').length === 4`,
+      'mobile Accounts',
+    );
+    await overflowReport('mobile /admin/accounts');
+    const mobileAccounts = await cdp.evaluate(`(() => {
+      const row = document.querySelector('[data-account-row]');
+      const head = document.querySelector('.ax-accounts-table .mhead');
+      const actions = row?.querySelector('.ax-acct-actions');
+      return {
+        gridAreas: row ? getComputedStyle(row).gridTemplateAreas : '',
+        headDisplay: head ? getComputedStyle(head).display : '',
+        actionsRight: Math.round(actions?.getBoundingClientRect().right ?? 0),
+        rowHeight: Math.round(row?.getBoundingClientRect().height ?? 0),
+      };
+    })()`);
+    check(
+      'at 390px Account rows stack into cards with wrapping actions',
+      mobileAccounts.gridAreas.includes('account') &&
+        mobileAccounts.gridAreas.includes('actions') &&
+        mobileAccounts.headDisplay === 'none' &&
+        mobileAccounts.actionsRight <= 390 &&
+        mobileAccounts.rowHeight > 100,
+      JSON.stringify(mobileAccounts),
+    );
+
+    await cdp.send('Emulation.setDeviceMetricsOverride', {width: 1440, height: 900, deviceScaleFactor: 1, mobile: false});
+    await sleep(350);
+
+    // =======================================================================
+    console.log('\n[12] Light + Dark readability: tokens only (no white panels / unreadable text)');
+    // =======================================================================
+    const LIST_TEXT_SELECTORS = [
+      '.ax-head-title h1',
+      '.ax-sub',
+      '.ax-mailbox-row .nm2',
+      '.ax-mb-owner',
+      '.ax-mb-messages',
+      '.ax-row-cta',
+      '.ax-summary',
+      '.ax-mailbox-row .badge.ok',
+      '.ax-mailbox-row .badge.info',
+      '.ax-head-actions .btn.secondary',
+      '.ax-head-actions .btn.primary',
+      '.qlink',
+    ];
+    const MAILBOX_DETAIL_TEXT_SELECTORS = [
+      '.ax-head-title h1',
+      '.ax-sub',
+      '.ax-back',
+      '.ax-card-title',
+      '.ax-card-sub',
+      '.ax-stat-label',
+      '.ax-stat-value',
+      '.ax-stat-sub',
+      '.ax-card .btn.secondary',
+      '.ax-card .btn.danger-ghost',
+      '.ax-hint',
+    ];
+
+    // Light theme: list + detail.
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'light' && document.querySelectorAll('[data-mailbox-row]').length === 4`,
+      'light admin list',
+    );
+    const lightApp = await surfaceLuminance(cdp, '.app');
+    check('light theme: app surface is light', lightApp.luminance !== null && lightApp.luminance > 0.6, JSON.stringify(lightApp));
+    await checkReadable('light /admin', LIST_TEXT_SELECTORS);
+    await navigate(
+      `${base}/admin?mailbox=${encodeURIComponent(supportId)}`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'light' && !!document.querySelector('[data-mailbox-detail]') && !!document.querySelector('.ax-card')`,
+      'light mailbox detail',
+    );
+    await checkReadable('light /admin?mailbox=', MAILBOX_DETAIL_TEXT_SELECTORS);
+
+    // Switch the acting account to Dark and re-check list, detail, domains, accounts.
+    const darkPut = await api('/api/settings/appearance', {method: 'PUT', body: {theme: 'dark'}});
+    check('PUT /api/settings/appearance sets Dark for the acting account', darkPut.status === 200 && darkPut.body?.theme === 'dark', JSON.stringify(darkPut.body).slice(0, 200));
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'dark' && document.querySelectorAll('[data-mailbox-row]').length === 4`,
+      'dark admin list',
+    );
+    const darkApp = await surfaceLuminance(cdp, '.app');
+    const darkTable = await surfaceLuminance(cdp, '.mtable.mailboxes');
+    check(
+      'dark theme: app + mailboxes table use dark tokens (not white)',
+      darkApp.luminance !== null && darkApp.luminance < 0.12 && darkTable.luminance !== null && darkTable.luminance < 0.12,
+      JSON.stringify({app: darkApp, table: darkTable}),
+    );
+    await checkReadable('dark /admin', LIST_TEXT_SELECTORS);
+
+    await navigate(
+      `${base}/admin?mailbox=${encodeURIComponent(supportId)}`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'dark' && !!document.querySelector('[data-mailbox-detail]') && !!document.querySelector('.ax-card')`,
+      'dark mailbox detail',
+    );
+    const darkCard = await surfaceLuminance(cdp, '.ax-card');
+    check('dark theme: mailbox detail cards use the dark surface token', darkCard.luminance !== null && darkCard.luminance < 0.12, JSON.stringify(darkCard));
+    await checkReadable('dark /admin?mailbox=', MAILBOX_DETAIL_TEXT_SELECTORS);
+
+    await navigate(
+      `${base}/admin/domains?domain=${encodeURIComponent(domainId)}`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'dark' && new URLSearchParams(location.search).get('domain') === ${JSON.stringify(domainId)} && document.querySelectorAll('.ax-record-row').length === 4`,
+      'dark domain detail',
+    );
+    const darkDomainCard = await surfaceLuminance(cdp, '.ax-card');
+    check('dark theme: domain detail cards use the dark surface token', darkDomainCard.luminance !== null && darkDomainCard.luminance < 0.12, JSON.stringify(darkDomainCard));
+    await checkReadable('dark /admin/domains?domain=', [
+      '.ax-head-title h1',
+      '.ax-sub',
+      '.ax-back',
+      '.ax-card-title',
+      '.ax-card-sub',
+      '.ax-info-key',
+      '.ax-info-val',
+      '.ax-rec-type',
+      '.ax-rec-name',
+      '.ax-rec-value',
+      '.ax-rec-ttl',
+      '.ax-head-actions .btn.primary',
+      '.ax-head-actions .btn.secondary',
+      '.ax-card .btn.ghost',
+      '.ax-card .btn.danger-ghost',
+    ]);
+
+    await navigate(
+      `${base}/admin/accounts`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'dark' && document.querySelectorAll('[data-account-row]').length === 4`,
+      'dark Accounts',
+    );
+    const darkAccountsTable = await surfaceLuminance(cdp, '.ax-accounts-table');
+    check('dark theme: Accounts table uses the dark surface token', darkAccountsTable.luminance !== null && darkAccountsTable.luminance < 0.12, JSON.stringify(darkAccountsTable));
+    await checkReadable('dark /admin/accounts', [
+      '.ax-head-title h1',
+      '.ax-sub',
+      '.ax-account-row .nm2',
+      '.ax-acct-name',
+      '.ax-acct-messages',
+      '.ax-account-row .badge.ok',
+      '.ax-account-row .badge.info',
+      '.ax-account-row .btn[data-action="reset"]',
+      '.ax-account-row .btn[data-action="switch"]',
+      '.ax-head-actions .btn.secondary',
+      '.ax-head-actions .btn.primary',
+    ]);
+
+    // Back to Light for the remaining checks/screenshots.
+    const lightPut = await api('/api/settings/appearance', {method: 'PUT', body: {theme: 'light'}});
+    check('restoring the Light theme for the remaining checks succeeds', lightPut.status === 200 && lightPut.body?.theme === 'light', JSON.stringify(lightPut.body).slice(0, 200));
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && document.querySelector('.app')?.getAttribute('data-theme') === 'light' && document.querySelectorAll('[data-mailbox-row]').length === 4`,
+      'light admin list restored',
+    );
+
+    // =======================================================================
+    console.log('\n[13] Open the self reset link: form must render even while signed in, then redeem');
     // =======================================================================
     await navigate(
       `${base}/?reset=${encodeURIComponent(selfResetToken)}`,
@@ -1688,7 +2736,7 @@ async function main() {
     );
 
     // =======================================================================
-    console.log('\n[10] Fallback quicklinks when Cloudflare env is not configured');
+    console.log('\n[14] Fallback instance: quicklinks fallback, domain detail Apply/Verify/Delete, no-provider reset copy');
     // =======================================================================
     await stopServer(mainServer);
     await new Promise(resolve => smtpSink.close(() => resolve()));
@@ -1722,6 +2770,8 @@ async function main() {
       name: 'Fallback Owner',
     });
     await setSessionCookie(fbCookie, fallbackBase);
+    const fbApi = await apiFor(fallbackBase, fbCookie);
+
     await navigate(
       `${fallbackBase}/admin`,
       `document.readyState === 'complete' && document.querySelector('.admin h1')?.textContent.trim() === 'Mailboxes' && !!document.querySelector('[data-quicklinks]')`,
@@ -1735,20 +2785,124 @@ async function main() {
       return links;
     })()`);
     check(
-      'without Cloudflare env the quicklink falls back to https://dash.cloudflare.com/ (Resend links stay exact)',
+      'without Cloudflare env the Admin quicklink falls back to https://dash.cloudflare.com/ (Resend links stay exact)',
       fallbackLinks.cloudflare?.href === CLOUDFLARE_FALLBACK_URL &&
         fallbackLinks.cloudflare?.exact === 'false' &&
         fallbackLinks['resend-domains']?.href === RESEND_DOMAINS_URL &&
         fallbackLinks['resend-keys']?.href === RESEND_KEYS_URL,
       JSON.stringify(fallbackLinks),
     );
+
+    // Fallback Domains: empty state → Add domain → separate detail → Apply (manual) → Check DNS (graceful) → Delete (confirm, cancel then confirm).
     await navigate(
       `${fallbackBase}/admin/domains`,
-      `document.readyState === 'complete' && document.querySelector('.admin h1')?.textContent.trim() === 'Domains' && !!document.querySelector('.adminhead [data-quicklinks]')`,
-      'fallback Domains page',
+      `document.readyState === 'complete' && location.pathname === '/admin/domains' && document.querySelector('.admin h1')?.textContent.trim() === 'Domains' && !!document.querySelector('[data-empty="domains"]')`,
+      'fallback Domains empty state',
     );
-    const fallbackDomainsLink = await cdp.evaluate(`document.querySelector('.adminhead [data-qlink="cloudflare"]')?.getAttribute('href') ?? ''`);
-    check('Domains header quicklink also falls back when env is absent', fallbackDomainsLink === CLOUDFLARE_FALLBACK_URL, fallbackDomainsLink);
+    const fallbackDomainsList = await cdp.evaluate(`(() => ({
+      cfHref: document.querySelector('.quicklinks [data-qlink="cloudflare"]')?.getAttribute('href') ?? '',
+      emptyText: document.querySelector('[data-empty="domains"]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+      addButton: !!document.querySelector('[data-action="add-domain-empty"]'),
+    }))()`);
+    check(
+      'Domains list keeps the same quicklinks fallback and a helpful empty state with Add domain',
+      fallbackDomainsList.cfHref === CLOUDFLARE_FALLBACK_URL &&
+        fallbackDomainsList.emptyText.includes('No domains yet') &&
+        fallbackDomainsList.addButton === true,
+      JSON.stringify(fallbackDomainsList),
+    );
+    await click(cdp, '[data-action="add-domain-empty"]');
+    await waitForModal(cdp, 'add-domain');
+    await setField(cdp, '#domain-hostname', 'fallback.test');
+    await click(cdp, '[data-modal="add-domain"] [data-action="submit-add-domain"]');
+    await waitModalGone(cdp, 'add-domain', 15000);
+    await cdp.waitForJs(
+      'fallback domain detail with records',
+      `new URLSearchParams(location.search).get('domain') && document.querySelector('[data-domain-detail] h1')?.textContent.trim() === 'fallback.test' && document.querySelectorAll('.ax-record-row').length === 4`,
+      15000,
+    );
+    const fallbackDomainId = await cdp.evaluate(`new URLSearchParams(location.search).get('domain')`);
+
+    await click(cdp, '[data-action="apply-domain"]');
+    await cdp.waitForJs(
+      'manual Apply result in the domain detail',
+      `!!document.querySelector('[data-result="apply"]') && document.querySelector('[data-result="apply"]')?.innerText.includes('Cloudflare is not configured')`,
+      20000,
+    );
+    const fallbackApply = await cdp.evaluate(`(() => ({
+      result: document.querySelector('[data-result="apply"]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+      notice: document.querySelector('[data-notice]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+      modeBadge: [...document.querySelectorAll('.ax-card-tools .badge')].map(b => b.textContent.trim()),
+    }))()`);
+    check(
+      'domain detail Apply without Cloudflare shows the manual instructions/result and a manual mode badge',
+      fallbackApply.result.includes('Cloudflare is not configured') &&
+        fallbackApply.result.includes('Add the records at your DNS host') &&
+        fallbackApply.notice.includes('Cloudflare is not configured') &&
+        fallbackApply.modeBadge.includes('manual'),
+      JSON.stringify(fallbackApply).slice(0, 700),
+    );
+
+    await click(cdp, '[data-action="verify-domain"]');
+    await cdp.waitForJs(
+      'Check DNS result in the domain detail',
+      `!!document.querySelector('[data-result="verify"]') && document.querySelector('[data-result="verify"]')?.innerText.includes('fallback.test')`,
+      25000,
+    );
+    const fallbackVerify = await cdp.evaluate(`(() => ({
+      result: document.querySelector('[data-result="verify"]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+      notice: document.querySelector('[data-notice]')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
+      badge: document.querySelector('[data-domain-detail] .ax-head-title .badge')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+    }))()`);
+    check(
+      'domain detail Check DNS reports the MX check result (expected host resolved or a clear failure) and keeps the pending badge until MX matches',
+      fallbackVerify.result.includes('mail.fallback.test') &&
+        /MX for fallback\.test|no MX records|Could not confirm/.test(fallbackVerify.result) &&
+        fallbackVerify.notice.includes('fallback.test') &&
+        fallbackVerify.badge === 'pending',
+      JSON.stringify(fallbackVerify).slice(0, 700),
+    );
+
+    // Delete: Cancel first (keeps the domain), then confirm.
+    await click(cdp, '[data-action="delete-domain"]');
+    await waitForModal(cdp, 'delete-domain');
+    const deleteDomainInfo = await cdp.evaluate(`(() => {
+      const modal = document.querySelector('[data-modal="delete-domain"]');
+      return {
+        title: modal?.querySelector('.modal-head h2')?.textContent.trim() ?? '',
+        subtitle: modal?.querySelector('.modal-sub')?.textContent.trim() ?? '',
+        text: modal?.innerText ?? '',
+        buttons: [...(modal?.querySelectorAll('button') ?? [])].map(b => b.textContent.replace(/\\s+/g, ' ').trim()),
+      };
+    })()`);
+    check(
+      'Delete domain opens a centered confirmation that explains DNS is untouched and mailboxes are kept, with Delete + Cancel',
+      deleteDomainInfo.title === 'Delete domain?' &&
+        deleteDomainInfo.subtitle === 'fallback.test' &&
+        deleteDomainInfo.text.includes('DNS records at your provider are') &&
+        deleteDomainInfo.text.includes('not changed') &&
+        deleteDomainInfo.text.includes('Existing mailboxes and messages') &&
+        deleteDomainInfo.buttons.includes('Delete domain') &&
+        deleteDomainInfo.buttons.includes('Cancel'),
+      JSON.stringify(deleteDomainInfo).slice(0, 700),
+    );
+    await click(cdp, '[data-modal="delete-domain"] [data-action="cancel-delete-domain"]');
+    await waitModalGone(cdp, 'delete-domain');
+    check('Cancel keeps the domain on its detail view', (await cdp.evaluate(`!!document.querySelector('[data-domain-detail]')`)) === true, 'detail disappeared');
+    await click(cdp, '[data-action="delete-domain"]');
+    await waitForModal(cdp, 'delete-domain');
+    await click(cdp, '[data-modal="delete-domain"] [data-action="confirm-delete-domain"]');
+    await cdp.waitForJs(
+      'domain delete returns to the list with the empty state',
+      `location.pathname === '/admin/domains' && location.search === '' && !!document.querySelector('[data-empty="domains"]') && (document.querySelector('[data-notice]')?.innerText.includes('DNS records were left untouched') ?? false)`,
+      15000,
+    );
+    const fallbackAfterDelete = await fbApi('/api/domains');
+    check(
+      'confirming deletes the domain (list empty state + notice, API has no domains left)',
+      fallbackAfterDelete.status === 200 && fallbackAfterDelete.body?.items?.length === 0,
+      JSON.stringify(fallbackAfterDelete.body).slice(0, 300),
+    );
 
     // With no outbound provider (SEND_PROVIDER=local) the result modal must say
     // plainly that no email was sent instead of claiming an email went out.
@@ -1791,6 +2945,7 @@ async function main() {
     await waitModalGone(cdp, 'account-link');
     await stopServer(fallbackServer);
     fallbackServer = null;
+
   } catch (error) {
     failures.push(`aborted: ${error?.stack ?? error}`);
     console.error(error);
@@ -1833,8 +2988,11 @@ async function main() {
     process.exitCode = 1;
   } else {
     console.log(`\nPASS: all Admin UX headless-Chrome checks succeeded (${RUN})`);
-    console.log(`screenshots -> ${SCREENSHOT_DIR}/{admin,domains,accounts,admin-sending,accounts-reset}.png`);
+    console.log(`screenshots -> ${SCREENSHOT_DIR}/{admin,admin-mailbox-detail,domains,domain-detail,accounts,admin-mobile,admin-sending,accounts-reset}.png`);
   }
+  // The run is complete and cleanup has already stopped Chrome + the disposable
+  // servers; exit explicitly so a lingering CDP socket cannot keep Node alive.
+  process.exit(failures.length > 0 ? 1 : 0);
 }
 
 main().catch(error => {

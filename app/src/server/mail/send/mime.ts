@@ -21,6 +21,13 @@
  * Bcc is intentionally NOT written into the stored headers: it is envelope
  * information, and a Sent copy that keeps Bcc would leak the blind recipients
  * to anyone reading the message. The provider call still receives `bcc`.
+ *
+ * Custom headers (`RawMessageInput.headers`, from `Outgoing.headers`) are
+ * written after the standard headers for every path that serializes MIME, so
+ * the Sent copy keeps them. Names/values are sanitised by
+ * `sanitizeCustomHeaders`: header names must be RFC 5322 field names, reserved
+ * routing/threading headers are dropped, and CR/LF is flattened so a value can
+ * never inject a header.
  */
 
 import {randomUUID} from 'node:crypto';
@@ -54,6 +61,80 @@ export interface RawMessageInput {
   /** Message-ID header value, including angle brackets. */
   messageId: string;
   date?: Date;
+  /** Optional custom headers (e.g. `X-DinoMail-Form-Tag`); sanitised before use. */
+  headers?: Record<string, string>;
+}
+
+/** At most this many custom headers travel on one message. */
+export const MAX_CUSTOM_HEADERS = 20;
+/** Longest custom header value written/sent; longer values are truncated. */
+export const MAX_CUSTOM_HEADER_VALUE = 1000;
+
+/** RFC 5322 field-name (one or more printable ASCII chars, no colon/space). */
+const CUSTOM_HEADER_NAME = /^[A-Za-z0-9!#$%&'*+\-.^_`{|}~]+$/;
+
+/**
+ * Headers the MIME builder / providers already own. A custom header may never
+ * override them (a typo or hostile caller cannot rewrite From/To/Reply-To/
+ * Subject/threading/DKIM/MIME structure).
+ */
+const RESERVED_CUSTOM_HEADERS = new Set([
+  'from',
+  'sender',
+  'to',
+  'cc',
+  'bcc',
+  'subject',
+  'reply-to',
+  'message-id',
+  'in-reply-to',
+  'references',
+  'date',
+  'mime-version',
+  'content-type',
+  'content-transfer-encoding',
+  'content-disposition',
+  'return-path',
+  'received',
+  'dkim-signature',
+]);
+
+export interface CustomHeader {
+  name: string;
+  value: string;
+}
+
+/**
+ * Validates/normalises custom headers for a provider payload or the stored raw
+ * MIME. Never throws: invalid names, reserved headers, non-string/empty values
+ * and duplicates (first wins, case-insensitive) are dropped, CR/LF/TAB in
+ * values is flattened to spaces, values are capped at 1000 chars and at most 20
+ * headers are kept. Input order is preserved.
+ */
+export function sanitizeCustomHeaders(
+  input: Record<string, string> | undefined | null,
+): CustomHeader[] {
+  if (!input || typeof input !== 'object') return [];
+  const out: CustomHeader[] = [];
+  const seen = new Set<string>();
+  for (const [rawName, rawValue] of Object.entries(input)) {
+    if (out.length >= MAX_CUSTOM_HEADERS) break;
+    if (typeof rawValue !== 'string') continue;
+    const name = String(rawName).trim();
+    if (name.length === 0 || name.length > 78 || !CUSTOM_HEADER_NAME.test(name)) continue;
+    const lower = name.toLowerCase();
+    if (RESERVED_CUSTOM_HEADERS.has(lower) || seen.has(lower)) continue;
+    const value = rawValue.replace(/[\r\n\t]+/g, ' ').trim().slice(0, MAX_CUSTOM_HEADER_VALUE);
+    if (value.length === 0) continue;
+    seen.add(lower);
+    out.push({name, value});
+  }
+  return out;
+}
+
+/** Custom headers as a plain object for provider payloads (Resend/nodemailer). */
+export function customHeadersObject(input: Record<string, string> | undefined | null): Record<string, string> {
+  return Object.fromEntries(sanitizeCustomHeaders(input).map(header => [header.name, header.value]));
 }
 
 function makeBoundary(kind: string): string {
@@ -300,6 +381,7 @@ function alternativePart(text: string, html: string): string {
 export function buildRawMessage(input: RawMessageInput): string {
   const attachments = input.attachments ?? [];
   const html = input.html && input.html.length > 0 ? input.html : undefined;
+  const customHeaders = sanitizeCustomHeaders(input.headers);
   const headers: string[] = [
     `From: ${input.fromName ? formatFromHeader(input.fromName, input.from) : encodeHeaderValue(input.from)}`,
     `To: ${headerValue(input.to.join(', '))}`,
@@ -310,6 +392,7 @@ export function buildRawMessage(input: RawMessageInput): string {
     `Subject: ${encodeHeaderValue(input.subject)}`,
     `Message-ID: ${input.messageId}`,
     `Date: ${rfc5322Date(input.date ?? new Date())}`,
+    ...customHeaders.map(header => `${header.name}: ${header.value}`),
     'MIME-Version: 1.0',
   ];
 

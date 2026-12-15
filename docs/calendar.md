@@ -7,15 +7,32 @@ is Node-only because it reads the local store (`node:sqlite`). Events can carry
 invitees and email real iTIP invitations (REQUEST/CANCEL with an `.ics`
 attachment) through the existing `sendMail` pipeline.
 
+The calendar has **Month, Week and Day** views (Monday-first; Week has an
+all-day row and a timed grid with overlap layout, Day is the same grid for one
+date). Deleting an event is an explicit, confirmed action that either notifies
+attendees (METHOD:CANCEL) or deletes silently, and is clearly separated from
+cancelling one occurrence of a recurring series. Event content can be saved as
+reusable **content templates** (title, description, location, invitation note,
+default duration) and an event's optional **invitation note** is included in
+the invitation/cancellation email body. The public booking page's **title,
+location and description**, **slot duration** and **per-weekday availability**
+are owner-editable from `/calendar`, including a visual week-grid
+click/drag-to-paint picker.
+
 ```
 server/calendar/
-  schema.ts       events + event_overrides tables (DDL, migrations, row types)
+  schema.ts       events, event_overrides, event_templates, calendar_settings
+                  (DDL, additive migrations, row types)
   store.ts        CRUD, occurrence listing, override CRUD, API DTO mapping
   recurrence.ts   RRULE subset: parse/validate + occurrence expansion + overrides
   time.ts         IANA-zone helpers (UTC <-> wall clock, shared with the client)
+  availability.ts pure booking-availability model: clock/weekday parsing, slot
+                  stepping, per-day ranges, summaries (shared with the client)
+  templates.ts    event content templates CRUD (event_templates table)
   ics.ts          RFC 5545 output (CRLF, folding, occurrence UIDs, escaping)
   invites.ts      iTIP REQUEST/CANCEL email through the mail send pipeline
-  settings.ts     per-account booking timezone/slug (calendar_settings table)
+  settings.ts     per-account booking page: timezone/slug, content, availability
+                  (calendar_settings table + repair/migration)
   feed-token.ts   HMAC feed tokens for unauthenticated calendar subscriptions
   routes.ts       /api/calendar (session-guarded, token exception on the feed)
   booking.ts      /api/book (public, slug-gated, timezone-aware, override-aware)
@@ -46,6 +63,7 @@ connection owner):
 | `rdates` | TEXT NULL | JSON array of `YYYY-MM-DD` RDATE keys added to the series |
 | `attendees` | TEXT NULL | JSON array of lower-case invitee emails; `NULL` = plain event |
 | `sequence` | INTEGER | iTIP SEQUENCE published with invitations; 0 on creation, +1 per invited edit |
+| `email_note` | TEXT NULL | optional organizer note added to the invitation/cancellation email body only (never to the ICS DESCRIPTION) |
 
 Index: `events(account_id, starts_at)`.
 
@@ -72,13 +90,40 @@ Deleting the master deletes its overrides in the same store call. The table is
 created lazily with `CREATE TABLE IF NOT EXISTS` on first import, so an install
 written by a build without overrides simply gains an empty table.
 
-A further table stores the public-booking defaults per account:
+A lazy `event_templates` table stores reusable event content presets per
+account:
+
+| column | type | notes |
+| --- | --- | --- |
+| `id` | TEXT PK | UUID |
+| `account_id` | TEXT | owning account; templates are scoped to the acting account |
+| `name` | TEXT | template name shown in the picker (1–120 chars) |
+| `title` | TEXT | event title to apply (1–120 chars) |
+| `description` | TEXT NULL | event description (≤ 4000 chars) |
+| `location` | TEXT NULL | event location (≤ 120 chars) |
+| `email_note` | TEXT NULL | invitation note to apply (≤ 4000 chars) |
+| `duration_minutes` | INTEGER NULL | default event length, 5–480 min, or `NULL` |
+| `created_at` / `updated_at` | INTEGER | UTC epoch milliseconds |
+
+Index `event_templates(account_id)`. The table is created lazily with
+`CREATE TABLE IF NOT EXISTS` on first import; templates never affect existing
+events until applied in the editor.
+
+A further table stores the public-booking page per account:
 
 | column | type | notes |
 | --- | --- | --- |
 | `account_id` | TEXT PK | owning account; the booking route uses the default account |
 | `booking_timezone` | TEXT | IANA zone for the public slot grid + created events (default `Europe/Bucharest`) |
 | `booking_slug` | TEXT | public booking page slug (seeded from `BOOKING_SLUG`, default `adrian`) |
+| `booking_title` | TEXT NULL | public page title (default `Book a call` when NULL/empty; ≤ 120 chars, single line) |
+| `booking_description` | TEXT NULL | public page description (empty = no paragraph; ≤ 2000 chars, newlines kept) |
+| `booking_location` | TEXT NULL | public page location line (default `Google Meet` when NULL/empty; ≤ 120 chars, single line) |
+| `booking_duration_minutes` | INTEGER | slot length in minutes, 10–180 (default `30`) |
+| `booking_day_start` | TEXT | canonical earliest start `HH:MM` (default `09:00`; derived from `booking_day_hours`) |
+| `booking_day_end` | TEXT | canonical latest end `HH:MM` (default `17:00`; may be `24:00`; derived from `booking_day_hours`) |
+| `booking_weekdays` | TEXT | canonical CSV of enabled weekdays, Monday-first `0`…`6` (default `0,1,2,3,4`) |
+| `booking_day_hours` | TEXT NULL | **authoritative** JSON array of 7 Monday-first entries: `{start, end}` or `null` (NULL on a pre-availability row → rebuilt from the canonical columns) |
 | `updated_at` | INTEGER | UTC epoch milliseconds of the last write |
 
 The row is created lazily on first read with the install defaults; a row written
@@ -86,15 +131,38 @@ by an older build with blank/invalid values is repaired in place instead of
 taking the booking routes down. The owner edits it from `/calendar` (see
 `GET/PATCH /api/calendar/settings`).
 
+**Availability model.** Availability is a per-weekday list of at most one
+continuous range, 7 entries Monday-first (matching the month/week grid and
+`mondayIndex`): `{start: 'HH:MM', end: 'HH:MM'}` for an open day, `null` for a
+closed day; an end may be `24:00`. The visual picker paints 30-minute cells and
+derives a day's range as the continuous span from its first to its last painted
+cell (a gap between the two is part of the span). Slots step from the day's
+start by `booking_duration_minutes` and are only generated when they end at or
+before the day's end, so the last slot can start before `dayEnd - duration`
+(09:00–17:00 with 30-min slots ends at 16:30; 09:00–17:00 with 45-min slots ends
+at 15:45). The canonical `booking_day_start` / `booking_day_end` /
+`booking_weekdays` columns are the overall envelope (earliest start, latest end,
+enabled days): `PATCH` accepts either them (uniform schedule on the listed days)
+or `bookingDayHours` (full per-day list, authoritative), and
+`updateCalendarSettings` always rewrites the canonical columns from the per-day
+list so both representations agree. Defaults preserve the original grid:
+Mon–Fri 09:00–17:00, 30-minute slots (16 slots, last 16:30–17:00).
+
 **Migrations are idempotent.** `schema.ts` creates the tables, then reads
 `PRAGMA table_info(events)` and runs `ALTER TABLE events ADD COLUMN …` only for
 columns an older build could be missing (`timezone`, then `rrule`, then
-`exdates`/`rdates`, then `attendees` and `sequence`). `event_overrides` needs no column migration: it is a new
-table, created with `CREATE TABLE IF NOT EXISTS` on the first start after the
-upgrade. An install created by the previous release keeps every row, gains the
-empty overrides table, and its existing events expand exactly as before: a
-legacy row reads as `attendees: []`, `sequence: 0` and never sends mail until an
-attendee is added.
+`exdates`/`rdates`, then `attendees` and `sequence`, then `email_note`). It does
+the same for `calendar_settings` (`booking_title`, `booking_description`,
+`booking_location`, `booking_duration_minutes`, `booking_day_start`,
+`booking_day_end`, `booking_weekdays`, `booking_day_hours`). `event_overrides`
+and `event_templates` need no column migration: they are new tables created with
+`CREATE TABLE IF NOT EXISTS` on the first start after the upgrade. An install
+created by the previous release keeps every row, gains the empty
+overrides/templates tables, and its existing events expand exactly as before: a
+legacy row reads as `attendees: []`, `sequence: 0`, `emailNote: null` and never
+sends mail until an attendee is added; its old booking row (timezone + slug
+only) is repaired in place to the default content + Mon–Fri 09:00–17:00, 30-min
+availability.
 
 The instant is stored in UTC; `timezone` is the event's own IANA zone and is
 used for display, recurrence expansion and all-day date math, so an event never
@@ -262,13 +330,17 @@ gets `403`. `AUTH_DISABLED=1` resolves every request as owner.
 | Method | Path | Body / query | Result |
 | --- | --- | --- | --- |
 | GET | `/api/calendar/events?from&to` | optional ISO instants (default: now−365d … now+730d) | `{items: Occurrence[]}` |
-| POST | `/api/calendar/events` | `{title, startsAt, endsAt, description?, location?, timezone?, allDay?, rrule?, exdates?, rdates?, attendees?}` | `201` + `Event` (the master, single-occurrence shape) + `invites` when attendees were emailed |
+| POST | `/api/calendar/events` | `{title, startsAt, endsAt, description?, emailNote?, location?, timezone?, allDay?, rrule?, exdates?, rdates?, attendees?}` | `201` + `Event` (the master, single-occurrence shape) + `invites` when attendees were emailed |
 | PATCH | `/api/calendar/events/:id` | any subset of the POST body (`rrule: null` clears recurrence + exceptions; `attendees` replaces the list) | `200` + `Event` (+ `invites` when invitations were emailed), `404` unknown |
-| DELETE | `/api/calendar/events/:id` | — | `{ok: true}` (+ `invites` when a cancellation was emailed), `404` unknown; deletes the series and its overrides |
+| DELETE | `/api/calendar/events/:id` | `?notify=0` (or JSON `{notifyAttendees:false}`) deletes silently | `{ok: true}` (+ `invites` when a cancellation was emailed), `404` unknown; deletes the series and its overrides |
 | PUT | `/api/calendar/events/:id/occurrences/:occurrenceStart` | `{title?, description?, startsAt?, endsAt?, allDay?, timezone?, cancelled?}` (partial; `description: null` inherits, `''` clears) | `201` new / `200` updated + `Override`; `400 invalid_occurrence`/`invalid_occurrence_start`/`invalid_override_time`/`invalid_range`; `404` unknown event |
 | DELETE | `/api/calendar/events/:id/occurrences/:occurrenceStart` | — | `{ok: true, occurrenceStart}`, `404` unknown event or no override |
-| GET | `/api/calendar/settings` | — | `{accountId, bookingTimezone, bookingSlug, updatedAt}` |
-| PATCH | `/api/calendar/settings` | `{bookingTimezone?, bookingSlug?}` | `200` + settings, `400 invalid_booking_timezone`/`invalid_booking_slug` |
+| GET | `/api/calendar/templates` | — | `{items: EventTemplate[]}` |
+| POST | `/api/calendar/templates` | `{name, title, description?, location?, emailNote?, durationMinutes?}` | `201` + `EventTemplate`; validation errors `400 invalid_template_*` |
+| PATCH | `/api/calendar/templates/:id` | any subset of the POST body | `200` + `EventTemplate`, `404` unknown/foreign, `400 invalid_body` when empty |
+| DELETE | `/api/calendar/templates/:id` | — | `{ok: true}`, `404` unknown/foreign |
+| GET | `/api/calendar/settings` | — | `{accountId, bookingTimezone, bookingSlug, bookingTitle, bookingDescription, bookingLocation, bookingDurationMinutes, bookingDayStart, bookingDayEnd, bookingWeekdays, bookingDayHours, availability, updatedAt}` |
+| PATCH | `/api/calendar/settings` | `{bookingTimezone?, bookingSlug?, bookingTitle?, bookingDescription?, bookingLocation?, bookingDurationMinutes?, bookingDayStart?, bookingDayEnd?, bookingWeekdays?, bookingDayHours?}` (or an `availability` object alias) | `200` + settings, `400 invalid_booking_*`/`invalid_booking_hours`/`invalid_booking_weekdays`/`invalid_booking_day_hours` |
 | GET | `/api/calendar/feed-token` | — | `{token, path, url, accountId}` |
 | GET | `/api/calendar/feed.ics` | `?token=` or session; optional `from`/`to` | `text/calendar; charset=utf-8` |
 
@@ -303,6 +375,47 @@ path drops the whole override row, reverting title, time and cancellation
 together. The generated start of the occurrence and the 366-day move/duration
 bounds are described in the recurrence section.
 
+**Delete vs cancel — two different actions.** `DELETE /api/calendar/events/:id`
+is a real delete: the stored row goes away (for a series master, the master and
+every override row in `event_overrides`), so the list and the ICS feed stop
+returning it and nothing is left behind. Cancelling one occurrence of a series
+is a separate call: `PUT /api/calendar/events/:id/occurrences/:occurrenceStart
+{cancelled:true}` writes the `cancelled` override and keeps the rest of the
+series (and a later `DELETE` on the override restores the instance). The
+`/calendar` editor makes the distinction explicit: a single event or a series
+can be deleted only through a confirmation dialog, while a recurring occurrence
+has a separate **Cancel this occurrence** action and a **Delete entire series**
+action with its own dialog copy.
+
+**Delete notifications.** By default `DELETE /events/:id` sends one iTIP CANCEL
+to every current attendee (see below). The confirmation dialog has a
+**Notify attendees (send cancellation email)** checkbox (checked by default when
+the event has invitees); unticking it sends `?notify=0`, which deletes the row
+without emailing anyone and returns a plain `{ok:true}` (no `invites` field, no
+CANCEL copy in Sent). `?notify=maybe` is `400 invalid_notify` and the event is
+kept. The response notice spells out the outcome — `Event deleted — cancellation
+sent to N invitees` / `Series deleted — cancellation sent to N invitees` /
+`Event deleted` / `Series deleted` (or a warning when the email failed).
+
+**Content templates.** `/api/calendar/templates` is the CRUD surface for
+reusable event content (see the `event_templates` table). Reading needs
+`mailboxes.read`, writing `mailboxes.write`; every query is scoped to the acting
+account, so a member can read only their own (empty) list and gets `403` on
+write, while another owner gets `404` for someone else's template id. Validation:
+
+- `name` and `title` are required, trimmed, 1–120 chars
+  (`400 invalid_template_name` / `invalid_template_title`);
+- `description` ≤ 4000 (`invalid_template_description`), `location` ≤ 120
+  (`invalid_template_location`), `emailNote` ≤ 4000
+  (`invalid_template_email_note`); empty strings become `null`;
+- `durationMinutes` is an integer 5–480 or `null` (`invalid_template_duration`).
+
+`PATCH` accepts any subset; an empty body is `400 invalid_body`. The DTO is
+`{id, name, title, description, location, emailNote, durationMinutes, createdAt,
+updatedAt}`; the list is sorted by name (case-insensitive). Templates are plain
+content — applying one copies fields into an event, it does not link the event
+to a template, and editing/deleting a template never changes existing events.
+
 **Attendees and iTIP invitations.** An event can carry an invitee list; when it
 does, the server emails real iTIP invitations through the existing `sendMail`
 pipeline (Resend in production, `SEND_PROVIDER=local` Sent copies in dev; see
@@ -316,14 +429,23 @@ identity (`{accountId, fromAddress: account.email}`), so the `From` and
   than **25** unique addresses is `400 invalid_attendees`, and `null`/`[]`
   clears the list. `PATCH` replaces the whole list (it does not merge). Every
   `Event`/`Occurrence` DTO returns `attendees: string[]` and `sequence: number`.
+  The DTO also carries `emailNote: string | null`; input `emailNote` is trimmed
+  and capped at 4000 chars (`400 invalid_email_note`), and `null`/empty clears
+  it. Changing the note alone is an invitation-relevant edit (bumps `sequence`,
+  sends a REQUEST).
 - **Create with attendees.** One email to all invitees (To list): subject
   `Invitation: <title>`, a short text body with
   `When: <weekday, date, time–time (IANA zone)>`, organizer and
-  location/description/repeats when present, plus `invite.ics`
+  location/description/repeats when present — and the organizer's note as
+  `Note: <email_note>` after the description — plus `invite.ics`
   (`text/calendar`) with `METHOD:REQUEST` and `SEQUENCE:0`.
+  The note is plain text: it is **not** added to the ICS `DESCRIPTION`
+  (that stays the event description) so calendar clients do not show it as part
+  of the event body; CANCEL emails include the same `Note:` line before the
+  attachment hint.
 - **Update (`PATCH`).** When an invitation field changes — title, description,
-  start/end, all-day, timezone, location, RRULE/EXDATE/RDATE or attendees — the
-  event's `sequence` is bumped by 1 and the server emails:
+  `emailNote`, start/end, all-day, timezone, location, RRULE/EXDATE/RDATE or
+  attendees — the event's `sequence` is bumped by 1 and the server emails:
   - a REQUEST (`invite.ics`, the new SEQUENCE) to the **current** invitee list
     (remaining old invitees + newly added ones), and
   - for every attendee **dropped** by the edit, a CANCEL (`cancel.ics`, same new
@@ -337,7 +459,9 @@ identity (`{accountId, fromAddress: account.email}`), so the `From` and
   (`cancel.ics`, `METHOD:CANCEL`, `STATUS:CANCELLED`). The row is already gone,
   so the published SEQUENCE is the last stored one + 1 — a client that saw the
   final REQUEST would otherwise ignore the cancellation as stale. Deleting a
-  series master cancels the whole series.
+  series master cancels the whole series. With `?notify=0` (or JSON
+  `{notifyAttendees:false}`) the delete is silent: no email is attempted and the
+  response has no `invites` field.
 - **Plain events / booking.** No attendees means no email, no `invites` field on
   the response, no SEQUENCE bump and the pre-invitation response shapes. Booking
   still creates a plain event and returns its downloadable `.ics`; it emails
@@ -441,11 +565,94 @@ END:VCALENDAR
 invitees with `SEQUENCE:3` (last stored 2 + 1) and `cancel.ics`.
 
 **Settings.** `GET/PATCH /api/calendar/settings` read/write the account's public
-booking row (see the data model). `bookingTimezone` must be a valid IANA zone;
-`bookingSlug` is normalized to lower case and must match
-`^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` (1–64 chars). Reading needs
-`mailboxes.read`, writing `mailboxes.write`. The public booking routes consume
-the row, so moving the booking page to another zone/slug needs no redeploy.
+booking row (see the data model). Reading needs `mailboxes.read`, writing
+`mailboxes.write`. The public booking routes consume the row, so changing the
+booking page (content, availability, zone or slug) needs no redeploy.
+
+- `bookingTimezone` must be a valid IANA zone; `bookingSlug` is normalized to
+  lower case and must match `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$` (1–64
+  chars) — `400 invalid_booking_timezone` / `invalid_booking_slug`.
+- **Content.** `bookingTitle` and `bookingLocation` are single-line strings,
+  trimmed, ≤ 120 chars (`invalid_booking_title` / `invalid_booking_location`);
+  `bookingDescription` is trimmed, ≤ 2000 chars, newlines preserved
+  (`invalid_booking_description`). Empty/null resets to the built-in default:
+  title `Book a call`, location `Google Meet`, description empty. `GET` always
+  returns the **effective** values (never null).
+- **Availability.** `bookingDurationMinutes` is an integer 10–180
+  (`invalid_booking_duration`). `bookingDayStart` is `HH:MM` (00:00–23:59),
+  `bookingDayEnd` is `HH:MM` (00:01–24:00) and each open day must start before it
+  ends (`invalid_booking_hours`). `bookingWeekdays` is a Monday-first list of
+  `0`…`6` (array or comma-separated string, non-empty; `invalid_booking_weekdays`).
+  `bookingDayHours` is the full 7-entry Monday-first per-day list (`null` =
+  closed) and is authoritative when present (`invalid_booking_day_hours` when a
+  range is malformed; `invalid_booking_hours` when no day is open or a day
+  starts after it ends). Canonical fields apply a uniform schedule to the listed
+  weekdays; when both shapes are sent (e.g. a client round-tripping `GET`) the
+  per-day list wins. An `availability: {durationMinutes, dayStart, dayEnd,
+  weekdays, dayHours}` object is accepted as an alias for the `booking*`
+  schedule fields.
+- **Defaults preserved.** A fresh install / unrepaired old row has title
+  `Book a call`, location `Google Meet`, empty description, duration 30,
+  Mon–Fri 09:00–17:00, 30-min slots — the original grid (09:00, 09:30, … 16:30
+  local, 16 slots).
+
+`GET /api/calendar/settings` example:
+
+```json
+{
+  "accountId": "…",
+  "bookingTimezone": "Europe/Bucharest",
+  "bookingSlug": "adrian",
+  "bookingTitle": "Book a call with Staticlabs",
+  "bookingDescription": "A 30-minute intro call about mail, calendar and forms on your domain.\n\nPick a slot that works for you.",
+  "bookingLocation": "Google Meet",
+  "bookingDurationMinutes": 30,
+  "bookingDayStart": "09:00",
+  "bookingDayEnd": "17:00",
+  "bookingWeekdays": [0, 1, 2, 3, 4],
+  "bookingDayHours": [
+    {"start": "09:00", "end": "17:00"},
+    {"start": "09:00", "end": "17:00"},
+    {"start": "09:00", "end": "17:00"},
+    {"start": "09:00", "end": "17:00"},
+    {"start": "09:00", "end": "17:00"},
+    null,
+    null
+  ],
+  "availability": {
+    "durationMinutes": 30,
+    "dayStart": "09:00",
+    "dayEnd": "17:00",
+    "weekdays": [0, 1, 2, 3, 4],
+    "dayHours": ["…same 7 entries…"],
+    "timezone": "Europe/Bucharest"
+  },
+  "updatedAt": "2026-12-16T00:00:00.000Z"
+}
+```
+
+PATCH examples:
+
+```bash
+B=http://127.0.0.1:3403
+# content + uniform 45-min Mon/Wed/Fri 10:00–13:00
+curl -s -X PATCH "$B/api/calendar/settings" -H 'content-type: application/json' -d '{
+  "bookingTitle":"Book a call with Staticlabs",
+  "bookingDescription":"A 45-minute intro call about mail, calendar and forms on your domain.\n\nPick a slot that works for you.",
+  "bookingLocation":"Google Meet",
+  "bookingDurationMinutes":45,
+  "bookingDayStart":"10:00","bookingDayEnd":"13:00","bookingWeekdays":[0,2,4]}'
+# per-day hours (what the visual picker sends): Mon–Thu 09–17, Fri 09–13, weekend closed
+curl -s -X PATCH "$B/api/calendar/settings" -H 'content-type: application/json' -d '{
+  "bookingDurationMinutes":45,
+  "bookingDayHours":[
+    {"start":"09:00","end":"17:00"},{"start":"09:00","end":"17:00"},
+    {"start":"09:00","end":"17:00"},{"start":"09:00","end":"17:00"},
+    {"start":"09:00","end":"13:00"},null,null]}'
+# reset title/location/description to the built-in defaults
+curl -s -X PATCH "$B/api/calendar/settings" -H 'content-type: application/json' \
+  -d '{"bookingTitle":"","bookingLocation":"","bookingDescription":""}'
+```
 
 `Occurrence` (list item):
 
@@ -552,72 +759,167 @@ the owning account's `calendar_settings.booking_slug` (seeded from
 `BOOKING_SLUG`, default `adrian`); any other slug is `404`. The page timezone and
 created events use `calendar_settings.booking_timezone` (default
 `Europe/Bucharest`) unless a link pins another zone with `?tz=` / `timezone`.
+The page copy (`title`, `description`, `location`), slot duration and
+per-weekday availability come from the same row (see Settings above), so the
+owner changes them in `/calendar` (or via `PATCH /api/calendar/settings`) and
+the public page follows immediately.
 
 | Method | Path | Body / query | Result |
 | --- | --- | --- | --- |
-| GET | `/api/book` | — | `{slug, timezone}` — the account's configured booking identity |
-| GET | `/api/book/:slug?date=YYYY-MM-DD&tz=IANA` | date defaults to today in the zone; `tz` defaults to the account setting | availability for that local day |
-| POST | `/api/book/:slug` | `{name, email, startsAt, timezone?}` | `201` + event, confirmation text, `.ics` |
+| GET | `/api/book` | — | `{slug, timezone, title, description, location, durationMinutes, availability}` — the account's public booking page identity + content + availability |
+| GET | `/api/book/:slug?date=YYYY-MM-DD&tz=IANA` | date defaults to today in the zone; `tz` defaults to the account setting | page content + availability + `slots` for that local day (`closed: true` when the weekday has no slots) |
+| POST | `/api/book/:slug` | `{name, email, startsAt, timezone?}` | `201` + event, confirmation text, `.ics`, page content + availability |
 
-Availability (`GET`):
+Availability (`GET /api/book/:slug` — a 45-minute Mon–Thu 09:00–17:00, Fri
+09:00–13:00 schedule on a Thursday):
 
 ```json
 {
   "slug": "adrian",
   "date": "2026-12-10",
+  "weekday": 3,
+  "closed": false,
   "timezone": "Europe/Bucharest",
-  "durationMinutes": 30,
+  "title": "Book a call with Staticlabs",
+  "description": "A 45-minute intro call about mail, calendar and forms on your domain.\n\nPick a slot that works for you.",
+  "location": "Google Meet",
+  "durationMinutes": 45,
+  "availability": {
+    "durationMinutes": 45,
+    "dayStart": "09:00",
+    "dayEnd": "17:00",
+    "weekdays": [0, 1, 2, 3, 4],
+    "dayHours": [
+      {"start": "09:00", "end": "17:00"},
+      {"start": "09:00", "end": "17:00"},
+      {"start": "09:00", "end": "17:00"},
+      {"start": "09:00", "end": "17:00"},
+      {"start": "09:00", "end": "13:00"},
+      null,
+      null
+    ],
+    "timezone": "Europe/Bucharest"
+  },
   "slots": [
-    {"startsAt": "2026-12-10T07:00:00.000Z", "label": "09:00", "available": false},
-    {"startsAt": "2026-12-10T07:30:00.000Z", "label": "09:30", "available": true}
+    {"startsAt": "2026-12-10T07:00:00.000Z", "label": "09:00", "available": true},
+    {"startsAt": "2026-12-10T07:45:00.000Z", "label": "09:45", "available": true},
+    {"startsAt": "2026-12-10T08:30:00.000Z", "label": "10:30", "available": false},
+    {"startsAt": "2026-12-10T09:15:00.000Z", "label": "11:15", "available": true}
   ],
-  "freeCount": 11
+  "freeCount": 9
 }
 ```
 
+`GET /api/book` returns the same `{slug, timezone, title, description, location,
+durationMinutes, availability}` without a date/slots, which is how `/booking`
+bootstraps the copy and picks its first open day.
+
 Rules:
 
-- The slot grid is every 30 minutes from **09:00 to 17:00** in the effective
-  timezone — the owner's `booking_timezone` by default, or a link's `?tz=` —
-  (last slot 16:30–17:00). `label` is the local wall clock; `startsAt` is UTC.
-  Changing the setting with `PATCH /api/calendar/settings` shifts the whole grid
-  (e.g. `Europe/Bucharest` 09:00 = 07:00Z vs `America/New_York` 09:00 = 14:00Z).
+- **Availability drives the grid.** For the requested local date (`weekday` is
+  Monday-first, 0=Mon … 6=Sun) its `dayHours[weekday]` range is used: closed
+  days yield `slots: []`, `freeCount: 0` and `closed: true`. Slots step from the
+  day's `start` by `durationMinutes` and are only emitted when
+  `slotStart + duration <= dayEnd`; the default schedule (Mon–Fri 09:00–17:00,
+  30 min) therefore yields 09:00, 09:30, … 16:30 (16 slots), and 45-minute slots
+  on 09:00–17:00 end at 15:45 (16:30 would end at 17:15 and is skipped). A day
+  painted shorter than the slot duration also yields no slots (`closed: true`).
+  `label` is the local wall clock; `startsAt` is the UTC instant computed with
+  `zonedTimeToUtc` per slot (DST-safe across the switch).
+- **Timezone semantics.** The effective timezone is the owner's
+  `booking_timezone` by default, or a link's `?tz=` / body `timezone`. The
+  availability wall-clock ranges are interpreted **in that effective timezone**
+  (so a `?tz=Europe/London` link shows the same 09:00–17:00 schedule in London
+  time, and the created event keeps that zone). `availability.timezone` and the
+  top-level `timezone` echo it. The owner's default link uses the configured
+  zone, so changing `bookingTimezone` shifts the whole grid.
 - The grid uses **occurrences**, so a recurring event blocks its slot on every
   occurrence. A slot is unavailable when an occurrence overlaps it
-  (`occurrence.startsAt < slotEnd && occurrence.endsAt > slotStart`). Manually
-  created events therefore block booking slots, and booked slots disappear from
-  the calendar owner's availability immediately.
+  (`occurrence.startsAt < slotEnd && occurrence.endsAt > slotStart`) over the
+  full slot `[start, start + duration)`. Manually created events therefore block
+  booking slots, and booked slots disappear from the calendar owner's
+  availability immediately. Note an **all-day** event blocks the whole day
+  (its occurrence spans midnight→midnight), and an occurrence adjacent to a
+  slot does not block it.
 - Slots in the past are unavailable. POSTing a past slot is `400 slot_in_past`.
-- POST validates: name (1–120 chars), email shape, `startsAt` aligned to the
-  half-hour grid **in the request timezone**, not in the past, no occurrence
-  overlap (`409 slot_taken`). `400` codes: `invalid_name`, `invalid_email`,
-  `invalid_starts_at`, `invalid_slot`, `invalid_timezone`, `invalid_date`,
-  `invalid_json`.
+- POST validates: name (1–120 chars), email shape, `startsAt` must be **exactly
+  one of the generated slots** for its local date in the request timezone
+  (wrong minute / closed day / outside painted hours → `400 invalid_slot` with a
+  message naming the duration and schedule, e.g. `Slots are 45-minute blocks:
+  Mon, Wed, Fri 10:00–13:00 (Europe/Bucharest).`), not in the past, no
+  occurrence overlap over `[start, start + duration)` (`409 slot_taken`). `400`
+  codes: `invalid_name`, `invalid_email`, `invalid_starts_at`, `invalid_slot`,
+  `invalid_timezone`, `invalid_date`, `invalid_json`.
 - The created event stores the effective booking timezone (`timezone` in the
   body, else the owner's `booking_timezone`), so a `?tz=` booking link keeps
   wall-clock time for its audience while the owner sees the same UTC instant.
   The client omits `timezone`/`tz` unless the booker pinned one, making the
   owner setting the single source of truth.
-- A successful POST writes one event (`title: "Booking · <name>"`,
-  `description: "Booked by <name> <email>"`) and returns:
+- A successful POST writes one event using the configured page: `title:
+  "<bookingTitle> · <name>"` (e.g. `Book a call with Staticlabs · Ana Pop`),
+  `description: "Booked by <name> <email>"`, `location: <bookingLocation>`,
+  `startsAt`/`endsAt = start` / `start + durationMinutes`, and returns:
 
 ```json
 {
   "ok": true,
-  "event": { "id": "…", "startsAt": "2026-12-10T09:00:00.000Z", "endsAt": "…", "timezone": "Europe/Bucharest", "…": "…" },
-  "confirmation": "You're booked for Thursday, 10 December 2026, 09:00–09:30 (Europe/Bucharest).",
-  "filename": "booking-ana-pop-2026-12-10.ics",
+  "event": {
+    "id": "…",
+    "title": "Book a call with Staticlabs · Ana Pop",
+    "location": "Google Meet",
+    "startsAt": "2026-12-10T07:00:00.000Z",
+    "endsAt": "2026-12-10T07:45:00.000Z",
+    "timezone": "Europe/Bucharest",
+    "…": "…"
+  },
+  "confirmation": "You're booked for Thursday, 10 December 2026, 09:00–09:45 (Europe/Bucharest) · 45 min · Google Meet.",
+  "filename": "book-a-call-with-staticlabs-ana-pop-2026-12-10.ics",
+  "slug": "adrian",
+  "timezone": "Europe/Bucharest",
+  "title": "Book a call with Staticlabs",
+  "description": "A 45-minute intro call about mail, calendar and forms on your domain.\n\nPick a slot that works for you.",
+  "location": "Google Meet",
+  "durationMinutes": 45,
+  "availability": { "…": "…" },
   "ics": "BEGIN:VCALENDAR\r\n…"
 }
 ```
 
+The `.ics` document is the same `METHOD:PUBLISH` single-event calendar as
+before, with `DTEND = start + durationMinutes` (45 minutes above); booking sends
+no invitation email and the event has no attendees.
+
 The client turns `ics` into a `Blob` download link on the confirmation screen —
 no extra endpoint and no storage of the document.
+
+**Suggested production setup** (for `https://mail.staticlabs.ro/booking`, apply
+from `/calendar` → Booking page or via `PATCH /api/calendar/settings`):
+
+```json
+{
+  "bookingTitle": "Book a call with Staticlabs",
+  "bookingDescription": "A 30-minute intro call about mail, calendar and forms on your domain.\n\nPick a slot that works for you.",
+  "bookingLocation": "Google Meet",
+  "bookingDurationMinutes": 30,
+  "bookingDayStart": "09:00",
+  "bookingDayEnd": "17:00",
+  "bookingWeekdays": [0, 1, 2, 3, 4]
+}
+```
+
+(The visual picker produces the equivalent `bookingDayHours` payload. Keeping
+the default schedule keeps the original 30-minute slots from 09:00 to 16:30; the
+`.ics` filename is derived from the title, e.g.
+`book-a-call-with-staticlabs-ana-pop-2026-12-10.ics`.)
 
 ## ICS output
 
 `ics.ts` emits RFC 5545 with:
 
+- `DESCRIPTION` = the event's `description` only. The organizer's `email_note`
+  and the event's invitee list are never added to an ICS document (the note is
+  email-body-only; attendees are iTIP `ATTENDEE` lines only in invitation mail,
+  and the subscribed feed / booking `.ics` stay `METHOD:PUBLISH`).
 - **CRLF** line endings and lines folded at 75 octets (UTF-8 safe; continuation
   lines start with one space),
 - single (non-recurring) events as one concrete `VEVENT` with UID
@@ -708,8 +1010,34 @@ SUMMARY:Quarterly planning workshop with the extended product\, design and
 
 ## Client screens
 
-`app/src/client/screens/Calendar.tsx` — month view at `/calendar`:
+`app/src/client/screens/Calendar.tsx` — Month · Week · Day calendar at
+`/calendar` (styles for the extra views/overlays live in the new
+`app/src/client/calendar-extra.css`, not in the shared `styles.css`):
 
+- the header has a segmented **Month · Week · Day** switcher (`.seg` buttons)
+  and a focused day (`focusKey`): switching from Month to Week/Day shows the
+  week/day containing that date (today initially, the month anchor after month
+  navigation, the clicked day in the month grid). Prev/Next/Today adapt to the
+  active view (month ±1, week ±7 days, day ±1; Today always returns to today),
+  and the title reads the month (`December 2026`), the week range
+  (`14–20 Dec 2026`) or the day (`Wednesday, 16 December 2026`).
+- **Week view** (`.tg-shell`): 7 Monday-first day columns, a sticky all-day row
+  (all-day events per day + a `+` to create one), and an hour grid (08:00–20:00
+  by default, expanded automatically to cover earlier/later events) with 48px
+  hour rows. Timed events are positioned by their start/end minutes (clamped to
+  the day; events spanning midnight continue in the next day's column), use the
+  same colour tones as the month, and overlapping events share the column
+  side-by-side via a greedy column layout. The hour axis uses each event's own
+  wall clock/timezone (the same rule the month uses to place the day), and the
+  grid scrolls horizontally inside its own container at ≤900px (no page
+  overflow).
+- **Day view**: the same grid for the focused day (1 column, full width),
+  reached from the switcher or by clicking a week day header; prev/next step one
+  day and the title is the day label.
+- clicking an **empty slot** in Week or Day opens **New event** prefilled with
+  that day and the clicked time (snapped down to 30 minutes, default duration
+  1 hour, clamped to midnight); clicking an event opens the existing occurrence
+  editor. This is in addition to the month behaviour below.
 - keeps the original lined 7-column month grid (`.calgrid` / `.grid` / `.day`,
   one bordered cell per day, no per-day cards),
 - loads `GET /api/calendar/events` for exactly the visible weeks (Monday-first,
@@ -721,34 +1049,64 @@ SUMMARY:Quarterly planning workshop with the extended product\, design and
   people marker means it has invitees — the tooltip adds `· N invitees`),
 - renders up to two occurrences per day plus `+N more` (deterministic colour
   tone per master id), marks today,
-- clicking a day (or **+ Event**) opens an inline form: title, an **Invitați**
-  input (comma-separated emails for the `attendees` field; validated client-side
-  with the same shape/cap as the API and sent only when non-empty), **All day**
-  toggle (date-only inputs instead of `datetime-local`), start/end interpreted
-  in the selected event timezone, a full **Repeats** editor — frequency
-  (none/daily/weekly/monthly), **Every N** interval, a Monday-first **weekday
-  picker** for weekly (`BYDAY`), and **Ends** either *After N occurrences*
-  (`COUNT`) or *On a date* (`UNTIL=YYYYMMDD`) — plus a **Timezone** select and a
-  live rule summary. The form POSTs UTC ISO (plus `allDay: true` when toggled)
-  and the built `FREQ/INTERVAL/COUNT/UNTIL/BYDAY` rule; API errors show inline,
-  and a successful create shows a notice (`Event created. Invitation emailed to
-  N invitees.`), turning into a warning if the invitation email failed,
-- **clicking an event occurrence** opens a small occurrence editor (clicking the
-  day cell still opens the create form): title, **Invitați** (editable for a
-  single event — pre-filled from `attendees`, saving emails the update and a
-  cancellation for removed invitees; a read-only list for a series occurrence,
-  whose invitees live on the master), start/end (`datetime-local`, or date-only
-  inputs for all-day), **Save occurrence**, **Reset occurrence** (only when the
-  instance is modified — sends `DELETE` to drop the override) and **Cancel
-  occurrence**. A series instance is saved with
+- clicking a day (or **+ Event**) opens an inline form: a **Content template**
+  selector (optional; see below), **Title**, **Invitați** (comma-separated
+  emails for the `attendees` field; validated client-side with the same
+  shape/cap as the API and sent only when non-empty), **All day** toggle
+  (date-only inputs instead of `datetime-local`), start/end interpreted in the
+  selected event timezone, **Location**, **Description**, **Invitation note
+  (optional)** (`emailNote`, plain text for the invitation/cancellation email
+  body), a full **Repeats** editor — frequency (none/daily/weekly/monthly),
+  **Every N** interval, a Monday-first **weekday picker** for weekly (`BYDAY`),
+  and **Ends** either *After N occurrences* (`COUNT`) or *On a date*
+  (`UNTIL=YYYYMMDD`) — plus a **Timezone** select and a live rule summary. The
+  form POSTs UTC ISO (plus `allDay: true` when toggled, `description`,
+  `location`, `emailNote` when non-empty) and the built
+  `FREQ/INTERVAL/COUNT/UNTIL/BYDAY` rule; API errors show inline, and a
+  successful create shows a notice (`Event created. Invitation emailed to N
+  invitees.`), turning into a warning if the invitation email failed.
+- **Content template selector** (new-event form and event editor): options are
+  `Custom (no template)` plus the account's templates. Picking one fills title,
+  description, location, invitation note and (when the template has a duration)
+  recomputes the end time from the start; selecting `Custom` keeps the current
+  values, and editing any templated field switches the selector back to
+  `Custom`. **Save as template** opens a small inline name field and POSTs the
+  current content (+ derived duration, 5–480 min) to `/api/calendar/templates`.
+  For a recurring occurrence the template fills title, description and end time
+  only (location and invitation note belong to the series master).
+- **clicking an event occurrence** opens the editor (clicking the day cell still
+  opens the create form): content template selector + Save as template, title,
+  **Invitați** (editable for a single event — pre-filled from `attendees`,
+  saving emails the update and a cancellation for removed invitees; a
+  read-only list for a series occurrence, whose invitees live on the master),
+  start/end (`datetime-local`, or date-only inputs for all-day), and for a
+  single event **Location**, **Description** and **Invitation note**; a series
+  occurrence edits **Description** only (the override endpoint supports
+  title/time/description) with a hint that location/note are series-wide.
+  `Save event` / `Save occurrence` saves; `Reset occurrence` (only when the
+  instance is modified — sends `DELETE` to drop the override) restores the
+  generated instance. A series instance is saved with
   `PUT /api/calendar/events/:id/occurrences/:occurrenceStart` (the stable
   `occurrenceStart` from the list, so a retimed instance keeps its identity) and
   the editor is marked **Modified** when the instance already has an override;
-  a single (non-recurring) event is edited/deleted through
-  `PATCH/DELETE /api/calendar/events/:id` instead. After a save/cancel the grid
-  and Upcoming refresh and a short confirmation line appears, including what
-  was emailed (`Invitation update emailed…`, `Cancellation emailed…`) or that
-  the email failed,
+  a single (non-recurring) event is edited with `PATCH /api/calendar/events/:id`.
+  After a save/cancel the grid and Upcoming refresh and a short confirmation
+  line appears, including what was emailed (`Invitation update emailed…`,
+  `Cancellation emailed…`) or that the email failed.
+- **Delete vs cancel.** A single event's **Delete event** and a recurring
+  occurrence's **Delete entire series** both open a centered confirmation dialog
+  (reusing `Modal.tsx`, `data-modal="delete-event"`): it names the event,
+  explains that the delete is permanent (for a series: every occurrence,
+  including cancelled/modified ones, plus overrides; and points to **Cancel this
+  occurrence instead**), and — when there are invitees — shows a **Notify
+  attendees (send cancellation email)** checkbox (checked by default). With it
+  ticked the UI calls `DELETE /events/:id` and reports
+  `Event deleted — cancellation sent to N invitees` / `Series deleted —
+  cancellation sent to N invitees`; unticked it calls `DELETE …?notify=0` and
+  reports `Event deleted` / `Series deleted` (no email). A recurring
+  occurrence's **Cancel this occurrence** writes the `cancelled` override and
+  keeps the series (`Occurrence cancelled — the rest of the series stays.`).
+  Nothing cancelled/deleted is left in the grid or the feed.
 - **Subscribe** copies the tokenized feed URL from `/api/calendar/feed-token`
   (absolute when `APP_URL` is set, otherwise built from the current origin) with
   a short confirmation line,
@@ -760,35 +1118,90 @@ SUMMARY:Quarterly planning workshop with the extended product\, design and
   (`Week · every 2 weeks · TU TH · until 2027-03-31`) and a `✎ modified` marker
   for overridden occurrences; events with invitees show an `Invitați: …` line
   (first two addresses plus `+N`, full list in the tooltip),
-- a **Booking page → Owner settings** card below Upcoming reads
-  `GET /api/calendar/settings` and PATCHes `bookingTimezone` + `bookingSlug`, so
-  the owner changes the public page zone/slug from `/calendar`,
-- `‹ Today ›` move the visible month; Week/Day are still visual placeholders.
+- a **Content templates** rail section lists the account's templates (name,
+  title, duration; empty state when none); clicking a row opens a centered
+  editor modal (`data-modal="template-editor"`, reusing `Modal.tsx`) with name,
+  title, location, description, invitation note and default duration, plus Save
+  and a two-step Delete; **New template** opens the same modal in create mode.
+  The rail is scrollable (`.upcoming { overflow-y: auto }` in
+  `calendar-extra.css`) because it now carries two more sections.
+- a **Booking page** rail section: **Page content** (title, location,
+  description → PATCHed with the timezone/slug by **Save booking settings**),
+  **Availability** (live summary `Mon–Fri 09:00–17:00 · 30 min slots` + timezone
+  + **Edit availability**), and **Link & timezone** (`bookingTimezone`,
+  `bookingSlug`, save button, last save note). The calendar header also carries
+  a **Booking availability** button, so the picker is reachable even when the
+  rail is hidden on narrower screens.
+- the **visual availability picker** (`data-modal="booking-availability"`,
+  `Modal.tsx`): a Monday-first week grid of 30-minute cells (08:00–20:00 by
+  default, dynamically expanded to include painted hours). **Click or drag** to
+  paint available time (drag across a day fills the span; starting on a painted
+  cell erases it), click a painted cell to erase, and use the keyboard
+  arrows + Space (roving tabindex) for accessibility; touch uses pointer events
+  (`touch-action: none` on cells). Quick presets (**Mon–Fri 09–17**, **Mon–Fri
+  10–18**, **Clear**), slot-duration chips (15/30/45/60/90 min) + a custom
+  10–180 min input, a live `Availability:` summary, and a **Slot preview** for
+  the selected day (`09:00, 09:45, … · 5 slots of 45 min`). The error/validation
+  line sits **below** the grid so painting the first cell cannot shift cells
+  under the pointer mid-drag; validation blocks Save when no day is open, the
+  duration is invalid, or an open day's painted span is shorter than the slot
+  duration. **Save availability** PATCHes `bookingDurationMinutes` +
+  `bookingDayHours`; the summary, the public booking page and a reload all
+  reflect it immediately.
 
-Screenshots of the invitation UI (1440×900, headless Chrome, generated by
-`node scripts/calendar-ui-smoke.mjs`):
+Screenshots (1440×900, headless Chrome, generated by
+`node scripts/calendar-ui-smoke.mjs`, plus a 390×844 mobile sanity shot):
 [`calendar-invites.png`](screens/calendar-invites.png) — create form with the
 Invitați field filled; [`calendar-invites-sent.png`](screens/calendar-invites-sent.png)
-— the confirmation notice and the invitees in the Upcoming rail.
+— the confirmation notice and the invitees in the Upcoming rail;
+[`calendar-delete-confirm.png`](screens/calendar-delete-confirm.png) — the
+delete confirmation with the notify checkbox;
+[`calendar-delete-series.png`](screens/calendar-delete-series.png) — the
+"Delete entire series" dialog with the cancel-occurrence shortcut;
+[`calendar-templates.png`](screens/calendar-templates.png) — the content
+template editor; [`calendar-template-applied.png`](screens/calendar-template-applied.png)
+— the create form with a template applied;
+[`calendar-week.png`](screens/calendar-week.png) and
+[`calendar-day.png`](screens/calendar-day.png) — Week and Day views;
+[`calendar-availability.png`](screens/calendar-availability.png) — the painted
+availability picker; [`calendar-booking-settings.png`](screens/calendar-booking-settings.png)
+— the Booking page rail; [`booking-custom.png`](screens/booking-custom.png) —
+the public page with custom title/description/duration/hours;
+[`booking-confirmed.png`](screens/booking-confirmed.png) — the booking
+confirmation; [`calendar-mobile.png`](screens/calendar-mobile.png) — mobile
+week view (390×844).
 
 `app/src/client/screens/Booking.tsx` — public page at `/booking`:
 
 - no topbar (existing routing already renders it outside the app shell),
 - the next five local days as the date strip; `?date=YYYY-MM-DD` deep-links one
-  of them; with no `?slug=` the page asks `GET /api/book` for the owner's
-  configured slug/timezone (so changing the setting in `/calendar` moves this
-  page too), and `?tz=` pins a booking timezone (default: the owner's setting),
+  of them; on mount the page asks `GET /api/book` for the owner's slug,
+  timezone, title/description/location and availability (so changing the
+  settings in `/calendar` moves this page too); when the URL did not pin a date
+  and the first day in the strip is closed, it starts on the first open day.
+  Closed days are marked (dashed/`.off`, `aria-label="… — not available"`).
+  `?tz=` pins a booking timezone (default: the owner's setting).
+- the header renders the owner's **title**, subtitle
+  `${durationMinutes} min · ${location} · ${timeZone}`, an availability pill
+  (`Bookable Mon–Thu 09:00–17:00 · Fri 09:00–13:00 · Europe/Bucharest`),
+  description paragraphs (blank-line separated, line breaks kept) and
+  `document.title` / `<meta name="description">` (restored on unmount); the
+  "What you get" bullets use the configured duration/location.
 - slots, taken/disabled slots and the timezone come from
   `GET /api/book/:slug?date=…[&tz=…]`; labels are shown in the effective
-  timezone, which the header states along with a link to the current page,
+  timezone, which the header states along with a link to the current page. A
+  closed weekday shows `Not taking bookings on <Weekday> — pick another day.`;
+  an open day with every slot taken/past shows the no-open-slots message.
 - name + email fields and a confirm button that POSTs the selected instant (and
   the pinned timezone only when `?tz=` was used); a `409` refreshes availability,
 - confirmation screen shows the server's confirmation copy, the event time in
   the booking timezone and a **Download .ics** link (`blob:` URL from the POST
   response).
 
-Both screens share `server/calendar/time.ts` for zone math, so "today", the slot
-grid and the displayed times agree with the server.
+Both screens share `server/calendar/time.ts` (zone math) and
+`server/calendar/availability.ts` (slot stepping, per-day ranges and summaries),
+so "today", the slot grid, the picker preview and the displayed times agree with
+the server.
 
 ## Testing
 
@@ -854,6 +1267,30 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PATCH "$B/api/calendar/settings" \
   -H 'content-type: application/json' -d '{"bookingTimezone":"Mars/Olympus"}'                 # 400
 ```
 
+Content templates, email note, silent delete and availability:
+
+```bash
+B=http://127.0.0.1:3403
+# template CRUD
+TPL=$(curl -s -X POST "$B/api/calendar/templates" -H 'content-type: application/json' \
+  -d '{"name":"Intro call","title":"Intro call","description":"Quick intro.","location":"Google Meet","emailNote":"Bring your domain list.","durationMinutes":45}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+curl -s "$B/api/calendar/templates"
+curl -s -X PATCH "$B/api/calendar/templates/$TPL" -H 'content-type: application/json' -d '{"durationMinutes":null}'
+curl -s -X DELETE "$B/api/calendar/templates/$TPL"
+# event with email note -> REQUEST body contains "Note: …" but ICS DESCRIPTION is only the description
+AUTH='content-type: application/json'
+curl -s -X POST "$B/api/calendar/events" -H "$AUTH" -d '{"title":"Noted call","description":"Agenda","emailNote":"Please prepare.","startsAt":"2026-12-25T09:00:00.000Z","endsAt":"2026-12-25T09:30:00.000Z","attendees":["ana@acme.studio"]}'
+# silent delete (no CANCEL email, plain {ok:true})
+curl -s -X DELETE "$B/api/calendar/events/$ID?notify=0"
+# 45-min availability Mon–Fri 10:00–13:00; then book only a generated slot
+curl -s -X PATCH "$B/api/calendar/settings" -H 'content-type: application/json' \
+  -d '{"bookingDurationMinutes":45,"bookingDayStart":"10:00","bookingDayEnd":"13:00","bookingWeekdays":[0,1,2,3,4]}'
+curl -s "$B/api/book/adrian?date=2026-12-28"    # slots 10:00, 10:45, 11:30, 12:15
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B/api/book/adrian" -H 'content-type: application/json' \
+  -d '{"name":"Ana","email":"ana@acme.studio","startsAt":"2026-12-28T08:30:00.000Z"}'   # 10:30 local -> 400 invalid_slot
+```
+
 The `/calendar` form builds `FREQ/WEEKLY+BYDAY/INTERVAL/COUNT/UNTIL` itself, so
 the same flow can be exercised through the UI; `allDay` and the exception lists
 are also PATCHable from the API.
@@ -889,15 +1326,30 @@ Attendees + invitation email. The two automated scripts start their own disposab
 server on free ports with `SEND_PROVIDER=local` (real sessions, no
 `AUTH_DISABLED`), parse the Sent raw MIME with postal-mime, and clean up their
 data directory. `calendar-invites-smoke.mjs` also pre-creates an old-schema
-`events` table before boot to exercise the `attendees`/`sequence` migrations, and
-drives a dead-SMTP provider to prove the write survives a failed send.
-`calendar-ui-smoke.mjs` needs a built client (`pnpm build`) and writes the two
-screenshots above.
+`events` + `calendar_settings` tables before boot to exercise the additive
+migrations (`attendees`/`sequence`/`email_note`, the booking content/availability
+columns, and the new `event_templates` table), and drives a dead-SMTP provider
+to prove the write survives a failed send. Besides the invitation flows it
+covers: event content-template CRUD + validation + role/account scoping;
+`emailNote` in REQUEST/CANCEL bodies (and not in the ICS DESCRIPTION); silent
+delete (`?notify=0`, JSON `{notifyAttendees:false}`, invalid `notify`); cancel
+one occurrence vs delete the whole series (occurrences, overrides, CANCEL);
+booking content/availability defaults, validation, custom 45-min
+Mon/Wed/Fri 10:00–13:00, off-grid/closed-day rejection, conflict window,
+per-weekday hours and reset-to-defaults. `calendar-ui-smoke.mjs` needs a built
+client (`pnpm build`) and drives the real UI through: the create/edit/delete
+flows (dialog + notify checkbox), templates (create/apply/save from editor/edit/
+two-step delete/silent delete), recurring cancel vs delete series, Month · Week ·
+Day switching/navigation/slot-click-create/event-edit, the booking page content
+edits, the visual availability picker (clear, drag-paint, preset, drag-erase,
+45-min chip, preview, save, reload persistence), the public `/booking` page
+(custom content, 45-min slots, booking, closed day) and 390×844 mobile sanity;
+it writes the screenshots listed above.
 
 ```bash
 cd app
-node scripts/calendar-invites-smoke.mjs   # API + Sent MIME + migration + failure + booking
-node scripts/calendar-ui-smoke.mjs        # headless Chrome: form, notices, editor, screenshots
+node scripts/calendar-invites-smoke.mjs   # API: templates, email_note, delete/cancel, booking availability
+node scripts/calendar-ui-smoke.mjs        # headless Chrome: views, dialogs, picker, /booking, screenshots
 ```
 
 Manual cURL against the disposable server above (with `ADMIN_EMAIL=adrian@tuci.dev`
@@ -967,8 +1419,10 @@ Clean up: kill the disposable servers and delete `data/test-rec*.db*` when done.
 - **Overrides are not a full detached-copy model**: only
   title/description/start/end/all-day/timezone/cancelled are overrideable; the
   location, exception lists (`exdates`/`rdates`) and the master's RRULE cannot be
-  changed per occurrence. The `/calendar` occurrence editor exposes title, times
-  and cancel/reset only.
+  changed per occurrence. The `/calendar` occurrence editor exposes title,
+  times and description for one occurrence (plus cancel/reset); location and
+  invitation note stay master-level, so a content template applied to a
+  recurring occurrence fills title/description/duration only.
 - **Cancellations are exported as EXDATE, not METHOD:CANCEL**: the feed is one
   `METHOD:PUBLISH` calendar, so a cancelled instance is a line in the master's
   `EXDATE` rather than a separate iTIP cancel message (both are allowed by the
@@ -986,10 +1440,16 @@ Clean up: kill the disposable servers and delete `data/test-rec*.db*` when done.
 - **Token revocation**: a feed token is one per account and derived from
   `SESSION_SECRET`; there is no per-device token list, so rotating the secret
   revokes all subscriptions at once.
-- **Booking timezone is one zone per account**: `calendar_settings` stores a
-  single `booking_timezone` (plus the slug) per account, which the slot grid and
-  created events default to; `?tz=` still overrides it per link. There is no
-  per-day/per-staff availability or holiday calendar. The ICS feed's
+- **Booking availability is one schedule per account**: `calendar_settings`
+  stores one `booking_timezone`, one slot duration and one per-weekday range
+  list per account, which the slot grid and created events default to; `?tz=`
+  still overrides the zone per link (and reinterprets the ranges in that zone).
+  Each open day is a single continuous range (a gap painted between two cells is
+  part of the span), there is no slot buffer, minimum-notice window, booking
+  horizon or holiday/date-specific exception list, and no per-staff/round-robin
+  availability. A day whose painted span is shorter than the slot duration
+  yields no slots (the picker blocks saving that combination, the API itself
+  accepts it). The ICS feed's
   `X-WR-TIMEZONE` remains the app default (`Europe/Bucharest`) even when the
   booking timezone differs; timed VEVENTs are UTC instants, so clients render
   correctly regardless.
@@ -1019,27 +1479,47 @@ Clean up: kill the disposable servers and delete `data/test-rec*.db*` when done.
 - **Agent API writes do not invite**: `/api/agent/calendar/**`
   (`server/agent/calendar.ts` + `server/agent/routes.ts`, outside this change's
   write scope) still calls the store directly. It does not accept `attendees`,
-  does not bump `sequence`, and sends no REQUEST/CANCEL when an agent creates,
-  edits or deletes an event — so an agent edit of an attended event leaves
-  invitees un-notified, and an agent delete leaves their calendars stale (its
-  DTOs do include `attendees`/`sequence`). Wiring `invites.ts` into those routes
-  and accepting `attendees` in `parseEventCreate`/`parseEventPatch` is a
+  does not accept `emailNote` (it reads/returns it through the shared store/DTO
+  but never sets it), does not bump `sequence`, and sends no REQUEST/CANCEL
+  when an agent creates, edits or deletes an event — so an agent edit of an
+  attended event leaves invitees un-notified, and an agent delete leaves their
+  calendars stale (its DTOs do include `attendees`/`sequence`/`emailNote`).
+  Wiring `invites.ts` into those routes and accepting
+  `attendees`/`emailNote` in `parseEventCreate`/`parseEventPatch` is a
   follow-up.
 - **Single tenant**: public bookings are written to the install's default
   account; there is no per-staff/round-robin booking.
 - **Partial edit UI**: the client can edit/create single events and
-  retitle/retime/cancel one occurrence of a series (the small occurrence editor,
-  with a `✎` modified marker and a reset action). It still cannot edit the whole
-  series from the UI, delete a series, or add/remove EXDATE/RDATE exceptions
-  (those are API-only), and the editor does not expose description/location
-  changes per occurrence. The create form covers the full recurrence editor
-  (frequency, interval, weekly `BYDAY`, `COUNT`/`UNTIL`) and the all-day toggle.
+  retitle/retime/describe/cancel one occurrence of a series (the occurrence
+  editor, with a `✎` modified marker, reset action and a **Cancel this
+  occurrence** vs **Delete entire series** choice), and delete single events or
+  whole series from the confirmation dialog. It still cannot edit the whole
+  series from the UI (change the master's title/time/location/note/RRULE without
+  deleting/recreating), or add/remove EXDATE/RDATE exceptions (API-only), and
+  per-occurrence location/note are not editable. The create form covers the full
+  recurrence editor (frequency, interval, weekly `BYDAY`, `COUNT`/`UNTIL`) and
+  the all-day toggle.
 - **Booking hardening**: no rate limiting/CAPTCHA on the public POST, and the
   slot is only reserved once the insert succeeds (two concurrent requests are
   serialized by SQLite's single writer, but there is no explicit transaction
   around check-then-insert).
-- **Week/Day views** in the calendar header remain placeholders; the month is
-  the only real view.
+- **Week/Day views are read/click-create views**: events are positioned by
+  start/end but cannot be dragged/resized; there is no current-time indicator
+  and no "click a day number to jump" in the month grid (day view is reached
+  from the switcher or a week day header). The hour axis uses each event's own
+  timezone wall clock (the same rule the month uses to pick the day), so events
+  authored in different zones can appear at the same row even though their UTC
+  instants differ; there is no multi-day timed-event spanning bar in the
+  all-day row (multi-day timed events continue per day in the timed columns).
+- **Silent delete / occurrence cancel do not notify**: unticking "Notify
+  attendees" (or cancelling a single occurrence) intentionally leaves invitees'
+  calendars stale — there is no CANCEL for a per-occurrence cancellation and no
+  undo for a delete. Delete is permanent (no trash/restore).
+- **Invitation note is email-only**: `email_note` is plain text appended to the
+  REQUEST/CANCEL email body (`Note: …`); it is not in the ICS `DESCRIPTION`, so
+  calendar clients never show it. Templates are copy-only (no live link, no
+  `{{variable}}` substitution — a title like `Intro call with {{name}}` stays
+  literal), and there is no per-account default template.
 - `BOOKING_SLUG` seeds the slug for installs that never saved settings; once the
   owner saves the **Booking page** card (or PATCHes `/api/calendar/settings`) the
   stored `booking_slug` wins. The public page can still be pointed at another

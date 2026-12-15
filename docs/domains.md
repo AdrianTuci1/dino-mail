@@ -7,6 +7,31 @@ The screen lives at **Admin → Domains** (`/admin/domains`) and the API at
 `/api/domains`. Adding a domain generates its own RSA-2048 DKIM key pair; the
 private key is stored in the local SQLite store and never returned by the API.
 
+## Screen layout and URLs
+
+Domains is split into two separate views on the same `/admin/domains` route, so
+there is no permanent right-hand side panel and no ambiguity about which domain
+an action applies to:
+
+- **List** (`/admin/domains`): header with title, count, a one-line subtitle and
+  **Refresh** / **Add domain**; a **Quicklinks** row (Cloudflare DNS, Resend
+  domains, Resend API keys); filter chips with counts (All / Verified / Pending)
+  and a summary line; then a compact table. Each row is a real link (with a
+  **Manage** affordance) to the domain's detail view.
+- **Detail** (`/admin/domains?domain=<id>`): starts with **← Back to Domains**,
+  names the domain and its status, and shows everything in one place — the MX /
+  SPF / DKIM / DMARC records with **Copy**, **Copy all** and **Open Cloudflare ↗**,
+  the setup details (MX target, DKIM selector, zone id with the env fallback,
+  added / verified), plus **Apply records**, **Check DNS**, **Open Cloudflare ↗**
+  and **Delete domain**. The header actions and the records card carry the same
+  Cloudflare link.
+
+The detail view is a real URL: reload, deep links and browser Back/Forward all
+work, and the explicit **← Back to Domains** button returns to the list. Adding
+a domain opens its detail view so the generated records are immediately visible.
+Deleting a domain asks for confirmation in a centered modal; the modal states
+that DNS records are not changed and existing mailboxes/messages are kept.
+
 | Role | Can do |
 | --- | --- |
 | `owner` | everything: add, apply, verify, delete |
@@ -48,6 +73,9 @@ The API enforces this with the matrix in `app/src/server/roles.ts`
    `CLOUDFLARE_ZONE_ID` at add time.
 3. Click **Add domain** in the modal footer. Validation errors stay inside the
    modal; the DKIM key pair is generated on the server when the domain is saved.
+   On success the new domain opens in its separate detail view
+   (`/admin/domains?domain=<id>`) with the four generated records ready to copy;
+   publish them, then click **Check DNS**.
 
 Equivalent API call (dev, with `AUTH_DISABLED=1`):
 
@@ -79,19 +107,20 @@ your Resend account. **Verify** in Admin → Sending lists every domain on the
 Resend account and their status; **Create DNS records** targets the domain
 configured in the sending settings.
 
-In-app deep links: the Admin root and the Domains header both carry a
-**Quicklinks** row — **Cloudflare DNS** (the exact zone DNS page when
+In-app deep links: the Admin root and the Domains list carry a **Quicklinks**
+row — **Cloudflare DNS** (the exact zone DNS page when
 `CLOUDFLARE_ACCOUNT_ID` and either the row's `zone_id` or `CLOUDFLARE_ZONE_ID` are
 known, otherwise `https://dash.cloudflare.com/`), **Resend domains** and
-**Resend API keys**. Each domain's expanded records panel and side drawer keep
-their own **Open Cloudflare ↗** link, which uses the same `zone_id ??
+**Resend API keys**. Each domain's detail view keeps its own **Open Cloudflare ↗**
+links (header and records card), which use the same `zone_id ??
 cloudflare_zone_id` fallback, and the Sending modal links to **Open Resend ↗** /
 the individual Resend domains.
 
 ## 3. Publish the DNS records
 
-The domain row expands to the generated records. For a NEW `example.com` with
-the default selector `dinomail`:
+Open a domain from the list (**Manage** / click the row) to see the generated
+records in its detail view. For a NEW `example.com` with the default selector
+`dinomail`:
 
 | Purpose | Type | Name | Content | TTL |
 | --- | --- | --- | --- | --- |
@@ -113,8 +142,8 @@ valid selector.
 ### Option A — automatic (Cloudflare)
 
 With `CLOUDFLARE_API_TOKEN` + a zone id (per domain or `CLOUDFLARE_ZONE_ID`), the
-**Apply** button creates the missing records in Cloudflare. It is safe to click
-twice:
+**Apply records** button on the domain detail view creates the missing records
+in Cloudflare. It is safe to click twice:
 
 - records that already have exactly the wanted content are skipped;
 - records with the same type + name but different content are reported as
@@ -134,26 +163,39 @@ to hand entry.
 
 ### Option B — manual
 
-Without Cloudflare credentials, **Apply** returns `{mode: "manual", records,
-instructions}`. Add the four records at your DNS host exactly as shown (most
+Without Cloudflare credentials, **Apply records** returns `{mode: "manual", records,
+instructions}` and the detail view shows the manual instructions plus a
+`manual` badge. Add the four records at your DNS host exactly as shown (most
 hosts want the relative `name`; Cloudflare's dashboard also accepts the full
 name). Do not replace an existing record that has different content — check it
 by hand first.
 
 ## 4. Verify
 
-Click **Verify** (or `POST /api/domains/<id>/verify`). The server resolves the
-domain's MX with Node's `dns/promises` and compares it with `mail.<domain>`:
+Click **Check DNS** on the domain detail view (or `POST /api/domains/<id>/verify`;
+the response is shown inline in the records card and in the notice). The server
+resolves the domain's MX with Node's `dns/promises` and compares it with
+`mail.<domain>`:
 
 - match → `verified_at` is stored, the domain shows the green **verified** badge
   and the response explains what the resolver saw;
-- no match / NXDOMAIN → `verified_at` is cleared and the response lists the MX
-  records the resolver actually returned (if any) plus the expected host.
+- no match / NXDOMAIN → `verified_at` is cleared (the badge returns to
+  **pending**) and the response lists the MX records the resolver actually
+  returned (if any) plus the expected host.
 
 Verification checks MX only. SPF/DKIM/DMARC correctness is not re-checked; the
 records are generated, so if MX matches, the rest is normally propagation.
 
-DNS propagation can take a few minutes. Re-run Verify after changing DNS.
+DNS propagation can take a few minutes. Re-run **Check DNS** after changing DNS.
+
+## 4b. Delete a domain
+
+**Delete domain** lives in the detail view's danger-zone card. It opens a
+centered confirmation naming the domain and explaining that the stored DKIM key
+pair is removed, DNS records at your provider are **not** changed, and existing
+mailboxes/messages are kept. Cancelling keeps the domain on its detail view;
+confirming deletes it, returns to the list and shows a notice. The action is
+owner-only (read-only admins see a note instead of the delete card).
 
 ## 5. Create mailboxes
 
@@ -203,7 +245,7 @@ domains(id, hostname UNIQUE, zone_id, dkim_selector,
         dkim_private_key, dkim_public_key, verified_at, created_at)
 ```
 
-`verified_at` is `NULL` until Verify passes. The DKIM keys are PEM (PKCS#8
+`verified_at` is `NULL` until Check DNS passes. The DKIM keys are PEM (PKCS#8
 private, SPKI public); the private key is server-only. Deleting a domain drops
 its key pair — DNS records are left alone on purpose.
 
@@ -228,7 +270,7 @@ It is Node-only (SQLite, crypto, DNS), like the rest of the API.
   mailboxes is separate work.
 - **No A/AAAA record** is created for `mail.<domain>`; it must already resolve to
   this server (or be added by hand alongside the four records).
-- **Verify is MX-only**: it does not validate SPF, DKIM or DMARC contents, and it
+- **Check DNS is MX-only**: it does not validate SPF, DKIM or DMARC contents, and it
   does not use Cloudflare's propagation status.
 - **DKIM signing per domain**: the key pair is generated and stored here, but the
   outbound path (`server/mail/send`, `server/mail/dkim.ts`) signs with the

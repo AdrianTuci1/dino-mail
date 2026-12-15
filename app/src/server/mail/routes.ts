@@ -8,6 +8,10 @@ import {can, isRole, type Action, type AppVariables} from '../roles.js';
 import {authDisabled, readSession} from '../auth/session.js';
 import {
   addMessageTag,
+  BATCH_ACTIONS,
+  BATCH_MAX_IDS,
+  batchMessageStates,
+  countByFolder,
   countsByFolder,
   createAdminMailbox,
   deleteAdminMailbox,
@@ -18,6 +22,7 @@ import {
   findMailboxAccessGrant,
   folderOptions,
   getMessage,
+  isBatchAction,
   isMailboxPermission,
   isMailboxRoleType,
   listAdminMailboxes,
@@ -44,11 +49,19 @@ import {
   type FolderKey,
   type MailAccountRef,
   type MailAccountSummary,
+  type MailDetail,
   type MailboxPermission,
   type RealFolderKey,
 } from './api.js';
-import {bumpMessageModseq} from './imap/condstore.js';
-import {defaultAccount} from './db.js';
+import {bumpMessageModseq, nextModseq} from './imap/condstore.js';
+import {recordExpunge} from './imap/qresync.js';
+import {db, defaultAccount} from './db.js';
+import {
+  getMailPrefs,
+  isMailLayout,
+  MAIL_LAYOUTS,
+  saveMailPrefs,
+} from './prefs.js';
 import {createAlias, deleteAliasRow, listAliases} from './aliases.js';
 import {bodyHtmlForMessage} from './html.js';
 import {normalizeTag} from './routing.js';
@@ -204,6 +217,28 @@ function visibleFolderIdsFor(
 /** Folder ids of the acting account the session may read. */
 function visibleFolderIds(context: MailAccountContext): string[] | null {
   return visibleFolderIdsFor(context, context.account.id);
+}
+
+/**
+ * True when the session can write at least one folder of the acting account.
+ *
+ * `POST /api/mail/batch` answers read-only sessions with the shared
+ * `read_only` 403 before resolving ids, instead of reporting every id as
+ * ignored. A folder-scoped `read_write` grantee passes here; their per-message
+ * checks below still scope the batch to the granted folder(s). A session
+ * holding `read` on one folder and `read_write` on another also passes here and
+ * gets the per-message `folder_read_only` 403 when a selected message lives in
+ * the read-only folder.
+ */
+function hasAnyWriteAccess(context: MailAccountContext): boolean {
+  if (hasFullControl(context, context.account.id)) return true;
+  const grants = context.grants.get(context.account.id);
+  if (!grants) return false;
+  if (grants.account !== null && permissionAllows(grants.account, 'read_write')) return true;
+  for (const permission of grants.folders.values()) {
+    if (permissionAllows(permission, 'read_write')) return true;
+  }
+  return false;
 }
 
 /** Permission on the cross-folder Starred view: the strongest folder grant. */
@@ -544,6 +579,69 @@ function bumpMailModseq(messageId: string, mailboxId: string | null): void {
   }
 }
 
+/**
+ * Runs a synchronous store mutation in one SQLite transaction.
+ *
+ * Used by `POST /api/mail/batch`: `BEGIN IMMEDIATE` takes the write lock up
+ * front, and because the callback is synchronous no other request can interleave
+ * on this connection, so a batch is all-or-nothing (an exception rolls back
+ * every flag/move applied so far).
+ */
+function runInTransaction<T>(work: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Nothing left to roll back (e.g. the transaction already aborted).
+    }
+    throw error;
+  }
+}
+
+/**
+ * Moves one message to another folder and keeps IMAP CONDSTORE/QRESYNC in step.
+ *
+ * `moveToFolder` only rewrites `mailbox_id`/`uid`; an IMAP client tracking the
+ * source mailbox would otherwise never learn that the message vanished and the
+ * destination would not see a fresh mod-sequence for it. This mirrors IMAP
+ * MOVE/COPY (see `imap.ts` `copyRows`/`handleMove`):
+ *   - source mailbox: record the old UID as expunged with a fresh mod-seq, so
+ *     `VANISHED (EARLIER)`/`CHANGEDSINCE` replay sees it and HIGHESTMODSEQ grows;
+ *   - destination mailbox: give the moved message a fresh mod-seq.
+ * Best-effort: a process without the IMAP side tables still moves the message.
+ * Already-in-target is a no-op (no UID/mod-seq churn), matching the batch
+ * idempotency contract.
+ */
+function moveMessageWithModseq(
+  accountId: string,
+  messageId: string,
+  target: RealFolderKey,
+): MailDetail | null {
+  const before = batchMessageStates(accountId, [messageId])[0];
+  if (!before) return null;
+  if (before.folder === target) return getMessage(accountId, messageId);
+  const moved =
+    target === 'trash'
+      ? deleteToTrash(accountId, messageId)
+      : moveToFolder(accountId, messageId, target);
+  if (!moved) return null;
+  try {
+    const destinationId = messageMailboxId(accountId, messageId);
+    // Reserve the source expunge first, then assign the destination's fresh
+    // mod-sequence (both write the shared side tables).
+    recordExpunge(before.mailboxId, before.uid, nextModseq(before.mailboxId));
+    if (destinationId) bumpMessageModseq(messageId, destinationId);
+  } catch {
+    // IMAP side tables absent (mail-only process): nothing to keep in sync.
+  }
+  return moved;
+}
+
 /** API shape of an account (the switcher's data). */
 function toApiAccount(account: MailAccountSummary, permission: MailPermission): MailAccountSummary & {permission: MailPermission} {
   return {
@@ -712,6 +810,75 @@ function summaryForSession(
 }
 
 // ---------------------------------------------------------------------------
+// Per-account mail view preferences (Settings → Mail)
+//
+// GET/PUT /api/settings/mail — the acting account's mail layout:
+//   gmail  single full-width Gmail-like list; a conversation opens as a
+//          full-width reader view with Back (default)
+//   split  classic desktop list + reading pane (phones/tablets still use the
+//          full-window master/detail reader)
+// Stored per mailbox in `account_mail_prefs` (see mail/prefs.ts), so switching
+// the acting account switches the layout, like themes/appearance. The response
+// shape is fixed for the Settings → Mail view:
+//   {layout: 'gmail' | 'split', defaults: {layout: 'gmail'}, updatedAt: number | null}
+// ---------------------------------------------------------------------------
+
+/** GET /api/settings/mail — acting account layout + defaults (session; read). */
+mailRoutes.get('/api/settings/mail', guard('mailboxes.read'), c => {
+  try {
+    const context = mailAccess(c);
+    return c.json(getMailPrefs(context.account.id));
+  } catch (error) {
+    console.error('[mail] settings read failed', error);
+    return c.json(
+      {error: 'mail_store_error', message: 'Could not read the mail layout preference.'},
+      500,
+    );
+  }
+});
+
+/**
+ * PUT /api/settings/mail — {layout: 'gmail' | 'split'}.
+ *
+ * Allowed for the account's own session, owner/admin, or a session holding
+ * effective read_write/manage on the acting account (same rule as appearance:
+ * folder-scoped write grants count, read-only grants answer the shared 403
+ * `read_only`). Invalid JSON/body/layout answer 400; a no-op save still bumps
+ * `updatedAt`.
+ */
+mailRoutes.put('/api/settings/mail', guard('mailboxes.read'), async c => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({error: 'invalid_json', message: 'Expected a JSON body.'}, 400);
+  }
+  if (!isRecord(body)) {
+    return c.json({error: 'invalid_body', message: 'Expected a JSON object.'}, 400);
+  }
+  if (!isMailLayout(body.layout)) {
+    return c.json(
+      {
+        error: 'invalid_layout',
+        message: `layout must be one of: ${MAIL_LAYOUTS.join(', ')}.`,
+      },
+      400,
+    );
+  }
+  try {
+    const context = mailAccess(c);
+    if (!hasAnyWriteAccess(context)) return readOnlyResponse(c, context);
+    return c.json(saveMailPrefs(context.account.id, body.layout));
+  } catch (error) {
+    console.error('[mail] settings save failed', error);
+    return c.json(
+      {error: 'mail_store_error', message: 'Could not save the mail layout preference.'},
+      500,
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Folders, list, search
 // ---------------------------------------------------------------------------
 
@@ -743,11 +910,19 @@ mailRoutes.get('/api/mail/folders', c => {
 
 /**
  * GET /api/mail/list?folder=inbox|sent|drafts|archive|spam|trash|starred&tag=news
+ *                    &limit=100&offset=0
  *
  * Without `folder` it behaves like the old endpoint and returns the inbox.
  * A folder the session was not granted answers 403 (reason `folder_not_granted`)
  * instead of pretending to be empty. `tag` narrows the list to one plus-addressing
  * category (normalised like the address tag, so `?tag=News` == `?tag=news`).
+ *
+ * Pagination (additive): `limit` 1..200 (default 100 when omitted, so older
+ * clients keep the original behaviour), `offset` >= 0 (default 0). The response
+ * adds `{total, limit, offset, hasMore}` next to `{folder, items}`; `total` is
+ * counted with the same folder/tag/permission scope as the page, and ordering
+ * is `received_at DESC, id DESC` so pages never duplicate or skip a row. A
+ * folder-only grantee's total only counts the folders they may read.
  */
 mailRoutes.get('/api/mail/list', c => {
   const requested = c.req.query('folder') ?? 'inbox';
@@ -775,6 +950,30 @@ mailRoutes.get('/api/mail/list', c => {
       );
     }
   }
+  const rawLimit = c.req.query('limit');
+  let limit = 100;
+  if (rawLimit !== undefined && rawLimit.length > 0) {
+    const parsed = Number(rawLimit);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 200) {
+      return c.json(
+        {error: 'invalid_limit', message: 'limit must be an integer between 1 and 200.'},
+        400,
+      );
+    }
+    limit = parsed;
+  }
+  const rawOffset = c.req.query('offset');
+  let offset = 0;
+  if (rawOffset !== undefined && rawOffset.length > 0) {
+    const parsed = Number(rawOffset);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      return c.json(
+        {error: 'invalid_offset', message: 'offset must be an integer greater than or equal to 0.'},
+        400,
+      );
+    }
+    offset = parsed;
+  }
   try {
     const context = mailAccess(c);
     const permission = folder === 'starred' ? starredPermission(context) : folderPermissionOn(context, mailboxIdForFolder(context.account.id, folder));
@@ -794,9 +993,15 @@ mailRoutes.get('/api/mail/list', c => {
       return c.json({error: 'forbidden', reason: 'insufficient_permission', required: 'read'}, 403);
     }
     const allowed = folder === 'starred' ? visibleFolderIds(context) : null;
+    const items = listByFolder(context.account.id, folder, limit, allowed, tag, offset);
+    const total = countByFolder(context.account.id, folder, allowed, tag);
     return c.json({
       folder,
-      items: listByFolder(context.account.id, folder, 100, allowed, tag),
+      items,
+      total,
+      limit,
+      offset,
+      hasMore: offset + items.length < total,
     });
   } catch (error) {
     console.error('[mail] list failed', error);
@@ -916,11 +1121,20 @@ mailRoutes.post('/api/mail/message/:id/flags', async c => {
   const context = mailAccess(c);
   const access = messageAccess(c, context, c.req.param('id'), 'read_write');
   if (!access.ok) return access.response;
+  // A seen/flagged change is a FLAGS change for IMAP clients; record whether
+  // the effective flag set actually changes so CONDSTORE only bumps when it
+  // really did (same rule as IMAP STORE and the category routes).
+  const before = getMessage(context.account.id, c.req.param('id'));
   const item = setFlags(context.account.id, c.req.param('id'), {
     ...(typeof seen === 'boolean' ? {seen} : {}),
     ...(typeof flagged === 'boolean' ? {flagged} : {}),
   });
   if (!item) return c.json({error: 'not_found'}, 404);
+  const changed =
+    before !== null &&
+    ((typeof seen === 'boolean' && before.unread !== !seen) ||
+      (typeof flagged === 'boolean' && before.flagged !== flagged));
+  if (changed) bumpMailModseq(item.id, access.mailboxId);
   return c.json({ok: true, item});
 });
 
@@ -1034,7 +1248,7 @@ mailRoutes.post('/api/mail/message/:id/move', async c => {
   if (!access.ok) return access.response;
   const target = folderAccess(c, context, folder, 'read_write');
   if (!target.ok) return target.response;
-  const item = moveToFolder(context.account.id, c.req.param('id'), folder);
+  const item = moveMessageWithModseq(context.account.id, c.req.param('id'), folder);
   if (!item) return c.json({error: 'not_found'}, 404);
   return c.json({ok: true, item});
 });
@@ -1048,9 +1262,205 @@ mailRoutes.delete('/api/mail/message/:id', c => {
   const context = mailAccess(c);
   const access = messageAccess(c, context, c.req.param('id'), 'read_write');
   if (!access.ok) return access.response;
-  const item = deleteToTrash(context.account.id, c.req.param('id'));
+  const item = moveMessageWithModseq(context.account.id, c.req.param('id'), 'trash');
   if (!item) return c.json({error: 'not_found'}, 404);
   return c.json({ok: true, item});
+});
+
+/**
+ * POST /api/mail/batch — apply one action to up to 200 messages at once.
+ *
+ * Body: `{action, ids, folder?}` where
+ *   action  read | unread | star | unstar | move | delete | archive | spam | trash
+ *   ids     1..200 message ids (duplicates collapse; unknown and cross-account
+ *           ids are ignored, never applied)
+ *   folder  destination for `move` (inbox, sent, drafts, archive, spam, trash)
+ *
+ * Permissions follow the single-message routes exactly:
+ *   - flag actions need `read_write` on the folder each message lives in;
+ *   - `move`/`archive`/`spam` need `read_write` on the source folder AND on the
+ *     destination folder (a folder-only grantee cannot move into an ungranted
+ *     folder);
+ *   - `delete`/`trash` need `read_write` on the source folder only: Trash does
+ *     not have to be granted (mirrors DELETE /api/mail/message/:id).
+ * A message in a folder the session cannot see (e.g. a folder-scoped grantee's
+ * other folders) is treated as not found and counted in `ignored`, so the batch
+ * never reveals or touches mail outside the grant. A visible message in a
+ * read-only folder fails the whole request with 403 `folder_read_only` before
+ * any write happens, so a batch is never partially applied.
+ *
+ * `affected` = selected messages the action applied to (including ones already
+ * in the desired state); `changed` = ones that actually changed (flag flipped or
+ * folder moved). CONDSTORE: a flag change bumps the message's mod-sequence once,
+ * only when the effective flag really changed; an idempotent repeat does not
+ * bump. Moves/deletes mirror the single-message routes (fresh UID in the target
+ * folder); the batch wraps its writes in one SQLite transaction.
+ *
+ * Response: `{ok, action, affected, changed, ignored, ignoredIds, folder?, account}`.
+ */
+mailRoutes.post('/api/mail/batch', async c => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({error: 'invalid_json', message: 'Expected a JSON body.'}, 400);
+  }
+  if (!isRecord(body)) {
+    return c.json({error: 'invalid_body', message: 'Expected a JSON object.'}, 400);
+  }
+  const action = body.action;
+  if (!isBatchAction(action)) {
+    return c.json(
+      {error: 'invalid_action', message: `action must be one of: ${BATCH_ACTIONS.join(', ')}.`},
+      400,
+    );
+  }
+  const rawIds = body.ids;
+  if (!Array.isArray(rawIds)) {
+    return c.json(
+      {error: 'invalid_ids', message: `ids must be an array of 1-${BATCH_MAX_IDS} message ids.`},
+      400,
+    );
+  }
+  if (rawIds.length === 0 || rawIds.length > BATCH_MAX_IDS) {
+    return c.json(
+      {error: 'invalid_ids', message: `ids must contain 1-${BATCH_MAX_IDS} message ids.`},
+      400,
+    );
+  }
+  const ids: string[] = [];
+  const seenIds = new Set<string>();
+  for (const raw of rawIds) {
+    if (typeof raw !== 'string') {
+      return c.json({error: 'invalid_ids', message: 'Every id must be a non-empty string.'}, 400);
+    }
+    const id = raw.trim();
+    if (id.length === 0) {
+      return c.json({error: 'invalid_ids', message: 'Every id must be a non-empty string.'}, 400);
+    }
+    if (!seenIds.has(id)) {
+      seenIds.add(id);
+      ids.push(id);
+    }
+  }
+
+  // Destination folder for the moving actions; delete/trash always target Trash.
+  let target: RealFolderKey | null = null;
+  if (action === 'move') {
+    const requested = normalizeFolder(body.folder);
+    if (!requested || requested === 'starred') {
+      return c.json(
+        {
+          error: 'invalid_folder',
+          message: 'folder must be one of: inbox, sent, drafts, archive, spam, trash.',
+        },
+        400,
+      );
+    }
+    target = requested;
+  } else if (action === 'archive') {
+    target = 'archive';
+  } else if (action === 'spam') {
+    target = 'spam';
+  } else if (action === 'delete' || action === 'trash') {
+    target = 'trash';
+  }
+
+  try {
+    const context = mailAccess(c);
+    // A read-only session gets the same 403 as single-message writes, before
+    // any id is resolved. Folder-scoped grants are refined per message below.
+    if (!hasAnyWriteAccess(context)) return readOnlyResponse(c, context);
+
+    // Moving into a folder is a write on the destination; moving to Trash is
+    // the one exception (delete only needs the source folder, like the single
+    // DELETE route), so move/archive/spam validate the destination up front.
+    const needsDestinationWrite = target !== null && action !== 'delete' && action !== 'trash';
+    if (target !== null && needsDestinationWrite) {
+      const destination = folderAccess(c, context, target, 'read_write');
+      if (!destination.ok) return destination.response;
+    }
+
+    // Resolve every id and authorise it before writing anything: a forbidden
+    // message rejects the batch as a whole instead of leaving a partial update.
+    const states = batchMessageStates(context.account.id, ids);
+    const stateById = new Map(states.map(state => [state.id, state]));
+    const allowed: typeof states = [];
+    const ignoredIds: string[] = [];
+    for (const id of ids) {
+      const state = stateById.get(id);
+      if (!state) {
+        ignoredIds.push(id);
+        continue;
+      }
+      const permission = folderPermissionOn(context, state.mailboxId);
+      if (permission === null) {
+        // The message sits in a folder this grant does not cover: answer as
+        // not found, exactly like GET /api/mail/message/:id does.
+        ignoredIds.push(id);
+        continue;
+      }
+      if (!permissionAllows(permission, 'read_write')) {
+        return c.json(
+          {
+            error: 'forbidden',
+            reason: 'folder_read_only',
+            messageId: state.id,
+            permission,
+            required: 'read_write',
+            account: context.account.email,
+            message: `You have ${permission} access to this message's folder of ${context.account.email}; this action needs read_write.`,
+          },
+          403,
+        );
+      }
+      allowed.push(state);
+    }
+
+    let changed = 0;
+    if (action === 'read' || action === 'unread' || action === 'star' || action === 'unstar') {
+      const flagUpdate: {seen?: boolean; flagged?: boolean} =
+        action === 'read' || action === 'unread'
+          ? {seen: action === 'read'}
+          : {flagged: action === 'star'};
+      runInTransaction(() => {
+        for (const state of allowed) {
+          const differs =
+            typeof flagUpdate.seen === 'boolean'
+              ? state.unread === flagUpdate.seen
+              : state.flagged !== flagUpdate.flagged;
+          if (!differs) continue;
+          if (!setFlags(context.account.id, state.id, flagUpdate)) continue;
+          changed += 1;
+          bumpMailModseq(state.id, state.mailboxId);
+        }
+      });
+    } else if (target !== null) {
+      const moveTarget: RealFolderKey = target;
+      runInTransaction(() => {
+        for (const state of allowed) {
+          // Already in the destination: leave it alone (idempotent, no UID churn).
+          if (state.folder === moveTarget) continue;
+          const moved = moveMessageWithModseq(context.account.id, state.id, moveTarget);
+          if (moved) changed += 1;
+        }
+      });
+    }
+
+    return c.json({
+      ok: true,
+      action,
+      affected: allowed.length,
+      changed,
+      ignored: ignoredIds.length,
+      ignoredIds,
+      ...(target !== null ? {folder: target} : {}),
+      account: context.account.email,
+    });
+  } catch (error) {
+    console.error('[mail] batch failed', error);
+    return c.json({error: 'mail_store_error', message: 'Could not apply the batch action.'}, 500);
+  }
 });
 
 /**

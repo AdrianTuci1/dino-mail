@@ -6,6 +6,7 @@ import {
   RefreshCw,
   RotateCw,
   Send,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import {
@@ -18,6 +19,7 @@ import {
   rotateFormToken,
   sendSubmissionReply,
   setSubmissionRead,
+  tagExistingNotifications,
   updateForm,
   type FormItem,
   type RecipientSuggestion,
@@ -32,8 +34,9 @@ import {
  *
  * Two tabs:
  *   Forms        list + editor (name, recipient, allowed origins, redirect,
- *                email field, active/store toggles), custom token on create,
- *                endpoint + copy-ready embed snippet, rotate token, delete.
+ *                email field, inbox category, active/store toggles), custom
+ *                token on create, endpoint + copy-ready embed snippet, rotate
+ *                token, "Tag existing notifications", delete.
  *   Submissions  newest-first list (filter by form, unread dot, replied badge);
  *                selecting a row marks it read and opens the detail panel:
  *                field table, metadata, and a Reply box prefilled with
@@ -193,6 +196,7 @@ export function FormsScreen() {
   const [originsText, setOriginsText] = useState('');
   const [redirect, setRedirect] = useState('');
   const [emailField, setEmailField] = useState('email');
+  const [inboxTag, setInboxTag] = useState('');
   const [token, setToken] = useState('');
   const [active, setActive] = useState(true);
   const [storeSubmissions, setStoreSubmissions] = useState(true);
@@ -286,6 +290,7 @@ export function FormsScreen() {
     setOriginsText(form.allowed_origins.join('\n'));
     setRedirect(form.success_redirect ?? '');
     setEmailField(form.email_field);
+    setInboxTag(form.inbox_tag ?? '');
     setActive(form.active);
     setStoreSubmissions(form.store_submissions);
     setToken('');
@@ -305,6 +310,7 @@ export function FormsScreen() {
     setOriginsText('');
     setRedirect('');
     setEmailField('email');
+    setInboxTag('');
     setToken('');
     setActive(true);
     setStoreSubmissions(true);
@@ -345,12 +351,15 @@ export function FormsScreen() {
       active,
       store_submissions: storeSubmissions,
     };
+    const cleanInboxTag = inboxTag.trim();
     setSaving(true);
     setNotice(null);
     if (isNew) {
       const customToken = token.trim();
       const result = await createForm({
         ...payload,
+        // Empty on create = derive the default `form-<public token>` server-side.
+        ...(cleanInboxTag.length > 0 ? {inbox_tag: cleanInboxTag} : {}),
         ...(customToken.length > 0 ? {public_token: customToken} : {}),
       });
       setSaving(false);
@@ -367,7 +376,8 @@ export function FormsScreen() {
       return;
     }
     if (!editingForm) return;
-    const result = await updateForm(editingForm.id, payload);
+    // Empty on an existing form = disable auto-tagging for its notifications.
+    const result = await updateForm(editingForm.id, {...payload, inbox_tag: cleanInboxTag});
     setSaving(false);
     if (!result.ok) {
       setNotice({tone: 'error', text: result.message});
@@ -395,6 +405,53 @@ export function FormsScreen() {
       text: `Token rotated — the old endpoint no longer works. New endpoint: ${endpointFor(result.data.item.public_token)}`,
     });
     void loadForms();
+  }
+
+  async function tagExisting(): Promise<void> {
+    if (!editingForm || busyAction !== null) return;
+    const formId = editingForm.id;
+    setBusyAction('tag');
+    setNotice(null);
+    const result = await tagExistingNotifications(formId);
+    setBusyAction(null);
+    if (!result.ok) {
+      setNotice({tone: 'error', text: result.message});
+      return;
+    }
+    const data = result.data;
+    const tagList = data.tags.map(tag => `“${tag}”`).join(' + ');
+    if (data.reason === 'external_recipient') {
+      setNotice({
+        tone: 'warn',
+        text: 'The recipient is an external address, so its notifications never reach a local mailbox — nothing to tag here.',
+      });
+      return;
+    }
+    if (data.reason === 'inbox_tag_disabled') {
+      setNotice({
+        tone: 'warn',
+        text: 'Inbox category is disabled. Set a category and save, then run this again to tag older notifications.',
+      });
+      return;
+    }
+    if (data.tagged > 0) {
+      setNotice({
+        tone: 'ok',
+        text: `Tagged ${data.tagged} existing notification${data.tagged === 1 ? '' : 's'} under ${tagList} in ${data.account ?? 'the recipient mailbox'} — open Mail → Categories to see them.`,
+      });
+      return;
+    }
+    if (data.matched > 0) {
+      setNotice({
+        tone: 'ok',
+        text: `All ${data.matched} existing notification${data.matched === 1 ? '' : 's'} already carry ${tagList} — nothing new to tag.`,
+      });
+      return;
+    }
+    setNotice({
+      tone: 'warn',
+      text: `No existing notifications found in ${data.account ?? 'the recipient mailbox'} for this form (matches sender + notification subject). New submissions are tagged automatically.`,
+    });
   }
 
   async function removeForm(): Promise<void> {
@@ -571,6 +628,44 @@ export function FormsScreen() {
                         }}>
                         {path}
                       </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          marginTop: 3,
+                          minWidth: 0,
+                        }}>
+                        <span
+                          id={`mm-form-tag-${form.public_token}`}
+                          className="badge"
+                          title={
+                            form.inbox_tag
+                              ? `Mail → Categories: forms + ${form.inbox_tag}`
+                              : 'Auto-tagging is disabled for this form'
+                          }
+                          style={{
+                            flex: 'none',
+                            fontFamily: form.inbox_tag
+                              ? 'ui-monospace,SFMono-Regular,Menlo,monospace'
+                              : undefined,
+                            fontSize: form.inbox_tag ? 10 : undefined,
+                            color: form.inbox_tag ? undefined : 'var(--ink3)',
+                          }}>
+                          {form.inbox_tag || 'no category'}
+                        </span>
+                        <span
+                          title="Form notifications are filed under Mail → Categories; click a category there to see only that form's mail"
+                          style={{
+                            fontSize: 10,
+                            color: 'var(--ink3)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}>
+                          Mail → Categories
+                        </span>
+                      </div>
                     </div>
                     <span
                       className="ow2"
@@ -669,6 +764,27 @@ export function FormsScreen() {
                       : ''}{' '}
                     or type any external email address. Catch-all rules (*@domain) cannot receive
                     form notifications.
+                  </div>
+                </div>
+
+                <div style={{marginBottom: 10}}>
+                  <label style={LABEL} htmlFor="mm-form-inbox-tag">
+                    Inbox category
+                  </label>
+                  <input
+                    id="mm-form-inbox-tag"
+                    style={{...FIELD, fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace'}}
+                    value={inboxTag}
+                    onChange={event => setInboxTag(event.target.value)}
+                    placeholder={isNew ? 'form-<public token> (default)' : `form-${editingForm?.public_token ?? 'token'}`}
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <div style={HINT}>
+                    Notifications are filed under <b>Mail → Categories</b> as <b>forms</b> plus this
+                    category (e.g. <b>form-contact</b>); clicking it shows only this form's mail.
+                    Lowercase a–z, 0–9, dot, dash or underscore, max 32 chars. Empty on a new form
+                    uses <b>form-&lt;public token&gt;</b>; clear it on a saved form to stop tagging.
                   </div>
                 </div>
 
@@ -778,6 +894,17 @@ export function FormsScreen() {
                     onClick={() => void saveForm()}>
                     {saving ? 'Saving…' : isNew ? 'Create form' : 'Save changes'}
                   </button>
+                  {!isNew && editingForm ? (
+                    <button
+                      id="mm-form-tag-existing"
+                      className="btn secondary sm"
+                      title={`Add the form's category (forms + ${editingForm.inbox_tag || 'none'}) to notifications already in the recipient's mailbox`}
+                      disabled={busyAction !== null || saving}
+                      onClick={() => void tagExisting()}>
+                      <Tag size={13} strokeWidth={1.7} aria-hidden />
+                      {busyAction === 'tag' ? 'Tagging…' : 'Tag existing notifications'}
+                    </button>
+                  ) : null}
                   {!isNew && editingForm ? (
                     confirmDelete ? (
                       <>

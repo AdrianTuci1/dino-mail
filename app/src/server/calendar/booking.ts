@@ -7,9 +7,20 @@
  * anything else answers 404. Bookings are written to the install's default
  * account, so they appear on the owner's calendar immediately.
  *
- *   GET  /api/book/:slug?date=YYYY-MM-DD&tz=<IANA>  free 30-min slots 09:00–17:00
+ *   GET  /api/book/:slug?date=YYYY-MM-DD&tz=<IANA>  free slots for that local day
  *   POST /api/book/:slug {name,email,startsAt,timezone?}
  *        -> creates the event, returns it plus an .ics document and copy
+ *
+ * Content and availability are owner-configured in `calendar_settings` (see
+ * settings.ts / availability.ts):
+ *
+ *   - title / description / location are the public page copy and the created
+ *     event's title ("<title> · <name>") and location;
+ *   - duration (10..180 min), per-weekday hours and timezone drive the slot grid
+ *     in the effective timezone. Defaults preserve the original behaviour:
+ *     Mon–Fri 09:00–17:00, 30-minute slots, last slot 16:30–17:00;
+ *   - a closed weekday (or a day whose painted span is shorter than the slot
+ *     duration) yields no slots and cannot be booked (`400 invalid_slot`).
  *
  * Availability is derived from the same `events` table the calendar CRUD
  * writes (expanded to occurrences first, so a recurring event blocks every
@@ -25,29 +36,29 @@ import type {Context} from 'hono';
 import type {AppEnv} from '../env.js';
 import type {AppVariables} from '../roles.js';
 import {buildEventIcs, icsFilename} from './ics.js';
-import {resolveBookingSlug, resolveBookingTimezone} from './settings.js';
+import {
+  clockMinutes,
+  describeHours,
+  slotStartMinutes,
+  toAvailability,
+  weekdayOfKey,
+} from './availability.js';
+import {getCalendarSettings, type CalendarSettings} from './settings.js';
 import {bookingAccountId, createEvent, listOccurrences, toApiEvent} from './store.js';
 import {
+  dateKey,
   formatTime,
   isValidTimeZone,
   parseDateKey,
   startOfDay,
   startOfNextDay,
   todayKey,
-  zonedParts,
   zonedTimeToUtc,
 } from './time.js';
 
 export type BookingEnv = {Bindings: AppEnv; Variables: AppVariables};
 
 export const bookingRoutes = new Hono<BookingEnv>();
-
-const SLOT_MINUTES = 30;
-const SLOT_MS = SLOT_MINUTES * 60_000;
-/** The bookable window: 09:00 through 17:00 local, last slot starts 16:30. */
-const DAY_START_MINUTES = 9 * 60;
-const DAY_END_MINUTES = 17 * 60;
-const SLOTS_PER_DAY = (DAY_END_MINUTES - DAY_START_MINUTES) / SLOT_MINUTES;
 
 const MAX_NAME = 120;
 const MAX_TIMEZONE = 64;
@@ -59,19 +70,6 @@ interface BookingSlot {
   /** Wall-clock label in the booking timezone, e.g. "14:30". */
   label: string;
   available: boolean;
-}
-
-/**
- * The page slug the default account answers on: its `calendar_settings` row
- * (seeded from BOOKING_SLUG on first read). Node-only route, like the calendar.
- */
-function configuredSlug(): string {
-  return resolveBookingSlug(bookingAccountId());
-}
-
-/** The default grid/event timezone for the public booking page. */
-function configuredTimezone(): string {
-  return resolveBookingTimezone(bookingAccountId());
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,53 +104,58 @@ function readTimezone(
   return {ok: true, value: timezone};
 }
 
-/** The UTC instants of every slot start for a local calendar date in `timeZone`. */
-function slotStarts(key: string, timeZone: string): number[] {
+/**
+ * The UTC instants of every slot start for a local calendar date in `timeZone`,
+ * using the account's configured per-weekday hours + slot duration. A closed
+ * weekday (or a painted span shorter than the slot duration) yields `[]`.
+ */
+function slotStarts(key: string, timeZone: string, settings: CalendarSettings): number[] {
   const parts = parseDateKey(key);
   if (!parts) return [];
-  const starts: number[] = [];
-  for (let i = 0; i < SLOTS_PER_DAY; i += 1) {
-    const minutes = DAY_START_MINUTES + i * SLOT_MINUTES;
-    starts.push(
-      zonedTimeToUtc(
-        parts.year,
-        parts.month,
-        parts.day,
-        Math.floor(minutes / 60),
-        minutes % 60,
-        timeZone,
-      ),
-    );
-  }
-  return starts;
+  const weekday = weekdayOfKey(key);
+  if (weekday === null) return [];
+  const range = settings.bookingDayHours[weekday];
+  if (!range) return [];
+  const startMin = clockMinutes(range.start);
+  const endMin = clockMinutes(range.end);
+  if (startMin === null || endMin === null) return [];
+  return slotStartMinutes(startMin, endMin, settings.bookingDurationMinutes).map(minutes =>
+    zonedTimeToUtc(
+      parts.year,
+      parts.month,
+      parts.day,
+      Math.floor(minutes / 60),
+      minutes % 60,
+      timeZone,
+    ),
+  );
 }
 
 function notFound(c: Context<BookingEnv>) {
   return c.json({error: 'not_found', message: 'No booking page with that slug.'}, 404);
 }
 
-/** True when `startsAt` lands exactly on the 09:00–17:00 half-hour grid. */
-function onSlotGrid(startsAt: number, timeZone: string): boolean {
-  const parts = zonedParts(startsAt, timeZone);
-  const minutes = parts.hour * 60 + parts.minute;
-  return (
-    parts.second === 0 &&
-    startsAt % 1000 === 0 &&
-    minutes >= DAY_START_MINUTES &&
-    minutes + SLOT_MINUTES <= DAY_END_MINUTES &&
-    (minutes - DAY_START_MINUTES) % SLOT_MINUTES === 0
-  );
+/** True when `startsAt` is exactly one of the configured slots on its local day. */
+function onSlotGrid(startsAt: number, timeZone: string, settings: CalendarSettings): boolean {
+  const key = dateKey(startsAt, timeZone);
+  return slotStarts(key, timeZone, settings).includes(startsAt);
 }
 
-function listSlots(key: string, now: number, timeZone: string): BookingSlot[] {
-  const starts = slotStarts(key, timeZone);
+function listSlots(
+  key: string,
+  now: number,
+  timeZone: string,
+  settings: CalendarSettings,
+): BookingSlot[] {
+  const starts = slotStarts(key, timeZone, settings);
   if (starts.length === 0) return [];
+  const durationMs = settings.bookingDurationMinutes * 60_000;
   const dayStart = startOfDay(key, timeZone);
   const dayEnd = startOfNextDay(key, timeZone);
   // Occurrences, not rows: a weekly event blocks its slot on every occurrence.
   const occurrences = listOccurrences(bookingAccountId(), dayStart, dayEnd);
   return starts.map(start => {
-    const end = start + SLOT_MS;
+    const end = start + durationMs;
     const blocked = occurrences.some(
       occurrence => occurrence.startsAt < end && occurrence.endsAt > start,
     );
@@ -164,24 +167,44 @@ function listSlots(key: string, now: number, timeZone: string): BookingSlot[] {
   });
 }
 
+/** The public page content + effective availability, pinned to `timeZone`. */
+function publicPage(settings: CalendarSettings, timeZone: string) {
+  return {
+    title: settings.bookingTitle,
+    description: settings.bookingDescription,
+    location: settings.bookingLocation,
+    durationMinutes: settings.bookingDurationMinutes,
+    availability: toAvailability(
+      settings.bookingDayHours,
+      settings.bookingDurationMinutes,
+      timeZone,
+    ),
+  };
+}
+
 /**
- * GET /api/book — the default account's public booking identity.
+ * GET /api/book — the default account's public booking identity + page content.
  *
  * Mounted here (not under /api/calendar) because the public page needs it
- * without a session: it is how `/booking` discovers the owner's configured
- * `booking_slug`/`booking_timezone` when the URL does not already pin
- * `?slug=`/`?tz=`. Both values are already public through the slot endpoint.
+ * without a session: it is how `/booking` discovers the owner's slug, timezone,
+ * title/description/location and availability when the URL does not already pin
+ * `?slug=`/`?tz=`.
  */
 bookingRoutes.get('/', c => {
-  return c.json({slug: configuredSlug(), timezone: configuredTimezone()});
+  const settings = getCalendarSettings(bookingAccountId());
+  return c.json({
+    slug: settings.bookingSlug,
+    timezone: settings.bookingTimezone,
+    ...publicPage(settings, settings.bookingTimezone),
+  });
 });
 
-/** GET /api/book/:slug?date=YYYY-MM-DD&tz=… — the slots for one local day. */
+/** GET /api/book/:slug?date=YYYY-MM-DD&tz=… — slots + page content for one local day. */
 bookingRoutes.get('/:slug', c => {
-  const slug = configuredSlug();
-  if (c.req.param('slug') !== slug) return notFound(c);
+  const settings = getCalendarSettings(bookingAccountId());
+  if (c.req.param('slug') !== settings.bookingSlug) return notFound(c);
 
-  const timezone = readTimezone(c.req.query('tz'), configuredTimezone());
+  const timezone = readTimezone(c.req.query('tz'), settings.bookingTimezone);
   if (!timezone.ok) {
     return c.json({error: 'invalid_timezone', message: timezone.message}, 400);
   }
@@ -192,12 +215,17 @@ bookingRoutes.get('/:slug', c => {
     return c.json({error: 'invalid_date', message: 'date must be YYYY-MM-DD.'}, 400);
   }
 
-  const slots = listSlots(date, Date.now(), timeZone);
+  const weekday = weekdayOfKey(date);
+  const slots = listSlots(date, Date.now(), timeZone, settings);
+  const closed =
+    weekday === null || settings.bookingDayHours[weekday] === null || slots.length === 0;
   return c.json({
-    slug,
+    slug: settings.bookingSlug,
     date,
+    weekday,
+    closed,
     timezone: timeZone,
-    durationMinutes: SLOT_MINUTES,
+    ...publicPage(settings, timeZone),
     slots,
     freeCount: slots.filter(slot => slot.available).length,
   });
@@ -205,8 +233,8 @@ bookingRoutes.get('/:slug', c => {
 
 /** POST /api/book/:slug — book one slot. Public; returns the .ics document. */
 bookingRoutes.post('/:slug', async c => {
-  const slug = configuredSlug();
-  if (c.req.param('slug') !== slug) return notFound(c);
+  const settings = getCalendarSettings(bookingAccountId());
+  if (c.req.param('slug') !== settings.bookingSlug) return notFound(c);
 
   let body: unknown;
   try {
@@ -218,7 +246,7 @@ bookingRoutes.post('/:slug', async c => {
     return c.json({error: 'invalid_json', message: 'Expected a JSON object.'}, 400);
   }
 
-  const timezone = readTimezone(body.timezone, configuredTimezone());
+  const timezone = readTimezone(body.timezone, settings.bookingTimezone);
   if (!timezone.ok) {
     return c.json({error: 'invalid_timezone', message: timezone.message}, 400);
   }
@@ -242,11 +270,12 @@ bookingRoutes.post('/:slug', async c => {
       400,
     );
   }
-  if (!onSlotGrid(startsAt, timeZone)) {
+  const duration = settings.bookingDurationMinutes;
+  if (!onSlotGrid(startsAt, timeZone, settings)) {
     return c.json(
       {
         error: 'invalid_slot',
-        message: `Slots are ${SLOT_MINUTES}-minute blocks between 09:00 and 17:00 (${timeZone}).`,
+        message: `Slots are ${duration}-minute blocks: ${describeHours(settings.bookingDayHours)} (${timeZone}).`,
       },
       400,
     );
@@ -254,7 +283,8 @@ bookingRoutes.post('/:slug', async c => {
   if (startsAt <= Date.now()) {
     return c.json({error: 'slot_in_past', message: 'That slot has already passed.'}, 400);
   }
-  const conflicts = listOccurrences(bookingAccountId(), startsAt, startsAt + SLOT_MS);
+  const durationMs = duration * 60_000;
+  const conflicts = listOccurrences(bookingAccountId(), startsAt, startsAt + durationMs);
   if (conflicts.length > 0) {
     return c.json(
       {error: 'slot_taken', message: 'That slot is no longer available. Pick another one.'},
@@ -264,10 +294,11 @@ bookingRoutes.post('/:slug', async c => {
 
   // The event belongs to the default account, so the owner's calendar sees it.
   const row = createEvent(bookingAccountId(), {
-    title: `Booking · ${name}`,
+    title: `${settings.bookingTitle} · ${name}`,
     description: `Booked by ${name} <${email}>`,
+    location: settings.bookingLocation,
     startsAt,
-    endsAt: startsAt + SLOT_MS,
+    endsAt: startsAt + durationMs,
     timezone: timeZone,
   });
 
@@ -280,7 +311,8 @@ bookingRoutes.post('/:slug', async c => {
   }).format(startsAt);
   const confirmation =
     `You're booked for ${dateLabel}, ${formatTime(startsAt, timeZone)}–` +
-    `${formatTime(startsAt + SLOT_MS, timeZone)} (${timeZone}).`;
+    `${formatTime(startsAt + durationMs, timeZone)} (${timeZone}) · ` +
+    `${duration} min · ${settings.bookingLocation}.`;
 
   return c.json(
     {
@@ -289,6 +321,9 @@ bookingRoutes.post('/:slug', async c => {
       confirmation,
       filename: icsFilename(row),
       ics: buildEventIcs(row),
+      slug: settings.bookingSlug,
+      timezone: timeZone,
+      ...publicPage(settings, timeZone),
     },
     201,
   );

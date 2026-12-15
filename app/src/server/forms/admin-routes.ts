@@ -7,6 +7,7 @@
  *   PATCH  /api/admin/forms/:id                      edit
  *   DELETE /api/admin/forms/:id                      delete + cascade submissions
  *   POST   /api/admin/forms/:id/rotate-token         replace token with a fresh random one
+ *   POST   /api/admin/forms/:id/tag-existing         tag already-delivered notifications (idempotent)
  *   GET    /api/admin/forms/recipients               recipient suggestions (accounts/aliases, external allowed)
  *   GET    /api/admin/forms/submissions              newest-first list (?form_id=&limit=&offset=)
  *   GET    /api/admin/forms/submissions/:id          full data + form + quote + reply state
@@ -43,6 +44,7 @@ import {
   markSubmissionReplied,
   rotateFormToken,
   setSubmissionRead,
+  tagExistingNotifications,
   toFormView,
   updateForm,
 } from './store.js';
@@ -293,4 +295,19 @@ formsAdminRoutes.post('/api/admin/forms/:id/rotate-token', requireRole('admin.ac
   if (!row) return notFound(c);
   const item = toFormView(row, originOf(c), getFormCounts(account.id, id));
   return c.json({item});
+});
+
+/**
+ * Tags the notifications that are already in the recipient's mailbox for this
+ * form (`forms` + `inbox_tag`), so old form mail shows under Mail → Categories.
+ * Idempotent: rows that already carry the categories are skipped; `tagged` is
+ * the number of messages that gained at least one category. External recipients
+ * and disabled tags are no-ops reported via `reason`.
+ */
+formsAdminRoutes.post('/api/admin/forms/:id/tag-existing', requireRole('admin.access'), c => {
+  const account = actingAccount(c);
+  const id = c.req.param('id');
+  const result = tagExistingNotifications(account.id, id);
+  if (!result) return notFound(c);
+  return c.json(result);
 });

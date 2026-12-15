@@ -51,6 +51,25 @@
 > to work in production. Rate limit is in-memory per process (5/min, 20/hour per
 > form+IP); no Turnstile yet.
 >
+> **2026-12-16 UX batch (live):** Admin now shows Mailboxes/Domains as lists
+> with separate detail views (`/admin?mailbox=<id>`, `/admin/domains?domain=<id>`,
+> Back + reload/back/forward); Settings is split into deep-linkable views
+> (`/settings?view=profile|mail|appearance|signature|password|app-passwords|agent-tokens|advanced`,
+> Change password under **Password**); the mail list defaults to the
+> **Gmail-style single column** (`GET/PUT /api/settings/mail`, per mailbox; Split
+> option in Settings → Mail), with multi-select + bulk actions
+> (`POST /api/mail/batch`), Load more pagination (50/page), and a mobile
+> master/detail shell; the Calendar has **Month / Week / Day** views, event
+> content templates + invitation note, delete/cancel confirmations, and the
+> booking page has editable **Title / Description / Location** plus availability
+> (duration, per-day hours, weekdays via a visual week-grid picker) —
+> `GET/PATCH /api/calendar/settings`; form notifications are auto-tagged under
+> **Mail → Categories** (`forms` + `form-<token>`, default `form-contact`) with
+> `POST /api/admin/forms/<id>/tag-existing` to file older notifications.
+> Production settings applied: booking title "Book a call with Staticlabs",
+> description, location "Google Meet", 30-min Mon–Fri 09:00–17:00; live
+> `contact` form category `form-contact`.
+>
 > **Deploy note:** the app publishes host-mode ports, so `update_config.order`
 > must stay `stop-first` — a start-first roll fails with "host-mode port already
 > in use". Redeploy an existing stack with

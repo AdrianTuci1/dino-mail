@@ -322,8 +322,21 @@ html:has(.app[data-theme="midnight"]) body{background:#000000}
 .topbar{height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--surface)}
 .brand{display:flex;align-items:center;gap:9px;font-weight:750;letter-spacing:-.02em;font-size:15px}
 .brand svg{flex:none}
+.menubtn{display:none;width:34px;height:34px;border-radius:9px;border:1px solid var(--line);align-items:center;justify-content:center;color:var(--ink2);flex:none;background:var(--surface)}
+.menubtn:hover{background:var(--hover);color:var(--ink)}
+.menubtn:focus-visible{outline:2px solid var(--info);outline-offset:2px}
+.mb-wrap{position:relative}
 .mb-switch{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--ink2);background:var(--surface)}
 .mb-switch b{color:var(--ink);font-weight:600}
+.mb-unread{color:var(--ink3)}
+.mb-chevron{color:var(--ink3);display:inline-flex}
+/* Account switcher dropdown (positioned by CSS so the mobile layout can make it
+   a viewport-fitting sheet instead of a fixed 320px popover). */
+.mb-menu{position:absolute;left:0;top:36px;width:320px;max-width:calc(100vw - 16px);z-index:30;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-menu);padding:8px;max-height:min(70vh,520px);overflow:auto}
+/* Mobile navigation drawer chrome: hidden on desktop. */
+.drawer-head{display:none}
+.side-backdrop{display:none}
+.side .drawer-only{display:none}
 .search{flex:1;max-width:420px;display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--muted);color:var(--ink3)}
 .search svg{flex:none}
 .search input{flex:1;border:0;background:none;outline:none;color:var(--ink);font-size:13px}
@@ -363,6 +376,10 @@ html:has(.app[data-theme="midnight"]) body{background:#000000}
 .count{font-size:11px;font-weight:600;padding:2px 7px;border-radius:6px;background:var(--chip-bg);color:var(--ink2)}
 .filter{margin-left:auto;font-size:12px;color:var(--ink2);border:1px solid var(--line);border-radius:7px;height:28px;padding:0 9px;display:flex;align-items:center;gap:5px;background:var(--surface)}
 .filter svg{display:block}
+/* Acting-account pill in the list header: truncates and sits before refresh
+   (hidden on phones so the header keeps room for selection controls). */
+.listhead .account-pill{margin-left:auto;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block}
+.listhead .account-pill + .filter{margin-left:0}
 .cards{flex:1;overflow:auto;padding:10px}
 .mailcard{display:flex;gap:11px;padding:11px 12px;background:var(--surface);border-radius:var(--radius);border:1px solid var(--line);box-shadow:var(--shadow);margin-bottom:var(--gap);cursor:pointer;min-height:var(--row);align-items:flex-start}
 .mailcard:hover{background:var(--hover);border-color:var(--hover-border)}
@@ -565,11 +582,55 @@ html:has(.app[data-theme="midnight"]) body{background:#000000}
 @media (max-width:1100px){
   .roster{grid-template-columns:1fr}
 }
+/* ---------- phone + tablet shell (<= 900px) ----------
+   One breakpoint drives the single-pane layout: the sidebar becomes an
+   off-canvas drawer (hamburger in the topbar + backdrop + Esc/navigation close),
+   the topbar condenses into two rows (brand/account/avatar, then full-width
+   search), the composer becomes full-window, and Mail's list/reader split is
+   handled in mail-mobile.css at the same 900px. Desktop (>900px) is untouched. */
 @media (max-width:900px){
-  .side, .upcoming{display:none}
-  .list{width:100%}
-  .reader{display:none}
+  .topbar{height:auto;flex-wrap:wrap;gap:8px;row-gap:8px;padding:8px 10px 10px}
+  .menubtn{display:inline-flex}
+  .brand{font-size:14.5px;gap:7px}
+  .brand svg{width:24px;height:24px}
+  .mb-switch{max-width:min(46vw,190px);min-width:0;height:32px;padding:0 8px}
+  .mb-switch b{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mb-unread{display:none}
+  .cmd-btn{display:none}
+  .avatar{width:30px;height:30px}
+  /* Search moves to its own full-width row, so it stays usable on phones. */
+  .search{order:20;flex:1 0 100%;max-width:none;height:38px;margin:0}
+  .search .kbd{display:none}
+  /* Account switcher opens as a viewport-fitting sheet below the topbar. */
+  .topbar.has-search{--mb-menu-top:100px}
+  .topbar:not(.has-search){--mb-menu-top:56px}
+  .mb-menu{position:fixed;left:8px;right:8px;top:var(--mb-menu-top);width:auto;max-height:calc(100vh - var(--mb-menu-top) - 12px)}
+  /* Sidebar -> off-canvas drawer (z: above the mail reader, below the palette). */
+  .side{position:fixed;top:0;left:0;bottom:0;width:min(84vw,310px);z-index:50;display:flex;padding:max(10px,env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom));overflow-y:auto;transform:translateX(-105%);transition:transform .2s ease;box-shadow:var(--shadow-xl);border-right:1px solid var(--line)}
+  .side.open{transform:none}
+  .side-backdrop{display:block;position:fixed;inset:0;z-index:49;background:var(--scrim)}
+  .drawer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-2px -2px 10px;padding:0 2px 10px;border-bottom:1px solid var(--line2)}
+  .drawer-title{display:flex;align-items:center;gap:8px;font-weight:750;font-size:15px;letter-spacing:-.02em}
+  .side .drawer-only{display:flex}
+  .side .compose{height:40px;margin-bottom:10px}
+  .side .nav{height:40px;font-size:13.5px}
+  .side .sect{margin:10px 10px 4px}
+  .app[data-has-bg="true"] .side{background:rgba(var(--muted-rgb),.96);-webkit-backdrop-filter:blur(var(--panel-blur)) saturate(1.05);backdrop-filter:blur(var(--panel-blur)) saturate(1.05)}
+  .upcoming{display:none}
   .brow{grid-template-columns:1fr}
+  /* Compose dialog -> full-window sheet with a scrollable body and pinned actions. */
+  .overlay.compose-overlay.on{align-items:stretch;justify-content:stretch;padding:0}
+  .overlay.compose-overlay.on .composer{width:100%;max-width:none;height:100%;max-height:none;border-radius:0;display:flex;flex-direction:column;box-shadow:none}
+  .overlay.compose-overlay.on .composer .ch{padding:12px 14px;padding-top:max(12px,env(safe-area-inset-top))}
+  .overlay.compose-overlay.on .composer .cb{flex:1;min-height:0;overflow-y:auto;padding:12px 14px}
+  .overlay.compose-overlay.on .composer .cf{flex-wrap:wrap;padding:10px 12px calc(10px + env(safe-area-inset-bottom));gap:6px}
+  .overlay.compose-overlay.on .composer textarea{flex:1;min-height:120px}
+  /* Safe gutters for the other screens at phone width (no restructuring). */
+  .adminhead{padding:16px 14px 0;flex-wrap:wrap}
+  .chips{margin:12px 14px 10px;flex-wrap:wrap}
+  .roster{padding:0 14px 18px}
+  .forms-roster{padding:0 14px 18px}
+  .quicklinks{margin:10px 14px 0}
 }
 
 /* ---------- forms (Admin → Forms) ---------- */

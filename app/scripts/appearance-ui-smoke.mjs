@@ -529,8 +529,9 @@ async function chooseFile(cdp, selector, {filename, mimeType, base64}) {
 /** Client-side route change (same as router.ts navigate / sidebar clicks). */
 async function go(cdp, pathname) {
   await cdp.evaluate(`(() => {
-    if (window.location.pathname !== ${JSON.stringify(pathname)}) {
-      window.history.pushState({}, '', ${JSON.stringify(pathname)});
+    const url = new URL(${JSON.stringify(pathname)}, window.location.origin);
+    if (window.location.pathname !== url.pathname || window.location.search !== url.search) {
+      window.history.pushState({}, '', url.pathname + url.search);
       window.dispatchEvent(new PopStateEvent('popstate'));
     }
   })()`);
@@ -836,6 +837,23 @@ async function main() {
     requireCondition(memberMe.status === 200 && memberMe.body?.id === memberId, 'member session not usable');
     console.log(`accounts: owner ${OWNER_EMAIL} (${ownerId}) · member ${memberEmail} (${memberId})`);
 
+    // Mail now defaults to the single-column Gmail layout (reader opens
+    // full-width with Back). This smoke's mail checks target the split desktop
+    // layout (list + reading pane, reader auto-opened for the dark/background
+    // reader audits), so pin both accounts to split before Chrome loads /mail.
+    // The Gmail layout + Settings → Mail preference are covered by
+    // mail-select-mobile-smoke.mjs.
+    for (const [label, cookie] of [
+      ['owner', ownerCookie],
+      ['member', memberCookie],
+    ]) {
+      const pref = await api('/api/settings/mail', {method: 'PUT', cookie, body: {layout: 'split'}});
+      requireCondition(
+        pref.status === 200 && pref.body?.layout === 'split',
+        `split layout preference for ${label}: ${JSON.stringify(pref.body)}`,
+      );
+    }
+
     // ---- seed real SMTP mail (inbox content for screenshots + dark checks) ---
     {
       const transport = nodemailer.createTransport({
@@ -1097,10 +1115,11 @@ async function main() {
       httpOnly: true,
     });
     requireCondition(cookieResult.success !== false, 'Network.setCookie failed');
-    await cdp.send('Page.navigate', {url: `${appUrl}/settings`});
+    // Settings is split into views now: Appearance is its own deep-linked view.
+    await cdp.send('Page.navigate', {url: `${appUrl}/settings?view=appearance`});
     await cdp.waitForJs(
       'settings + appearance section',
-      `document.readyState === 'complete' && !!document.querySelector('#appearance') && document.querySelectorAll('#appearance [data-theme-id]').length >= 4 && !!document.querySelector('#sender-identity')`,
+      `document.readyState === 'complete' && !!document.querySelector('#appearance') && document.querySelectorAll('#appearance [data-theme-id]').length >= 4 && !!document.querySelector('.settings-screen')`,
       25000,
     );
     await cdp.waitForJs(
@@ -1180,14 +1199,16 @@ async function main() {
       check('light theme is active with the original tokens', info.theme === 'light' && info.surface === '#FFFFFF' && info.bg === '#F2F2F3', JSON.stringify({theme: info.theme, surface: info.surface, bg: info.bg}));
     }
 
-    // Screenshot: Settings → Appearance (light)
-    await cdp.evaluate(`document.querySelector('#appearance')?.scrollIntoView({block: 'start'})`);
+    // Screenshot: Settings → Appearance (light). The appearance view is now a
+    // focused page (shorter than the old long scroll), so at the top of the
+    // settings pane the section already sits under the pinned view tabs.
+    await cdp.evaluate(`(() => { const pane = document.querySelector('.admin'); if (pane) pane.scrollTop = 0; return true; })()`);
     await cdp.waitForJs(
       'appearance section at top of the settings pane',
       `(() => {
         const section = document.querySelector('#appearance')?.getBoundingClientRect();
         const save = document.querySelector('#mm-appearance-save')?.getBoundingClientRect();
-        return !!section && !!save && section.top >= 52 && section.top < 110 && save.bottom <= window.innerHeight - 4;
+        return !!section && !!save && section.top >= 52 && section.top < 240 && save.bottom <= window.innerHeight - 4;
       })()`,
       8000,
     );
@@ -1531,7 +1552,7 @@ async function main() {
     );
 
     // ---- Settings in dark -----------------------------------------------------
-    await go(cdp, '/settings');
+    await go(cdp, '/settings?view=appearance');
     await cdp.waitForJs(
       'appearance section in dark',
       `!!document.querySelector('#appearance') && document.querySelector('#mm-theme-dark')?.getAttribute('aria-checked') === 'true'`,
@@ -1546,11 +1567,44 @@ async function main() {
         {selector: '#appearance .theme-card.on .theme-card-name', min: 7},
         {selector: '#appearance .theme-card.on .theme-card-desc', min: 4.0},
         {selector: '#appearance .range-val', min: 4.5},
+      ],
+      {dark: true},
+    );
+    // The view tabs (primary accent pill + secondary chips) are checked for
+    // contrast only; the accent surface is intentionally light in dark themes.
+    await checkReadable(
+      cdp,
+      'dark settings tabs',
+      [
+        {selector: '.settings-tab.on', min: 4.5},
+        {selector: '.settings-tab:not(.on)', min: 4.5},
+      ],
+      {dark: false},
+    );
+    // Sender identity now lives in its own Signature view; sample it there.
+    await go(cdp, '/settings?view=signature');
+    await cdp.waitForJs(
+      'signature section in dark',
+      `!!document.querySelector('#sender-identity') && !!document.querySelector('#mm-identity-display-name')`,
+      15000,
+    );
+    await sleep(250);
+    await checkReadable(
+      cdp,
+      'dark settings signature',
+      [
         {selector: '#sender-identity #mm-identity-display-name', min: 7},
         {selector: '#sender-identity .btn.secondary', min: 4.5},
       ],
       {dark: true},
     );
+    await go(cdp, '/settings?view=appearance');
+    await cdp.waitForJs(
+      'appearance section back in dark',
+      `!!document.querySelector('#appearance') && document.querySelector('#mm-theme-dark')?.getAttribute('aria-checked') === 'true'`,
+      15000,
+    );
+    await sleep(250);
 
     // =========================================================================
     // 5. Background upload: pick → live preview → opacity → Save → compositing
@@ -1761,7 +1815,7 @@ async function main() {
     }
 
     // ---- Opacity change 80% + reload persistence + first paint ----------------
-    await go(cdp, '/settings');
+    await go(cdp, '/settings?view=appearance');
     await cdp.waitForJs(
       'settings appearance reloaded with background',
       `!!document.querySelector('#appearance') && document.querySelector('#mm-theme-dark')?.getAttribute('aria-checked') === 'true' && !!document.querySelector('#mm-appearance-bg-preview img')`,
@@ -1908,7 +1962,7 @@ async function main() {
       check('A\'s own login session still sees dark + background (untouched by the switch)', ownerDirect.body?.accountId === ownerId && ownerDirect.body?.theme === 'dark' && ownerDirect.body?.hasBackground === true && ownerDirect.body?.backgroundOpacity === 0.8, JSON.stringify(ownerDirect.body));
     }
 
-    await go(cdp, '/settings');
+    await go(cdp, '/settings?view=appearance');
     await cdp.waitForJs(
       'B settings appearance loaded',
       `!!document.querySelector('#appearance') && document.querySelector('#mm-theme-light')?.getAttribute('aria-checked') === 'true' && document.querySelectorAll('#appearance [data-theme-id]').length === 5`,
@@ -2080,7 +2134,7 @@ async function main() {
     }
 
     // Remove the background in Settings (live preview removes it; Save persists)
-    await go(cdp, '/settings');
+    await go(cdp, '/settings?view=appearance');
     await cdp.waitForJs(
       'A settings appearance loaded with background',
       `!!document.querySelector('#appearance') && document.querySelector('#mm-theme-dark')?.getAttribute('aria-checked') === 'true' && !!document.querySelector('#mm-appearance-bg-preview img')`,
@@ -2153,6 +2207,13 @@ async function main() {
     // =========================================================================
     // 8. Logout → login page light + cache cleared; reload stays light
     // =========================================================================
+    // Sign out lives in the Password view now (Change password + Session).
+    await go(cdp, '/settings?view=password');
+    await cdp.waitForJs(
+      'password view with the Session sign-out button',
+      `!!document.querySelector('#session [data-sign-out]')`,
+      15000,
+    );
     await clickButton(cdp, 'Sign out');
     await cdp.waitForJs(
       'login page after logout',

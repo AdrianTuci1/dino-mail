@@ -1,19 +1,36 @@
-import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react';
+import {useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent} from 'react';
 import {ArrowLeft, CalendarCheck, Check, Clock, Download} from 'lucide-react';
 import {APP_TIMEZONE, addDays, parseDateKey, todayKey} from '../../server/calendar/time';
+import {
+  DEFAULT_BOOKING_DESCRIPTION,
+  DEFAULT_BOOKING_DURATION_MINUTES,
+  DEFAULT_BOOKING_LOCATION,
+  DEFAULT_BOOKING_TITLE,
+  WEEKDAY_LONG,
+  daySlotLabels,
+  describeHours,
+  weekdayOfKey,
+  type BookingAvailability,
+} from '../../server/calendar/availability';
 import {BrandMark} from '../BrandMark';
+import '../calendar-extra.css';
 
 /**
  * Public booking page (no topbar, no session needed).
  *
- * Availability is real: the day strip lists the next five local days, each
- * fetch reads the free 30-minute slots from /api/book/:slug, and confirming
- * POSTs name + email + the chosen instant. The server writes a real calendar
- * event and returns an .ics document; this screen turns it into a download and
- * shows the confirmation copy. The owner's booking slug and timezone are
- * discovered from `GET /api/book` (so a configured slug/timezone is honoured
- * without a hardcoded 'adrian'), and a booking link can pin its own zone with
- * ?tz=… (the view then labels times in it).
+ * The owner configures everything this page shows in Calendar → Booking page:
+ * title, location, description, availability (per-weekday hours + slot duration)
+ * and timezone. `GET /api/book` bootstraps that content/availability so the
+ * page renders the right copy and starts on the first open day; each selected
+ * day fetches its real slots from `GET /api/book/:slug?date=…`. A `?slug=` pins
+ * the page and `?tz=` re-expresses its slots in another IANA zone (the server
+ * remains the source of truth for the owner's configured zone).
+ *
+ * Confirming POSTs name + email + the chosen instant; the server writes a real
+ * calendar event (configured duration, title and location), returns the .ics
+ * document and confirmation copy, and this screen turns the .ics into a download
+ * link on the success card. Closed weekdays show "Not taking bookings on …";
+ * enabled days with every slot taken/past show the no-open-slots message.
  */
 
 interface Slot {
@@ -22,11 +39,20 @@ interface Slot {
   available: boolean;
 }
 
-interface DayAvailability {
-  slug: string;
-  date: string;
-  timezone: string;
+interface PageContent {
+  title: string;
+  description: string;
+  location: string;
   durationMinutes: number;
+  timezone: string;
+  slug: string;
+  availability: BookingAvailability | null;
+}
+
+interface DayAvailability extends PageContent {
+  date: string;
+  weekday: number | null;
+  closed: boolean;
   slots: Slot[];
   freeCount: number;
 }
@@ -43,6 +69,16 @@ interface BookingSuccess {
   filename: string;
   icsUrl: string;
   event: BookingEvent;
+}
+
+interface BookingBootstrap {
+  slug?: string;
+  timezone?: string;
+  title?: string;
+  description?: string;
+  location?: string;
+  durationMinutes?: number;
+  availability?: BookingAvailability;
 }
 
 interface DayOption {
@@ -62,6 +98,7 @@ const FIELD: CSSProperties = {
   color: 'var(--ink)',
   background: 'var(--surface)',
   outline: 'none',
+  boxSizing: 'border-box',
 };
 
 const LABEL: CSSProperties = {
@@ -110,26 +147,34 @@ function bookedTimeLabel(iso: string, timeZone: string): string {
   }).format(new Date(iso));
 }
 
+/** True when the booked weekday has at least one generated slot. */
+function dayIsOpen(availability: BookingAvailability | null, key: string): boolean {
+  if (!availability) return true;
+  const weekday = weekdayOfKey(key);
+  if (weekday === null) return false;
+  return daySlotLabels(availability.dayHours[weekday], availability.durationMinutes).length > 0;
+}
+
 export function BookingScreen({onBack}: {onBack: () => void}) {
-  // Configured slug + timezone for the install's booking account, from
-  // GET /api/book; used until the first availability response arrives (or when
-  // the URL did not pin a slug).
-  const [defaultSlug, setDefaultSlug] = useState<string | null>(null);
-  const [defaultTimezone, setDefaultTimezone] = useState<string | null>(null);
   const [slug, setSlug] = useState<string | null>(() => {
     const fromUrl = new URLSearchParams(window.location.search).get('slug');
     return fromUrl && fromUrl.trim().length > 0 ? fromUrl.trim() : null;
   });
+  // Configured owner page content/availability from GET /api/book; the day
+  // response refreshes the same fields for the effective (?tz=) timezone.
+  const [page, setPage] = useState<BookingBootstrap | null>(null);
+  const [defaultTimezone, setDefaultTimezone] = useState<string | null>(null);
   // The day strip covers the next five local days; ?date=… deep-links one of
   // them (useful for "book a slot on Thursday" links).
   const [initial] = useState(() => {
     const options = nextDays(5);
     const requested = new URLSearchParams(window.location.search).get('date');
-    const selected =
-      requested && options.some(option => option.key === requested)
-        ? requested
-        : (options[0]?.key ?? todayKey(APP_TIMEZONE));
-    return {options, selected};
+    const pinned = requested !== null && options.some(option => option.key === requested);
+    return {
+      options,
+      selected: pinned && requested ? requested : (options[0]?.key ?? todayKey(APP_TIMEZONE)),
+      pinned,
+    };
   });
   // Optional per-page timezone: booking slots default to the owner's configured
   // booking timezone (calendar settings), but a booker can pin another IANA zone
@@ -141,6 +186,7 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
   });
   const [days] = useState(initial.options);
   const [day, setDay] = useState(initial.selected);
+  const userPickedDayRef = useRef(false);
   const [availability, setAvailability] = useState<DayAvailability | null>(null);
   const [loading, setLoading] = useState(true);
   const [reload, setReload] = useState(0);
@@ -151,29 +197,39 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<BookingSuccess | null>(null);
 
-  // Discover the owner's configured slug/timezone when the URL does not pin a
-  // slug. A failed lookup falls back to the historical 'adrian' default.
+  // Bootstrap the owner's page content + availability (and slug, when the URL
+  // did not pin one). A failed lookup falls back to the historical 'adrian'
+  // default and built-in copy so the page still renders.
   useEffect(() => {
-    if (slug !== null) return;
     let cancelled = false;
     void fetch('/api/book', {credentials: 'omit'})
       .then(async response => {
         if (!response.ok) return null;
-        return (await response.json()) as {slug?: string; timezone?: string};
+        return (await response.json()) as BookingBootstrap;
       })
       .then(data => {
         if (cancelled) return;
-        setDefaultSlug(data?.slug ?? 'adrian');
-        if (data?.timezone) setDefaultTimezone(data.timezone);
-        setSlug(data?.slug ?? 'adrian');
+        if (data) {
+          setPage(data);
+          if (data.timezone) setDefaultTimezone(data.timezone);
+        }
+        const nextSlug = data?.slug && data.slug.trim().length > 0 ? data.slug : 'adrian';
+        setSlug(current => current ?? nextSlug);
+        // If the URL did not pin a date and the first day in the strip is not
+        // bookable (e.g. a weekend with Mon–Fri availability), start on the
+        // first open day instead of an empty one.
+        if (data?.availability && !initial.pinned && !userPickedDayRef.current) {
+          const firstOpen = initial.options.find(option => dayIsOpen(data.availability ?? null, option.key));
+          if (firstOpen && firstOpen.key !== initial.selected) setDay(firstOpen.key);
+        }
       })
       .catch(() => {
-        if (!cancelled) setSlug('adrian');
+        if (!cancelled) setSlug(current => current ?? 'adrian');
       });
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [initial]);
 
   useEffect(() => {
     if (!slug) return;
@@ -190,9 +246,10 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
           `/api/book/${encodeURIComponent(slug)}?${query}`,
           {credentials: 'omit'},
         );
-        const body = (await response.json().catch(() => ({}))) as
-          | DayAvailability
-          | {error?: string; message?: string};
+        const body = (await response.json().catch(() => ({}))) as Partial<DayAvailability> & {
+          error?: string;
+          message?: string;
+        };
         if (cancelled) return;
         if (!response.ok) {
           setAvailability(null);
@@ -205,7 +262,7 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
         }
         const data = body as DayAvailability;
         setAvailability(data);
-        const firstFree = data.slots.find(slot => slot.available);
+        const firstFree = (data.slots ?? []).find(slot => slot.available);
         setSelected(firstFree?.startsAt ?? null);
       } catch {
         if (!cancelled) setError('Could not reach the booking API.');
@@ -217,6 +274,38 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
       cancelled = true;
     };
   }, [slug, day, reload, requestedTimezone]);
+
+  const effectiveAvailability = availability?.availability ?? page?.availability ?? null;
+  const timeZone =
+    availability?.timezone ?? requestedTimezone ?? defaultTimezone ?? page?.timezone ?? APP_TIMEZONE;
+  const content = {
+    title: availability?.title ?? page?.title ?? DEFAULT_BOOKING_TITLE,
+    description: availability?.description ?? page?.description ?? DEFAULT_BOOKING_DESCRIPTION,
+    location: availability?.location ?? page?.location ?? DEFAULT_BOOKING_LOCATION,
+    durationMinutes:
+      availability?.durationMinutes ?? page?.durationMinutes ?? DEFAULT_BOOKING_DURATION_MINUTES,
+  };
+
+  // Keep the document title/meta in sync with the owner's booking page content;
+  // restore the previous values when leaving /booking.
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = content.title;
+    const meta = document.querySelector('meta[name="description"]');
+    const previousMeta = meta?.getAttribute('content') ?? null;
+    const metaText =
+      content.description.trim().length > 0
+        ? content.description.replace(/\s+/g, ' ').trim()
+        : `${content.durationMinutes}-minute ${content.location} call — pick a slot that works for you.`;
+    if (meta) meta.setAttribute('content', metaText);
+    return () => {
+      document.title = previousTitle;
+      if (meta) {
+        if (previousMeta === null) meta.removeAttribute('content');
+        else meta.setAttribute('content', previousMeta);
+      }
+    };
+  }, [content.title, content.description, content.durationMinutes, content.location]);
 
   const selectedSlot = useMemo(
     () => availability?.slots.find(slot => slot.startsAt === selected) ?? null,
@@ -289,13 +378,11 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
 
   const slots = availability?.slots ?? [];
   const freeCount = availability?.freeCount ?? 0;
-  // The timezone the grid is actually rendered in: the owner's setting as the
-  // API reported it, or the link's pinned zone before the first response.
-  const timeZone =
-    availability?.timezone ?? requestedTimezone ?? defaultTimezone ?? APP_TIMEZONE;
-  const bookingPath = `?slug=${encodeURIComponent(availability?.slug ?? slug ?? defaultSlug ?? 'adrian')}${
-    requestedTimezone ? `&tz=${encodeURIComponent(requestedTimezone)}` : ''
-  }`;
+  const dayIndex = weekdayOfKey(day);
+  const dayClosed = availability ? (availability.closed ?? !dayIsOpen(effectiveAvailability, day)) : false;
+  const bookingPath = `?slug=${encodeURIComponent(
+    availability?.slug ?? page?.slug ?? slug ?? 'adrian',
+  )}${requestedTimezone ? `&tz=${encodeURIComponent(requestedTimezone)}` : ''}`;
 
   return (
     <div className="booking">
@@ -313,26 +400,50 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
         </div>
         <div className="brow">
           <div>
-            <div className="btitle">Book a call with Adrian</div>
-            <div className="bsub">30 min · Google Meet · {timeZone}</div>
-            <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 4}}>
+            <div className="btitle" id="booking-title">
+              {content.title}
+            </div>
+            <div className="bsub" id="booking-subtitle">
+              {content.durationMinutes} min · {content.location} · {timeZone}
+            </div>
+            {effectiveAvailability ? (
+              <div className="bavail" id="booking-hours">
+                <Clock size={13} strokeWidth={1.7} aria-hidden />
+                <span>
+                  Bookable {describeHours(effectiveAvailability.dayHours)} · {timeZone}
+                </span>
+              </div>
+            ) : null}
+            {content.description.trim().length > 0 ? (
+              <div className="bdesc" id="booking-description">
+                {content.description.split(/\n\s*\n/).map((paragraph, index) => (
+                  <p key={index}>{paragraph}</p>
+                ))}
+              </div>
+            ) : null}
+            <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 10}}>
               Times shown in {timeZone} · <a href={bookingPath}>link to this booking page</a>
             </div>
             <div className="bsec">Pick a day</div>
             <div className="days">
-              {days.map(option => (
-                <button
-                  key={option.key}
-                  className={day === option.key ? 'on' : ''}
-                  aria-label={dayHeading(option.key)}
-                  onClick={() => {
-                    setDay(option.key);
-                    setSuccess(null);
-                  }}>
-                  <span>{option.month}</span>
-                  <b>{option.day}</b>
-                </button>
-              ))}
+              {days.map(option => {
+                const open = effectiveAvailability ? dayIsOpen(effectiveAvailability, option.key) : true;
+                return (
+                  <button
+                    key={option.key}
+                    className={`${day === option.key ? 'on' : ''}${open ? '' : ' off'}`}
+                    aria-label={`${dayHeading(option.key)}${open ? '' : ' — not available'}`}
+                    title={open ? dayHeading(option.key) : `${dayHeading(option.key)} — not available`}
+                    onClick={() => {
+                      userPickedDayRef.current = true;
+                      setDay(option.key);
+                      setSuccess(null);
+                    }}>
+                    <span>{option.month}</span>
+                    <b>{option.day}</b>
+                  </button>
+                );
+              })}
             </div>
             <div className="bsec">What you get</div>
             <ul
@@ -346,7 +457,7 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
               }}>
               <li style={{display: 'flex', alignItems: 'center', gap: 8}}>
                 <Clock size={15} strokeWidth={1.7} aria-hidden />
-                30-minute intro call
+                {content.durationMinutes}-minute call on {content.location}
               </li>
               <li style={{display: 'flex', alignItems: 'center', gap: 8}}>
                 <CalendarCheck size={15} strokeWidth={1.7} aria-hidden />
@@ -399,6 +510,12 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
                 <div style={{fontSize: 13, fontWeight: 700}}>{dayHeading(day)}</div>
                 {loading ? (
                   <div style={{fontSize: 12, color: 'var(--ink3)', marginTop: 10}}>Loading slots…</div>
+                ) : dayClosed ? (
+                  <div className="bclosed" id="booking-closed">
+                    Not taking bookings on{' '}
+                    {(dayIndex !== null ? WEEKDAY_LONG[dayIndex] : undefined) ?? 'this day'} — pick
+                    another day.
+                  </div>
                 ) : freeCount === 0 ? (
                   <div style={{fontSize: 12, color: 'var(--ink2)', marginTop: 10, lineHeight: 1.6}}>
                     No open slots left on this day — pick another day.

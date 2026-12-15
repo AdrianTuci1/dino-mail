@@ -9,6 +9,45 @@ import {
   attachmentPartsFromMime,
   persistAttachmentParts,
 } from './attachments.js';
+import {FORM_TAG_HEADER, FORM_TOKEN_HEADER} from '../forms/inbox-tag.js';
+import {resolveFormDeliveryTags} from '../forms/delivery-tags.js';
+
+/**
+ * Reads one header from the raw MIME header block: case-insensitive name match,
+ * RFC 5322 folding (continuation lines starting with WSP) unfolded into a single
+ * space, first occurrence wins. Returns null when the header is absent.
+ *
+ * Deliberately does not decode RFC 2047: the `X-DinoMail-Form*` headers are
+ * ASCII tokens/tags written by our own send pipeline (send/mime.ts).
+ */
+function readRawHeader(raw: Buffer, name: string): string | null {
+  // Only the header block is inspected, and only its first 64 KiB: avoids
+  // copying a multi-MB attachment body just to look for form headers.
+  const text = raw.subarray(0, Math.min(raw.length, 64 * 1024)).toString('utf8');
+  const headerEnd = text.search(/\r?\n\r?\n/);
+  const block = headerEnd === -1 ? text : text.slice(0, headerEnd);
+  const wanted = name.toLowerCase();
+  let current: {name: string; value: string} | null = null;
+  const headers: Array<{name: string; value: string}> = [];
+  for (const line of block.split(/\r?\n/)) {
+    if (line.length === 0) continue;
+    if (line[0] === ' ' || line[0] === '\t') {
+      if (current) current.value = `${current.value} ${line.trim()}`.trim();
+      continue;
+    }
+    const colon = line.indexOf(':');
+    if (colon <= 0) {
+      current = null;
+      continue;
+    }
+    current = {name: line.slice(0, colon).trim(), value: line.slice(colon + 1).trim()};
+    headers.push(current);
+  }
+  for (const header of headers) {
+    if (header.name.toLowerCase() === wanted) return header.value;
+  }
+  return null;
+}
 
 function stripHtml(html: string): string {
   return html
@@ -114,6 +153,18 @@ export async function ingestRaw(
   const recipients = (email.to ?? []).map(item => item.address).filter(Boolean);
   if (recipients.length === 0) recipients.push(...envelope);
 
+  // Form notifications: headers are read from the raw MIME (never from the
+  // parsed body) and only trusted when the guard in forms/inbox-tag.ts passes.
+  // A message without `X-DinoMail-Form-Tag` never touches the forms tables.
+  const formTagHeader = readRawHeader(raw, FORM_TAG_HEADER);
+  const formTags =
+    formTagHeader === null
+      ? []
+      : resolveFormDeliveryTags(
+          {tag: formTagHeader, token: readRawHeader(raw, FORM_TOKEN_HEADER)},
+          {accountId: route.accountId, fromAddress: from.address},
+        );
+
   db.prepare(
     `INSERT INTO messages (
        id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
@@ -142,7 +193,9 @@ export async function ingestRaw(
     ] satisfies Array<string | number>),
   );
 
-  storeTags(id, route.accountId, normalizedTags(route.tags));
+  // Plus-addressing tags of the RCPT union with the form categories (`forms` +
+  // the form's inbox category); normalizedTags() normalises + dedupes both.
+  storeTags(id, route.accountId, normalizedTags([...(route.tags ?? []), ...formTags]));
 
   // Content-addressed attachment store: decode each part once and link it to
   // this stored copy. `persistAttachmentParts` swallows per-part failures, and

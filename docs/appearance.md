@@ -2,14 +2,15 @@
 
 DinoMail supports **Light**, **Dark**, **Sand**, **Ocean** and **Midnight** themes
 plus an optional workspace background image, chosen in **Settings → Appearance**
-(`/settings`). Every choice belongs to one mailbox: switching accounts in the
-topbar switches the theme and background with it. The login/setup page always
-uses the original light look.
+(`/settings?view=appearance`; also reachable from `/settings` via the
+Appearance tab — see [`settings.md`](settings.md)). Every choice belongs to
+one mailbox: switching accounts in the topbar switches the theme and background
+with it. The login/setup page always uses the original light look.
 
 - Server: `app/src/server/appearance/**` (mounted in `app/src/server/app.ts`)
 - Client: `app/src/client/appearance-api.ts`, `app/src/client/App.tsx`,
-  `app/src/client/screens/Settings.tsx`, `app/src/client/styles.css`,
-  `app/src/client/BrandMark.tsx`
+  `app/src/client/screens/Settings.tsx`, `app/src/client/settings-extra.css`,
+  `app/src/client/styles.css`, `app/src/client/BrandMark.tsx`
 - Tests: `app/scripts/appearance-smoke.mjs` (API) and
   `app/scripts/appearance-ui-smoke.mjs` (headless Chrome + screenshots)
 - Screenshots: `docs/screens/appearance.png`, `dark-mail.png`,
@@ -17,7 +18,7 @@ uses the original light look.
 
 ## What the user sees
 
-**Settings → Appearance** (between Profile and Sender identity):
+**Settings → Appearance** (its own view at `/settings?view=appearance`):
 
 1. Five theme cards with a miniature swatch, name, description and a radio
    selection (arrow keys move the selection). Clicking a card previews the theme
@@ -32,9 +33,9 @@ uses the original light look.
    saved, e.g. `Appearance saved: Dark with a background image for
    adrian@mail.staticlabs.ro. Switching accounts switches the appearance.`
 
-Nothing is persisted until **Save**; leaving Settings with an unsaved preview
-restores the saved appearance. The topbar avatar menu and the command palette
-keep working unchanged.
+Nothing is persisted until **Save**; leaving the Appearance view (or Settings)
+with an unsaved preview restores the saved appearance and discards the drafts.
+The topbar avatar menu and the command palette keep working unchanged.
 
 - **Login/setup** (`/` when signed out, `?invite=`, `?reset=`) is always light
   with the dark brand mark and no background.
@@ -408,7 +409,8 @@ Chrome (1440×900). 142 checks cover:
 
 - fresh login page (no session, no cache) is light, no background, dark brand
   mark 26×26; favicon + public mark unchanged;
-- Settings → Appearance: 5 cards, radio semantics + Arrow-key selection/focus,
+- Settings → Appearance (`/settings?view=appearance`): 5 cards, radio semantics
+  + Arrow-key selection/focus,
   descriptions,
   swatches, per-mailbox note, empty background state, 35% default, Save/live
   preview semantics; live preview not persisted before Save;
@@ -439,7 +441,7 @@ Chrome and no screenshots.
 
 | File | Shows |
 | --- | --- |
-| [`appearance.png`](screens/appearance.png) | Settings → Appearance (light): theme cards, background controls, opacity, Save |
+| [`appearance.png`](screens/appearance.png) | Settings → Appearance view (`/settings?view=appearance`, light): theme cards, background controls, opacity, Save |
 | [`dark-mail.png`](screens/dark-mail.png) | Mail list + reader in Dark (BrandMark light, dark cards/panels) |
 | [`dark-calendar.png`](screens/dark-calendar.png) | Calendar month + upcoming rail in Dark |
 | [`dark-admin.png`](screens/dark-admin.png) | Admin mailboxes table + drawer in Dark |

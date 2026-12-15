@@ -49,7 +49,8 @@ and only control the app: what the UI shows and which `/api/*` routes answer.
   changes.
 - **Invite** stays for other accounts (first password); **Disable/Enable**
   covers the lifecycle. The same result dialog is used by the Invite / Reset
-  password buttons in the Admin → Mailboxes drawer.
+  password buttons on each mailbox's separate detail view (**Admin → Mailboxes →
+  open a mailbox**, `/admin?mailbox=<id>`).
 - **Switch** changes the acting mailbox (`POST /api/mail/account`, the same
   endpoint as the topbar switcher) and opens `/mail`; the acting account carries
   a `current` badge. `owner`/`admin` may switch to any enabled mailbox, a
@@ -60,3 +61,28 @@ and only control the app: what the UI shows and which `/api/*` routes answer.
   browser already has a session (e.g. an admin opening the reset link for
   their own account); redeeming it replaces the password and signs that
   account in.
+
+## Mailbox detail view
+
+`Admin → Mailboxes` (`/admin`) is a full-width list; opening a row goes to a
+separate view at `/admin?mailbox=<id>` (with **← Back to Mailboxes**), not a
+right-hand side panel. The detail view owns every per-mailbox action, so it is
+always clear which mailbox an action applies to:
+
+- **Open mailbox / Switch to this mailbox** makes that mailbox the acting
+  account and opens `/mail` (same API as the topbar switcher; disabled
+  mailboxes cannot be opened).
+- **Invite** / **Reset password** generate the one-time link described above;
+  they are disabled while the mailbox is disabled.
+- **Enable / Disable mailbox** toggles sign-in and delivery without deleting
+  anything. **Delete mailbox** opens a confirmation that explains the soft
+  delete (disabled, all messages kept, re-enable later); cancelling keeps the
+  mailbox, confirming returns to the list with the row marked disabled.
+- For **shared** mailboxes, the **Sharing &amp; access** card holds the access
+  grants (`GET/POST/DELETE /api/admin/accounts/:id/access`): grant a member or
+  viewer `read` / `read + write` / `manage`, account-wide or scoped to one
+  folder, change the permission inline, or revoke it. Only `member`/`viewer`
+  accounts are offered as candidates — owner/admins already have full access.
+- The detail view never points at "manage in Settings": settings for your own
+  account (password, profile, signature, appearance) remain in Settings, and the
+  Accounts page keeps the `manage in Settings` shortcut for the self row.

@@ -13,6 +13,10 @@ A static site (e.g. `staticlabs.ro/contact`) posts to a public endpoint such as
    Apple Mail answers the visitor, and
 5. surfaces the submission in **Admin → Forms → Submissions**, where you can read
    it and send a reply email from the UI.
+6. files each notification under **Mail → Categories** as `forms` + the form's
+   own **inbox category** (default `form-<public token>`, e.g. `form-contact`),
+   so one form's notifications can be read separately from the rest of the
+   Inbox without any rule or filter setup.
 
 There is intentionally **no public hosted form page** (`/f/<token>`) yet: the
 site owns the form markup and posts to the endpoint. A copy-ready embed snippet
@@ -21,6 +25,8 @@ is shown in the editor.
 ![Admin → Forms](screens/forms.png)
 
 ![Submission detail + reply](screens/forms-submission.png)
+
+![Mail → Categories filtered by form-contact](screens/forms-categories.png)
 
 *Implementation: [`app/src/server/forms/**`](../app/src/server/forms/) (server),
 [`app/src/client/screens/Forms.tsx`](../app/src/client/screens/Forms.tsx) +
@@ -45,6 +51,7 @@ CREATE TABLE forms (
   allowed_origins TEXT NOT NULL DEFAULT '', -- newline-separated scheme://host[:port] or "*"
   success_redirect TEXT,             -- http(s) URL or NULL
   email_field TEXT NOT NULL DEFAULT 'email',
+  inbox_tag TEXT,                    -- notification category; NULL -> form-<token>, '' = disabled
   active INTEGER NOT NULL DEFAULT 1,
   store_submissions INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
@@ -67,6 +74,15 @@ CREATE TABLE form_submissions (
 );
 ```
 
+- **`inbox_tag` migration.** Existing installs get the column lazily
+  (`ALTER TABLE forms ADD COLUMN inbox_tag TEXT`, same pattern as
+  `messages.body_html`) and every row with `NULL` is backfilled on first use
+  with `form-<public_token>` normalised as a category (`contact` →
+  `form-contact`), so the live form gets `form-contact` on deploy without a
+  manual migration. An explicit `''` means "auto-tagging disabled" and is never
+  overwritten by the backfill. `effectiveInboxTag()` also falls back to the
+  derived default when a row is still `NULL`, so even a read before the backfill
+  sees the right category.
 - **Ownership / scoping.** Forms and submissions belong to the **acting account**
   (`morrow_account` switch cookie, resolved by `actingAccount`). Every admin
   query is scoped by `account_id`; another account's ids answer 404 exactly like
@@ -271,6 +287,7 @@ Create the form in **Admin → Forms → New form** (or the admin API) with:
 | Allowed origins | `https://staticlabs.ro` and `https://www.staticlabs.ro` (one per line) |
 | Success redirect | optional; e.g. `https://staticlabs.ro/contact` (ignored for JSON requests) |
 | Email field | `email` |
+| Inbox category | `form-contact` (default `form-<public token>`) |
 | Active / Store submissions | on |
 
 A local development origin such as `http://localhost:5174` can be added to the
@@ -282,7 +299,10 @@ fields are kept in the submission and listed in the notification (`Name`,
 Admin → Forms as *Contact staticlabs.ro* (`public_token` = `contact`, recipient
 `hello@staticlabs.ro`, allowed origins `https://staticlabs.ro` +
 `https://www.staticlabs.ro`, success redirect `https://staticlabs.ro/contact`,
-email field `email`, active + store on). The reworked React site
+email field `email`, active + store on, inbox category `form-contact` —
+backfilled lazily on first use after this feature's deploy; see
+[Production steps for the live `contact` form](#production-steps-for-the-live-contact-form)).
+The reworked React site
 (`staticaugust/lonai`, route `/contact`) already posts exactly this payload;
 the old live staticlabs.ro build still posts to `/api/contact`, so the live site
 needs the new build deployed before the browser form works in production. The
@@ -311,6 +331,9 @@ not change From or the footer.
 | To | `form.recipient_address` |
 | Reply-To | visitor email (normalised) |
 | Subject | `New form submission: <form name> — <visitor email>` |
+| `X-DinoMail-Form-Tag` | effective inbox category (e.g. `form-contact`); omitted when tagging is disabled |
+| `X-DinoMail-Form` | form `public_token` (guard: which form sent the notification) |
+| `X-DinoMail-Form-Group` | always `forms` (aggregate category; informational) |
 | Body | text part + HTML part (HTML lets the branding footer render) |
 
 Text body example (from `scripts/forms-smoke.mjs`):
@@ -344,7 +367,7 @@ part is an inline-styled summary table (values HTML-escaped, newlines → `<br>`
 followed by the metadata line and reply hint; `sendMail` appends the branded
 `<div data-dino-mail-signature>` footer.
 
-## Reply-To in the send pipeline
+## Reply-To and custom headers in the send pipeline
 
 `Outgoing` (`server/mail/send/index.ts`) gained an optional `replyTo?: string`:
 
@@ -358,6 +381,225 @@ Every existing caller (composer, Agent API send/reply, Apple Mail submission,
 calendar invites, test send) is unchanged: no `replyTo` → no `Reply-To` header
 and no payload field. The forms notification is the only caller that sets it.
 The HTML/plain footer applied by `prepareOutgoing` is unaffected.
+
+### Custom headers (`Outgoing.headers`)
+
+`Outgoing` also gained `headers?: Record<string, string>`. It is additive and
+off by default: callers that omit it send byte-for-byte what they sent before.
+When present it travels on every path:
+
+| Path | How `headers` travels |
+| --- | --- |
+| Resend | `headers` object in the `POST /emails` JSON payload (omitted when empty) |
+| nodemailer (SMTP relay) | `headers` message option (omitted when empty) |
+| Stored Sent raw MIME | real `Name: value` header lines, after the standard headers (and before `MIME-Version`), so IMAP/Apple Mail read them back |
+
+`sanitizeCustomHeaders()` (`send/mime.ts`) runs before every path, so a value
+can never inject or override headers:
+
+- names must be RFC 5322 field names (`[A-Za-z0-9!#$%&'*+\-.^_`{|}~]+`, ≤ 78
+  chars); invalid names are dropped;
+- reserved headers owned by the pipeline (`From`, `Sender`, `To`, `Cc`, `Bcc`,
+  `Subject`, `Reply-To`, `Message-ID`, `In-Reply-To`, `References`, `Date`,
+  `MIME-Version`, `Content-*`, `Return-Path`, `Received`, `DKIM-Signature`) are
+  dropped, so a custom header can never rewrite the envelope/threading;
+- CR/LF/TAB in values is flattened to spaces (header injection is impossible),
+  values are capped at 1000 chars, empty values are dropped;
+- duplicates are case-insensitive, first wins; at most 20 custom headers.
+
+Only the forms notification sets `headers` today. The guards and the ingest side
+are described in [Separate inbox / categories](#separate-inbox--categories).
+
+## Separate inbox / categories
+
+Form notifications are ordinary emails delivered to the form's recipient, so
+they used to land mixed into that account's Inbox. Each form now has an **inbox
+category** (`inbox_tag`): notifications are tagged under **Mail → Categories**
+with
+
+1. **`forms`** — the aggregate category for every form notification, and
+2. **`inbox_tag`** — the form's own category, e.g. `form-contact`.
+
+The sidebar (Mail → Categories) therefore shows both "all form mail" (`forms`)
+and one entry per form (`form-contact`, `form-support`, …). Clicking a category
+filters the list to only the messages carrying it — no rules, filters or folders
+to configure. Categories are the same `message_tags` rows used by plus
+addressing (`you+news@host` → `news`) and manual categories, so they also appear
+as IMAP keywords and can be removed with the existing category UI/API.
+
+### Default and configuration
+
+- **Default:** `form-<public_token>`, normalised like any category (lowercase,
+  `[a-z0-9._-]`, max 32 chars). `contact` → `form-contact`. A random 32-char
+  token becomes `form-<first 27 chars>` (still unique in practice).
+- **Editable:** `inbox_tag` in the Forms editor ("Inbox category") and in the
+  admin API (`POST`/`PATCH /api/admin/forms`). Accepted input is normalised
+  (`Form-Draft!` → `form-draft`); longer than 32 chars or no valid character →
+  `400 invalid_inbox_tag`. Two forms may share a category on purpose (e.g. all
+  forms on one site under `website`); they still also carry `forms`.
+- **Disable tagging:** set `inbox_tag` to `""` (clear the field and save an
+  existing form). Notifications then omit `X-DinoMail-Form-Tag` and ingest adds
+  no category. On **create**, an omitted `inbox_tag` (or an empty UI field)
+  derives `form-<token>`; send `""` explicitly to create a disabled form via the
+  API.
+- **Rotating the token** keeps the stored `inbox_tag` (the category does not
+  silently change).
+- **Migration:** the column is added lazily and existing rows are backfilled
+  with `form-<token>`; the "Tag existing notifications" button (below) files
+  notifications that were delivered before the deploy.
+
+### Notification headers and the ingest guard
+
+The notification sets three custom headers via `Outgoing.headers`:
+
+| Header | Value | Purpose |
+| --- | --- | --- |
+| `X-DinoMail-Form-Tag` | the form's effective `inbox_tag` (omitted when disabled) | tells ingest this is a tagged form notification and which category it belongs to |
+| `X-DinoMail-Form` | the form's `public_token` | identifies the form for the guard |
+| `X-DinoMail-Form-Group` | `forms` | aggregate category name (informational; ingest always uses `forms`) |
+
+On the inbound side, `mail/ingest.ts` reads those headers from the **raw MIME**
+header block (case-insensitive names, RFC 5322 folding unfolded, first
+occurrence; it does not decode RFC 2047 because our own pipeline writes ASCII)
+and, only when `X-DinoMail-Form-Tag` is present, asks
+`forms/delivery-tags.ts` → `resolveFormDeliveryTags()`. The tags are applied to
+the stored copy's `message_tags` rows alongside any plus-addressing tags of the
+RCPT (deduped).
+
+**Guard — all of these must hold, otherwise the message is stored untagged:**
+
+1. `X-DinoMail-Form-Tag` normalises to a non-empty category;
+2. `X-DinoMail-Form` names an **existing form** (`public_token` exact match);
+3. the header tag **equals the form's currently configured `inbox_tag`**
+   (tampered/stale tag headers are ignored — the applied category always comes
+   from the form row, never from the header);
+4. the form's `recipient_address` **resolves to the account the copy is
+   delivered to** (`resolveRecipient()`): account address, exact alias, or
+   catch-all route. External recipients never resolve, so their notifications
+   are never tagged even if delivered locally;
+5. the message's **From address equals the form owner account's email** (the
+   identity `sendMail` uses for notifications).
+
+When the guard passes, the delivered copy gets `forms` + the form's
+`inbox_tag` (deduped when the tag is `forms`). When it fails — missing header,
+plain mail, forged/tampered header, unknown token, external form recipient,
+disabled tagging, wrong sender — nothing changes and the message is stored like
+any other mail. Messages without `X-DinoMail-Form-Tag` never touch the forms
+tables.
+
+**Spoofing limitation (honest):** this guard is header/DB based, not
+cryptographic. Our inbound SMTP listener does not verify SPF/DKIM/DMARC. An
+attacker who can send mail that *passes as the form owner's From address* and
+forges both `X-DinoMail-Form` (a public token, visible in the site's HTML) and
+the matching `X-DinoMail-Form-Tag` could make a message appear under that form's
+category in the owner's Inbox. The worst outcome is a wrong category label on an
+already-delivered message (no data exposure, no deletion, no reply): categories
+only filter the owner's own mailbox. Real protection is the MTA's SPF/DKIM/DMARC
+checks on the From domain (Resend signs outbound notifications), plus the fact
+that the tag must match the form configuration. Removing a bogus category is
+the existing `DELETE /api/mail/tags/:tag` (or the chip × in the reader).
+
+**Provider survival:** Resend supports custom `headers`, nodemailer sends them,
+and the stored Sent copy keeps them; the loopback test in `forms-smoke.mjs`
+delivers the notification raw MIME through the real local SMTP listener and
+asserts the headers and `message_tags` survive end to end. If a provider ever
+stripped custom headers, ingest would simply add no tags (the message still
+arrives) — the "Tag existing notifications" action below is the fallback: it
+re-files already-delivered notifications by sender + subject, without needing
+the headers. (There is no automatic re-tag on read; run the button or
+`tag-existing`.)
+
+### Tagging existing notifications
+
+Notifications delivered before the deploy (or through a provider that stripped
+the headers) can be filed retroactively from **Admin → Forms → Tag existing
+notifications**, or:
+
+```
+POST /api/admin/forms/:id/tag-existing
+```
+
+It scans the **recipient account's** mailboxes (all folders except Sent and
+Drafts) for messages where
+
+- `from_email` = the form owner account's email (what `sendMail` uses for
+  notifications), **and**
+- the subject starts with `New form submission: <form name> — ` **or** the raw
+  MIME carries `X-DinoMail-Form: <public_token>` (for notifications of a form
+  that was renamed after they were sent).
+
+Every match gets `forms` + the form's current `inbox_tag` via
+`INSERT OR IGNORE INTO message_tags` (and IMAP CONDSTORE modseq is bumped). The
+response reports `matched` (all matching messages, already-tagged included) and
+`tagged` (messages that gained at least one new row), so the action is
+**idempotent**: a second call answers `tagged: 0` and changes nothing.
+
+```json
+{"ok": true, "tagged": 2, "matched": 4, "tags": ["forms", "form-contact"],
+ "inbox_tag": "form-contact", "account": "adrian@mail.staticlabs.ro", "reason": null}
+```
+
+No-op cases still answer `200 ok: true` with `tagged: 0`, `matched: 0` and a
+`reason`:
+
+- `"external_recipient"` — the recipient is an external address, so there is no
+  local mailbox to scan (`account: null`); the form's notifications are still
+  sent with the headers, but nothing local is tagged;
+- `"inbox_tag_disabled"` — the form has `inbox_tag: ""`; set a category first
+  (the button then searches by sender + subject).
+
+Unknown/foreign forms answer `404 not_found`; missing session `401`.
+
+### UI
+
+- **Forms list:** each row shows the form's category badge (e.g. `form-contact`,
+  or `no category` when disabled) next to the hint **Mail → Categories**.
+- **Form editor:** a new **Inbox category** field (below Recipient) with the
+  normalisation rules and the `forms` + per-form category explanation.
+- **Actions:** **Tag existing notifications** next to Save changes; the notice
+  reports how many notifications were newly tagged, that they were already
+  tagged (idempotent), that none matched, that the recipient is external, or
+  that tagging is disabled.
+- **Reading:** Mail → Categories (sidebar) lists `forms` and each form's
+  category with counts/unread; clicking one filters the list to just that
+  form's notifications (plus-addressing and manual categories are unchanged).
+
+### Production steps for the live `contact` form
+
+1. Deploy this tree (lead does the deploy). On the first Forms request the
+   `forms.inbox_tag` column is added and the existing `contact` row is
+   backfilled with `form-contact`; no manual SQL is needed. Verify:
+   `GET /api/admin/forms` → the form has `"inbox_tag": "form-contact"`.
+2. Either submit the live form (or wait for the next real submission) and check
+   the notification in the **recipient account's** Inbox (the categories belong
+   to the account that receives the notification: for `hello@staticlabs.ro` the
+   Mail → Categories sidebar of that account; owner/admin can switch accounts to
+   see it) → **Mail → Categories** shows `forms` and `form-contact`; clicking
+   `form-contact` filters to it. Inspect the raw message headers if needed:
+   `X-DinoMail-Form-Tag: form-contact`, `X-DinoMail-Form: contact`,
+   `X-DinoMail-Form-Group: forms`.
+3. Tag the notifications that were already in the inbox before the deploy:
+   Admin → Forms → select **Contact staticlabs.ro** → **Tag existing
+   notifications** (or `POST /api/admin/forms/<id>/tag-existing` with the admin
+   session). Expect `matched` = every notification of that form currently in
+   the inbox (e.g. 3) and `tagged` = how many were not yet tagged; a second
+   call answers `tagged: 0` (idempotent).
+4. Verify **Mail → Categories** lists `forms` + `form-contact`, and
+   `GET /api/mail/list?folder=inbox&tag=form-contact` returns exactly the
+   contact notifications.
+5. To change the category later (e.g. `website-contact`), edit **Inbox
+   category** and Save: new notifications use the new category; click **Tag
+   existing notifications** again to add the new category to the old ones (the
+   old `form-contact` tag is not removed automatically — remove it from Mail →
+   Categories or the reader chip if you want a clean rename).
+
+Notes: the contact form's recipient must be a local account/alias for tagging
+to apply (an external recipient gets the headers but nothing local);
+`hello@staticlabs.ro` resolves via the owner account/alias in production and in
+the tests. If the form is renamed, notifications sent before the rename are
+matched by the `X-DinoMail-Form` token header (new ones) or keep their old
+subject; re-running `tag-existing` after a rename only finds messages with the
+new subject prefix or the token header.
 
 ## Admin API
 
@@ -373,6 +615,7 @@ POST   /api/admin/forms
 PATCH  /api/admin/forms/:id
 DELETE /api/admin/forms/:id
 POST   /api/admin/forms/:id/rotate-token
+POST   /api/admin/forms/:id/tag-existing
 ```
 
 `GET` → `200`:
@@ -388,6 +631,7 @@ POST   /api/admin/forms/:id/rotate-token
     "allowed_origins": ["https://staticlabs.ro", "https://www.staticlabs.ro"],
     "success_redirect": "https://staticlabs.ro/thanks",
     "email_field": "email",
+    "inbox_tag": "form-contact",
     "active": true,
     "store_submissions": true,
     "created_at": 1797367657063,
@@ -410,6 +654,7 @@ shows `${location.origin}/api/forms/<token>`.
   "allowed_origins": ["https://staticlabs.ro", "https://www.staticlabs.ro"],
   "success_redirect": "https://staticlabs.ro/thanks",
   "email_field": "email",
+  "inbox_tag": "form-contact",
   "active": true,
   "store_submissions": true,
   "public_token": "contact"
@@ -422,6 +667,9 @@ shows `${location.origin}/api/forms/<token>`.
   `allowed_origins` optional (array or comma/newline string, ≤ 20, bare origins
   or `*`); `success_redirect` optional http(s) URL or `null`; `email_field`
   optional simple key (`[A-Za-z][A-Za-z0-9_-]{0,63}`, default `email`);
+  `inbox_tag` optional string: normalised category for notifications (`''` =
+  disabled; omitted = `form-<public token>`); see
+  [Separate inbox / categories](#separate-inbox--categories);
   `active` / `store_submissions` booleans (default `true`).
 - `public_token` (alias `slug`) optional: custom token validated as
   `^[a-z0-9][a-z0-9-]{1,40}$` and checked for uniqueness; duplicate → `409
@@ -432,8 +680,9 @@ shows `${location.origin}/api/forms/<token>`.
 
 `PATCH /:id` — any subset of the writable fields except `public_token` (token
 changes go through rotate). Validation errors: `invalid_name`, `invalid_recipient`,
-`invalid_origins`, `invalid_redirect`, `invalid_email_field`, `invalid_active`,
-`invalid_store_submissions`. → `200 {"item": <FormView>}`.
+`invalid_origins`, `invalid_redirect`, `invalid_email_field`, `invalid_inbox_tag`,
+`invalid_active`, `invalid_store_submissions`. → `200 {"item": <FormView>}`.
+`inbox_tag: ""` disables auto-tagging; omitting it leaves the category unchanged.
 
 `DELETE /:id` — deletes the form and cascades its submissions. →
 `200 {"ok":true,"deleted":"<id>"}`; `404` when unknown/foreign.
@@ -441,6 +690,21 @@ changes go through rotate). Validation errors: `invalid_name`, `invalid_recipien
 `POST /:id/rotate-token` — replaces the token with a fresh random 32-char token
 (the old endpoint stops working immediately; the custom slug is not restored
 automatically). → `200 {"item": <FormView>}`.
+
+`POST /:id/tag-existing` — tags the notifications already in the recipient's
+mailbox with `forms` + the form's current `inbox_tag`; idempotent. Response:
+
+```json
+{"ok": true, "tagged": 2, "matched": 4, "tags": ["forms", "form-contact"],
+ "inbox_tag": "form-contact", "account": "adrian@mail.staticlabs.ro", "reason": null}
+```
+
+`tagged` counts messages that gained at least one category; `matched` counts
+every matching message (already-tagged included). No-ops answer `200` with
+`tagged: 0`, `matched: 0` and `reason: "external_recipient"` (external
+recipient, `account: null`) or `"inbox_tag_disabled"`. Unknown/foreign forms →
+`404 not_found`. Matching rules and idempotency: see
+[Tagging existing notifications](#tagging-existing-notifications).
 
 ### Recipient suggestions
 
@@ -648,15 +912,21 @@ Mailboxes, `/admin/domains` and `/admin/accounts` are unchanged.
 
 - **Tabs.** `Forms` / `Submissions` (unread count badge).
 - **Forms tab.** Rows: name + `/api/forms/<token>` path, recipient, submissions
-  count/unread, active/inactive badge. Selecting a row opens the editor panel on
-  the right:
+  count/unread, active/inactive badge, and the form's inbox-category badge
+  (`form-contact`, or `no category`) with a **Mail → Categories** hint.
+  Selecting a row opens the editor panel on the right:
   - name, recipient (input with a datalist of selectable accounts/aliases; any
-    external address can be typed), allowed origins textarea (one per line),
-    success redirect, email field, Active and Store submissions checkboxes;
+    external address can be typed), **Inbox category** (the category
+    notifications are filed under: `forms` + this tag; empty on a new form uses
+    `form-<public token>`, clearing it on a saved form disables tagging),
+    allowed origins textarea (one per line), success redirect, email field,
+    Active and Store submissions checkboxes;
   - **New form** also offers an optional Public token field (e.g. `press`) and
     defaults the recipient to the first selectable suggestion;
-  - **Save changes** / **Create form**, **Delete** (two-step: Delete → Confirm
-    delete, warning that submissions are removed), **Rotate token**;
+  - **Save changes** / **Create form**, **Tag existing notifications** (files
+    older notifications under `forms` + the form category; idempotent; reports
+    external recipients / disabled category), **Delete** (two-step: Delete →
+    Confirm delete, warning that submissions are removed), **Rotate token**;
   - for saved forms: **Public endpoint** (`${location.origin}/api/forms/<token>`)
     with Copy, and **Embed snippet** with Copy (posts urlencoded, hidden
     `_gotcha`, configured email field);
@@ -707,17 +977,46 @@ also unit-checks both rate-limit windows with a synthetic clock (5/min and
 20/hour, `Retry-After`, denied attempts not recorded) and the `Reply-To` header
 formatter (plain, folded list, non-ASCII RFC 2047, CRLF flattening).
 
-`forms-ui-smoke.mjs` drives `/admin/forms`: nav/list/editor, datalist, copy
-endpoint, create with custom token `press`, edit + store toggle, rotate (old
-token 404), two-step delete, submissions list/unread dots/filter, auto-read on
-open, prefill + disabled Send, reply typed above the quote → Replied state +
-Sent copy checks, `/admin`, `/admin/domains`, `/admin/accounts`, `/mail`
-back-compat, command palette, and 1280/1440 layout. Screenshots:
-`docs/screens/forms.png`, `docs/screens/forms-submission.png`,
-`docs/screens/forms-replied.png`.
+Inbox categories are covered end to end as well: default `form-<token>` for
+custom and random tokens; `inbox_tag` create/PATCH normalisation (`Form-Draft!`
+→ `form-draft`), `invalid_inbox_tag` (non-string, > 32 chars, symbol-only),
+`""` disabling and omission keeping the value; notification headers
+(`X-DinoMail-Form-Tag` / `X-DinoMail-Form` / `X-DinoMail-Form-Group`);
+`sanitizeCustomHeaders` (reserved names refused, CRLF flattened, duplicates
+dropped, value cap) and custom headers on the SMTP wire, in the Resend payload
+and in the stored Sent raw MIME; loopback delivery of the real notification raw
+MIME through the local SMTP listener (contact + alias `support@` recipients)
+producing `message_tags` `forms` + `form-contact` / `form-support`, folded and
+lowercase headers, plain mail, disabled tagging, external-recipient form,
+forged sender, tampered tag header, missing/unknown token; `GET /api/mail/tags`
+counts, `GET /api/mail/list?folder=inbox&tag=form-contact|forms|form-support`
+filtering, and a non-notification reply carrying no `X-DinoMail-*` headers;
+`tag-existing` tagging old-style notifications (matched/tagged counts, subject +
+sender matching, same-subject wrong-sender decoy untouched, Sent copies never
+tagged, alias recipient resolution, external/disabled no-ops, 401/404,
+idempotent second call); and a legacy-DB child that creates a pre-migration
+`forms` table without `inbox_tag` and proves the lazy `ALTER TABLE` + backfill
+to `form-contact`.
 
-Regression smokes to run alongside: `branding-smoke.mjs` (composer/agent/calendar
-branding still passes with `replyTo` absent), `submission-tls-smoke.mjs`,
+`forms-ui-smoke.mjs` drives `/admin/forms`: nav/list/editor, datalist, copy
+endpoint, Inbox category field + list tag badge, create with custom token
+`press` (default `form-press`), edit + store toggle, invalid-category error,
+save `press-media`, **Tag existing notifications** (2 old contact notifications
+tagged, second click idempotent, external recipient no-op, local no-match),
+`/mail` Categories sidebar + clicking `form-contact` filtering to only contact
+notifications, rotate (old token 404, category kept), two-step delete,
+submissions list/unread dots/filter, auto-read on open, prefill + disabled Send,
+reply typed above the quote → Replied state + Sent copy checks, `/admin`,
+`/admin/domains`, `/admin/accounts`, `/mail` back-compat, command palette, and
+1280/1440 layout. Screenshots: `docs/screens/forms.png` (editor with Inbox
+category), `docs/screens/forms-submission.png`, `docs/screens/forms-replied.png`,
+`docs/screens/forms-categories.png` (Mail → Categories filtered by
+`form-contact`).
+
+Regression smokes to run alongside: `tags-smoke.mjs`, `tags-manual-smoke.mjs`,
+`tag-ui-smoke.mjs` (categories, filtering, manual chips), `imap-smoke.mjs`
+(keywords), `branding-smoke.mjs` (composer/agent/calendar branding still passes
+with `replyTo`/`headers` absent), `submission-tls-smoke.mjs`,
 `calendar-invites-smoke.mjs`.
 
 ## Gaps and limitations
@@ -769,6 +1068,38 @@ branding still passes with `replyTo` absent), `submission-tls-smoke.mjs`,
   delete the old one). PATCH ignores `public_token`/`slug`.
 - **`replyTo` is pipeline-only.** The composer and Agent API do not expose a
   Reply-To field; only the forms notification sets it.
+- **Categories are capped at 32 chars and share one namespace.** `inbox_tag`
+  uses `normalizeTag` (`[a-z0-9._-]`, max 32) like every other category, so a
+  random-token default is `form-<first 27 chars>` and categories are global per
+  account: a user's `forms`/`form-contact` categories could collide with
+  plus-addressing or manual categories named the same (they are the same rows).
+  Two forms can share one category intentionally. Tagging only applies to
+  **local** recipients; external recipients get the headers but nothing is
+  tagged locally.
+- **Tagging is header/DB guarded, not cryptographic.** Ingest trusts
+  `X-DinoMail-Form*` only when the token names an existing form, the tag matches
+  the form's configuration, the form recipient resolves to the delivered
+  account and From equals the form owner account — but the inbound SMTP listener
+  does not verify SPF/DKIM/DMARC, so a sender able to forge the owner's From and
+  headers could add a mislabel to the owner's own inbox (see
+  [Spoofing limitation](#notification-headers-and-the-ingest-guard)). Run
+  SPF/DKIM/DMARC on the sender domain (Resend does this in production).
+- **No automatic retro-tagging.** Notifications delivered before the feature (or
+  through a provider that strips custom headers) are not re-tagged on read; run
+  **Tag existing notifications** / `POST /api/admin/forms/:id/tag-existing`.
+  Matching uses the owner's From + the current form name subject prefix (or the
+  token header); after a form rename, older notifications sent without headers
+  keep the old subject and are not matched by the new name.
+- **Changing the category does not move/retag old mail automatically.** New
+  notifications use the new category; `tag-existing` adds the new category to
+  old notifications (old category rows stay until removed via Mail → Categories
+  or the reader chip). Rotating a token keeps the stored category.
+- **No per-form folder or separate "Inbox" view.** Categories are tags on the
+  recipient's Inbox messages (the same mechanism as plus-addressing categories),
+  not a real mailbox: the messages still live in the recipient's Inbox, appear
+  in the unfiltered list and count towards Inbox unread counts. IMAP clients see
+  them as keywords (`$forms`, `$form-contact` style tag atoms) via the existing
+  keyword layer.
 - **Forms are per acting account**, gated by `admin.access`; shared-mailbox
   grants (`mailbox_access`) do not extend Forms access to members/viewers.
 - **No per-domain/site management** beyond the form's own allow-list; the live

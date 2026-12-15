@@ -1,5 +1,6 @@
-import {useCallback, useEffect, useState, type CSSProperties} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Ban,
   CheckCircle2,
@@ -20,6 +21,7 @@ import {
   type AccountLink,
   type AccountSummary,
 } from '../settings-api';
+import '../admin-extra.css';
 
 /**
  * Admin → Accounts.
@@ -39,15 +41,11 @@ import {
  *   - **Invite** — for other accounts (first password); **Disable/Enable** —
  *     owner/admin lifecycle.
  *
- * Visual language is copied from screens/Admin.tsx: `.admin` page, `.chips`
- * filters, `.mtable`/`.mhead`/`.mrow2` flat rows, no cards. The reset/invite
- * result is the same `AccountLinkModal` used by the Mailboxes drawer.
+ * Layout follows the rest of Admin (admin-extra.css): the same header pattern
+ * with a one-line subtitle, filter chips with counts + a summary line, and the
+ * flat `.mtable` rows (which stack into cards on phones). The reset/invite
+ * result is the same `AccountLinkModal` used by the mailbox detail view.
  */
-
-/** One grid template for header and rows so the columns always line up. */
-const COLS = 'minmax(190px,1.6fr) minmax(100px,1fr) .55fr .55fr minmax(90px,.8fr) .6fr minmax(300px,auto)';
-
-const ACTION: CSSProperties = {height: 24, padding: '0 7px', fontSize: 11};
 
 type Filter = 'all' | 'personal' | 'shared' | 'disabled';
 
@@ -80,10 +78,6 @@ function matchesFilter(account: AccountSummary, filter: Filter): boolean {
 
 function roleBadge(role: string): string {
   return role === 'owner' || role === 'admin' ? 'badge info' : 'badge';
-}
-
-function errorBadgeStyle(tone: Notice['tone']): CSSProperties | undefined {
-  return tone === 'error' ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined;
 }
 
 /**
@@ -190,7 +184,9 @@ export function AccountsAdminScreen() {
     }
     setNotice({
       tone: 'ok',
-      text: `${account.email} ${account.disabled ? 'enabled' : 'disabled'}.`,
+      text: account.disabled
+        ? `${account.email} enabled — it can sign in and receive mail again.`
+        : `${account.email} disabled — it can no longer sign in or receive mail. Messages are kept.`,
     });
     notifyAccountsChanged();
     await reload();
@@ -198,232 +194,295 @@ export function AccountsAdminScreen() {
 
   const all = accounts ?? [];
   const visible = all.filter(account => matchesFilter(account, filter));
+  const disabledCount = all.filter(account => account.disabled).length;
+  const sharedCount = all.filter(account => account.roleType === 'shared').length;
   const inviteBusy = busy?.kind === 'invite' ? busy.id : null;
   const resetBusy = busy?.kind === 'reset' ? busy.id : null;
   const disableBusy = busy?.kind === 'disable' ? busy.id : null;
   const switchBusy = busy?.kind === 'switch' ? busy.id : null;
+  const loading = accounts === null;
+
+  /** Same notice strip as Mailboxes / Domains (admin-extra.css `.ax-notice`). */
+  const noticeBanner =
+    notice !== null ? (
+      <div
+        className={`ax-notice ${notice.tone}`}
+        data-notice={notice.tone}
+        role={notice.tone === 'error' ? 'alert' : 'status'}>
+        <span className="ax-notice-text">{notice.text}</span>
+      </div>
+    ) : null;
 
   return (
-    <div className="admin">
-      <div className="adminhead">
-        <h1>Accounts</h1>
-        <span className="count">{all.length}</span>
-        <div className="spacer" />
-        <button className="btn secondary sm" onClick={() => void reload()}>
-          <RotateCw size={14} strokeWidth={1.7} aria-hidden />
-          Refresh
-        </button>
-        <button className="btn primary sm" onClick={() => navigate('/admin')}>
-          <Plus size={14} strokeWidth={1.7} aria-hidden />
-          New mailbox
-        </button>
-      </div>
-
-      <div className="chips">
-        {FILTERS.map(item => (
-          <span
-            key={item.key}
-            className={`chip${filter === item.key ? ' on' : ''}`}
-            onClick={() => setFilter(item.key)}>
-            {item.label}
-          </span>
-        ))}
-      </div>
-
-      <div style={{padding: '0 26px 26px'}}>
-        <div className="mtable" style={{minWidth: 960}}>
-          <div className="mhead" style={{gridTemplateColumns: COLS}}>
-            <span>Account</span>
-            <span>Name</span>
-            <span>Role</span>
-            <span>Type</span>
-            <span>Messages</span>
-            <span>Status</span>
-            <span />
+    <div className="admin" data-admin-view="accounts">
+      <div className="adminhead ax-head">
+        <div className="ax-head-main">
+          <div className="ax-head-title">
+            <h1>Accounts</h1>
+            <span className="count">{all.length}</span>
           </div>
+          <p className="ax-sub">
+            Invite people, reset passwords, disable accounts and switch mailboxes.
+          </p>
+        </div>
+        <div className="ax-head-actions">
+          <button
+            type="button"
+            className="btn secondary sm"
+            data-action="refresh-accounts"
+            title="Reload the accounts list"
+            disabled={busy !== null}
+            onClick={() => void reload()}>
+            <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+            Refresh
+          </button>
+          <button
+            type="button"
+            className="btn primary sm"
+            data-action="new-mailbox"
+            title="Create a mailbox on the Mailboxes page"
+            onClick={() => navigate('/admin')}>
+            <Plus size={14} strokeWidth={1.7} aria-hidden />
+            New mailbox
+          </button>
+        </div>
+      </div>
 
-          {accounts === null && loadError === null ? (
-            <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default'}}>
-              <span style={{fontSize: 12, color: 'var(--ink3)'}}>Loading accounts…</span>
-            </div>
-          ) : null}
+      {noticeBanner}
+      {loadError && accounts !== null ? (
+        <div className="ax-notice error" role="alert">
+          <span className="ax-notice-text">{loadError}</span>
+        </div>
+      ) : null}
 
-          {loadError ? (
-            <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default'}}>
-              <span style={{fontSize: 12, color: 'var(--error)'}}>{loadError}</span>
-            </div>
-          ) : null}
-
-          {accounts !== null && !loadError && visible.length === 0 ? (
-            <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default'}}>
-              <span style={{fontSize: 12, color: 'var(--ink3)'}}>
-                {all.length === 0
-                  ? 'No accounts yet — create the first mailbox in Admin.'
-                  : 'No accounts match this filter.'}
+      <div className="ax-toolbar">
+        <div className="chips" role="group" aria-label="Filter accounts">
+          {FILTERS.map(item => (
+            <button
+              key={item.key}
+              type="button"
+              className={`chip${filter === item.key ? ' on' : ''}`}
+              aria-pressed={filter === item.key}
+              onClick={() => setFilter(item.key)}>
+              {item.label}
+              <span className="ax-chip-count">
+                {all.filter(account => matchesFilter(account, item.key)).length}
               </span>
-            </div>
-          ) : null}
+            </button>
+          ))}
+        </div>
+        <span className="ax-summary" data-account-summary>
+          <b>{all.length}</b> {all.length === 1 ? 'account' : 'accounts'} · <b>{sharedCount}</b>{' '}
+          shared · <b>{disabledCount}</b> disabled
+        </span>
+      </div>
 
-          {visible.map(account => {
-            const isSelf = account.id === sessionAccount;
-            const isCurrent = account.id === current;
-            // Switching: owner/admin may pick any enabled account; a member may
-            // switch to its own account or to a granted mailbox (the API decides
-            // for granted accounts and returns `canSwitch`). Disabled accounts
-            // are refused by POST /api/mail/account, so no button for them.
-            const canSwitchTo =
-              !isCurrent && !account.disabled && (canSwitch || account.id === sessionAccount);
-            return (
-              <div
-                key={account.id}
-                className="mrow2"
-                data-account-row={account.email}
-                data-current={isCurrent ? 'true' : 'false'}
-                style={{gridTemplateColumns: COLS, cursor: 'default'}}>
-                <div className="mcell">
-                  <span
-                    className="av"
-                    style={{
-                      width: 30,
-                      height: 30,
-                      borderRadius: 9,
-                      background: account.disabled ? 'var(--chip-bg)' : 'var(--chip-accent-bg)',
-                      color: account.disabled ? 'var(--ink3)' : 'var(--chip-accent-ink)',
-                      display: 'grid',
-                      placeItems: 'center',
-                      fontSize: 10,
-                      fontWeight: 700,
-                      flex: 'none',
-                    }}>
-                    {(account.name || account.email).trim().slice(0, 2).toUpperCase() || '··'}
-                  </span>
-                  <div style={{minWidth: 0}}>
-                    <div className="nm2" style={{wordBreak: 'break-all'}}>
-                      {account.email}
+      <div className="ax-body">
+        {loading && !loadError ? (
+          <div className="ax-loading" role="status">
+            <span className="ax-spin" aria-hidden />
+            Loading accounts…
+          </div>
+        ) : loadError && accounts === null ? (
+          <div className="ax-empty" role="alert">
+            <span className="ax-empty-icon ax-empty-icon-error">
+              <AlertTriangle size={18} strokeWidth={1.8} aria-hidden />
+            </span>
+            <h2>Couldn&apos;t load accounts</h2>
+            <p>{loadError} Check that the server is running, then try again.</p>
+            <div className="ax-empty-actions">
+              <button type="button" className="btn primary sm" onClick={() => void reload()}>
+                <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+                Try again
+              </button>
+            </div>
+          </div>
+        ) : all.length === 0 ? (
+          <div className="ax-empty" data-empty="accounts">
+            <span className="ax-empty-icon">
+              <UserPlus size={18} strokeWidth={1.8} aria-hidden />
+            </span>
+            <h2>No accounts yet</h2>
+            <p>Create the first mailbox in Admin → Mailboxes; every mailbox is also an account.</p>
+            <div className="ax-empty-actions">
+              <button type="button" className="btn primary sm" onClick={() => navigate('/admin')}>
+                <Plus size={14} strokeWidth={1.7} aria-hidden />
+                Go to Mailboxes
+              </button>
+            </div>
+          </div>
+        ) : visible.length === 0 ? (
+          <div className="ax-empty" data-empty="accounts-filter">
+            <span className="ax-empty-icon">
+              <UserPlus size={18} strokeWidth={1.8} aria-hidden />
+            </span>
+            <h2>No {filter} accounts</h2>
+            <p>Nothing matches this filter right now.</p>
+            <div className="ax-empty-actions">
+              <button type="button" className="btn secondary sm" onClick={() => setFilter('all')}>
+                Show all accounts
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="ax-table-scroll">
+            <div className="mtable ax-accounts-table">
+              <div className="mhead ax-row-head">
+                <span>Account</span>
+                <span>Name</span>
+                <span>Role</span>
+                <span>Type</span>
+                <span>Messages</span>
+                <span>Status</span>
+                <span />
+              </div>
+
+              {visible.map(account => {
+                const isSelf = account.id === sessionAccount;
+                const isCurrent = account.id === current;
+                // Switching: owner/admin may pick any enabled account; a member may
+                // switch to its own account or to a granted mailbox (the API decides
+                // for granted accounts and returns `canSwitch`). Disabled accounts
+                // are refused by POST /api/mail/account, so no button for them.
+                const canSwitchTo =
+                  !isCurrent && !account.disabled && (canSwitch || account.id === sessionAccount);
+                return (
+                  <div
+                    key={account.id}
+                    className="mrow2 ax-account-row"
+                    data-account-row={account.email}
+                    data-current={isCurrent ? 'true' : 'false'}
+                    style={{cursor: 'default'}}>
+                    <div className="mcell ax-acct-account">
+                      <span
+                        className="av ax-acct-avatar"
+                        aria-hidden="true"
+                        style={{
+                          background: account.disabled ? 'var(--chip-bg)' : 'var(--chip-accent-bg)',
+                          color: account.disabled ? 'var(--ink3)' : 'var(--chip-accent-ink)',
+                        }}>
+                        {(account.name || account.email).trim().slice(0, 2).toUpperCase() || '··'}
+                      </span>
+                      <div style={{minWidth: 0}}>
+                        <div className="nm2" style={{wordBreak: 'break-all'}}>
+                          {account.email}
+                        </div>
+                        <div style={{display: 'flex', alignItems: 'center', gap: 5, marginTop: 2, flexWrap: 'wrap'}}>
+                          {isCurrent ? (
+                            <span
+                              className="badge ok"
+                              data-current-badge
+                              style={{fontSize: 9.5, padding: '1px 6px'}}>
+                              current
+                            </span>
+                          ) : null}
+                          {isSelf ? (
+                            <span style={{fontSize: 10.5, color: 'var(--ink3)'}}>this is you</span>
+                          ) : null}
+                        </div>
+                      </div>
                     </div>
-                    <div style={{display: 'flex', alignItems: 'center', gap: 5, marginTop: 2, flexWrap: 'wrap'}}>
-                      {isCurrent ? (
-                        <span
-                          className="badge ok"
-                          data-current-badge
-                          style={{fontSize: 9.5, padding: '1px 6px'}}>
-                          current
-                        </span>
+                    <span className="ax-acct-name" title={account.name || account.email}>
+                      {account.name || '—'}
+                    </span>
+                    <span className={`${roleBadge(account.role)} ax-acct-role`}>{account.role}</span>
+                    <span className={`badge ax-acct-type${account.roleType === 'shared' ? ' info' : ''}`}>
+                      {account.roleType}
+                    </span>
+                    <span className="ax-acct-messages">
+                      {account.counts.messages}
+                      {account.counts.unread > 0 ? (
+                        <span style={{color: 'var(--ink3)'}}> · {account.counts.unread} unread</span>
+                      ) : null}
+                    </span>
+                    <span className={`badge ax-acct-status ${account.disabled ? 'warn' : 'ok'}`}>
+                      {account.disabled ? 'disabled' : 'active'}
+                    </span>
+                    <div className="ax-acct-actions">
+                      {canSwitchTo ? (
+                        <button
+                          type="button"
+                          className="btn secondary sm"
+                          data-action="switch"
+                          disabled={busy !== null}
+                          title={`Switch the acting mailbox to ${account.email} and open Mail`}
+                          onClick={() => void switchTo(account)}>
+                          <ArrowRightLeft size={13} strokeWidth={1.7} aria-hidden />
+                          {switchBusy === account.id ? '…' : 'Switch'}
+                        </button>
                       ) : null}
                       {isSelf ? (
-                        <span style={{fontSize: 10.5, color: 'var(--ink3)'}}>this is you</span>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          data-action="settings"
+                          title="Manage your own password, signature and profile in Settings"
+                          onClick={() => navigate('/settings')}>
+                          <Settings size={13} strokeWidth={1.7} aria-hidden />
+                          manage in Settings
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          data-action="invite"
+                          disabled={busy !== null || account.disabled}
+                          title={account.disabled ? 'Enable the account first' : 'Create a one-time invite link'}
+                          onClick={() => void invite(account)}>
+                          <UserPlus size={13} strokeWidth={1.7} aria-hidden />
+                          {inviteBusy === account.id ? '…' : 'Invite'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        data-action="reset"
+                        disabled={busy !== null || account.disabled}
+                        title={
+                          account.disabled
+                            ? 'Enable the account first'
+                            : isSelf
+                              ? 'Create a one-time password reset link for your own account'
+                              : 'Create a one-time password reset link'
+                        }
+                        onClick={() => void reset(account)}>
+                        <KeyRound size={13} strokeWidth={1.7} aria-hidden />
+                        {resetBusy === account.id ? '…' : 'Reset'}
+                      </button>
+                      {!isSelf ? (
+                        <button
+                          type="button"
+                          className={`btn ghost sm${account.disabled ? ' ax-enable' : ''}`}
+                          data-action="toggle-disabled"
+                          disabled={busy !== null}
+                          title={
+                            account.disabled
+                              ? `Enable ${account.email} so it can sign in and receive mail again`
+                              : `Disable ${account.email} (messages are kept; re-enable any time)`
+                          }
+                          onClick={() => void toggleDisabled(account)}>
+                          {account.disabled ? (
+                            <CheckCircle2 size={13} strokeWidth={1.7} aria-hidden />
+                          ) : (
+                            <Ban size={13} strokeWidth={1.7} aria-hidden />
+                          )}
+                          {disableBusy === account.id ? '…' : account.disabled ? 'Enable' : 'Disable'}
+                        </button>
                       ) : null}
                     </div>
                   </div>
-                </div>
-                <span style={{fontSize: 12, color: 'var(--ink2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
-                  {account.name || '—'}
-                </span>
-                <span className={roleBadge(account.role)}>{account.role}</span>
-                <span className={`badge${account.roleType === 'shared' ? ' info' : ''}`}>{account.roleType}</span>
-                <span style={{fontSize: 12, color: 'var(--ink2)'}}>
-                  {account.counts.messages}
-                  {account.counts.unread > 0 ? (
-                    <span style={{color: 'var(--ink3)'}}> · {account.counts.unread} unread</span>
-                  ) : null}
-                </span>
-                <span className={`badge ${account.disabled ? 'warn' : 'ok'}`}>
-                  {account.disabled ? 'disabled' : 'active'}
-                </span>
-                <div style={{display: 'flex', gap: 4, justifySelf: 'end', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap'}}>
-                  {canSwitchTo ? (
-                    <button
-                      className="btn ghost sm"
-                      data-action="switch"
-                      style={ACTION}
-                      disabled={busy !== null}
-                      title={`Switch the acting mailbox to ${account.email} and open Mail`}
-                      onClick={() => void switchTo(account)}>
-                      <ArrowRightLeft size={13} strokeWidth={1.7} aria-hidden />
-                      {switchBusy === account.id ? '…' : 'Switch'}
-                    </button>
-                  ) : null}
-                  {isSelf ? (
-                    <button
-                      className="btn ghost sm"
-                      data-action="settings"
-                      style={ACTION}
-                      title="Manage your own password, signature and profile in Settings"
-                      onClick={() => navigate('/settings')}>
-                      <Settings size={13} strokeWidth={1.7} aria-hidden />
-                      manage in Settings
-                    </button>
-                  ) : (
-                    <button
-                      className="btn ghost sm"
-                      data-action="invite"
-                      style={ACTION}
-                      disabled={busy !== null || account.disabled}
-                      title={account.disabled ? 'Enable the account first' : 'Create a one-time invite link'}
-                      onClick={() => void invite(account)}>
-                      <UserPlus size={13} strokeWidth={1.7} aria-hidden />
-                      {inviteBusy === account.id ? '…' : 'Invite'}
-                    </button>
-                  )}
-                  <button
-                    className="btn ghost sm"
-                    data-action="reset"
-                    style={ACTION}
-                    disabled={busy !== null || account.disabled}
-                    title={
-                      account.disabled
-                        ? 'Enable the account first'
-                        : isSelf
-                          ? 'Create a one-time password reset link for your own account'
-                          : 'Create a one-time password reset link'
-                    }
-                    onClick={() => void reset(account)}>
-                    <KeyRound size={13} strokeWidth={1.7} aria-hidden />
-                    {resetBusy === account.id ? '…' : 'Reset'}
-                  </button>
-                  {!isSelf ? (
-                    <button
-                      className="btn ghost sm"
-                      data-action="toggle-disabled"
-                      style={{...ACTION, color: account.disabled ? undefined : 'var(--error)'}}
-                      disabled={busy !== null}
-                      onClick={() => void toggleDisabled(account)}>
-                      {account.disabled ? (
-                        <CheckCircle2 size={13} strokeWidth={1.7} aria-hidden />
-                      ) : (
-                        <Ban size={13} strokeWidth={1.7} aria-hidden />
-                      )}
-                      {disableBusy === account.id ? '…' : account.disabled ? 'Enable' : 'Disable'}
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {notice ? (
-          <div style={{display: 'flex', alignItems: 'center', gap: 8, marginTop: 12}}>
-            <span
-              className={`badge ${notice.tone === 'ok' ? 'ok' : 'warn'}`}
-              style={errorBadgeStyle(notice.tone)}>
-              {notice.tone === 'ok' ? 'ok' : notice.tone === 'warn' ? 'attention' : 'error'}
-            </span>
-            <span style={{fontSize: 12, color: 'var(--ink2)'}}>{notice.text}</span>
+                );
+              })}
+            </div>
           </div>
-        ) : null}
+        )}
 
-        <div style={{display: 'flex', alignItems: 'center', gap: 8, marginTop: 14, flexWrap: 'wrap'}}>
-          <span className="count">{all.length}</span>
-          <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>
-            accounts · {all.filter(item => item.disabled).length} disabled ·{' '}
-            {all.filter(item => item.roleType === 'shared').length} shared
-          </span>
-          <div style={{flex: 1}} />
-          <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>
-            Switch changes the mailbox Mail acts on (same as the topbar switcher). Created accounts
-            need an invite (or admin-set password) before they can sign in.
-          </span>
+        <div className="ax-notes">
+          <p className="ax-hint">
+            <b>Switch</b> changes the mailbox Mail acts on — the same as the topbar switcher — and
+            opens Mail. Created accounts need an invite (or an admin-set password) before they can
+            sign in; <b>Reset</b> works for every account, including your own.
+          </p>
         </div>
       </div>
 

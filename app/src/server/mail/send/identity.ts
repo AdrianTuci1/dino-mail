@@ -60,6 +60,8 @@ export interface OutgoingLike {
   bcc?: string;
   /** Optional Reply-To; passed through untouched (branding never sets it). */
   replyTo?: string;
+  /** Optional custom headers; passed through untouched (branding never sets them). */
+  headers?: Record<string, string>;
   subject: string;
   text: string;
   html?: string;

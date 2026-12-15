@@ -12,8 +12,14 @@ export function usePathname() {
 }
 
 export function navigate(path: string) {
-  if (window.location.pathname === path) return;
-  window.history.pushState({}, '', path);
+  // Compare the full target (pathname + search + hash), not just the pathname:
+  // screens like Admin and Settings keep sub-views in the query string, so
+  // navigating from `/admin?mailbox=…` to `/admin` (or `/settings?view=…` to
+  // `/settings`) must still update the URL and notify the screen via popstate.
+  const target = new URL(path, window.location.origin);
+  const {pathname, search, hash} = window.location;
+  if (pathname === target.pathname && search === target.search && hash === target.hash) return;
+  window.history.pushState({}, '', `${target.pathname}${target.search}${target.hash}`);
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 

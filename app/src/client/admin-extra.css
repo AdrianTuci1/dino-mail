@@ -1,0 +1,1329 @@
+/* ==========================================================================
+   Admin friendliness layer — Mailboxes, Domains and Accounts
+   --------------------------------------------------------------------------
+   Owned by screens/{Admin,Domains,AccountsAdmin}.tsx and imported from them.
+   Everything here uses the theme tokens from styles.css (light / dark / sand /
+   ocean / midnight + the optional background), so the admin screens stay
+   readable in every theme and no hardcoded colour is introduced.
+
+   Layout model:
+     - every admin screen has the same header: title + count + one-line
+       subtitle (`.ax-sub`) on the left, actions on the right;
+     - quicklinks sit in their own row under the header (`.quicklinks`);
+     - the list toolbar pairs filter chips with a short summary line;
+     - item details are separate views routed with a query param
+       (`/admin?mailbox=<id>`, `/admin/domains?domain=<id>`), never a permanent
+       side panel: each detail view starts with `.ax-back` and shows all
+       metadata + actions inside cards;
+     - rows are real links, so "open in new tab" and the URL/reload work;
+     - ≤980px rows stack into cards (tables never widen the page); ≤760px DNS
+       records and the access form stack into labelled rows; nothing scrolls
+       the page sideways at 390px.
+   ========================================================================== */
+
+/* ---------- header: back link, title, subtitle, actions ---------- */
+.admin .adminhead.ax-head {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  row-gap: 10px;
+  column-gap: 12px;
+}
+.ax-head-main {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ax-head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ax-head-title h1 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ax-head-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  font-size: 12px;
+  flex: none;
+}
+.ax-head-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ax-head-hint {
+  flex: 0 0 100%;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink2);
+}
+.ax-head-hint-warn {
+  color: var(--warn-ink);
+}
+.ax-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink2);
+  max-width: 78ch;
+}
+.ax-sub b {
+  color: var(--ink2);
+  font-weight: 650;
+}
+.ax-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  height: 28px;
+  margin: 0 0 2px -6px;
+  padding: 0 9px 0 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ink);
+  background: none;
+  cursor: pointer;
+}
+.ax-back:hover {
+  background: var(--hover);
+  border-color: var(--line);
+  color: var(--ink);
+}
+.ax-back:focus-visible,
+.ax-link-btn:focus-visible,
+.ax-row-link:focus-visible,
+.ax-toolbar .chip:focus-visible,
+.ax-notice-close:focus-visible,
+.ax-inline-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ax-row-link:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ---------- toolbar: filters + summary ---------- */
+.ax-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 14px 26px 10px;
+}
+.ax-toolbar .chips {
+  margin: 0;
+  flex-wrap: wrap;
+}
+.admin .ax-toolbar .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: inherit;
+  line-height: 1.3;
+}
+.admin .ax-toolbar .chip:hover {
+  border-color: var(--control-border);
+  background: var(--hover);
+  color: var(--ink);
+}
+.admin .ax-toolbar .chip.on:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.ax-chip-count {
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+.ax-summary {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  font-size: 11.5px;
+  color: var(--ink2);
+  line-height: 1.4;
+}
+.ax-summary b {
+  color: var(--ink2);
+  font-weight: 650;
+}
+
+/* ---------- body + list containers ---------- */
+.ax-body {
+  padding: 0 26px 30px;
+  min-width: 0;
+}
+.roster.ax-roster {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding: 0 26px 30px;
+  overflow-x: visible;
+  min-width: 0;
+}
+.ax-roster .mtable {
+  min-width: 0;
+}
+.ax-table-scroll {
+  overflow-x: auto;
+  border-radius: 12px;
+}
+.ax-table-scroll .mtable {
+  min-width: 0;
+}
+
+/* rows as links: the whole row opens the separate detail view */
+a.ax-row-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+a.ax-row-link:visited {
+  color: inherit;
+}
+a.ax-row-link:hover {
+  background: var(--row-hover);
+}
+.ax-row-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+a.ax-row-link:hover .ax-row-cta,
+a.ax-row-link:focus-visible .ax-row-cta {
+  color: var(--ink);
+}
+.ax-muted {
+  color: var(--ink2);
+  font-weight: 500;
+}
+
+/* ---------- notices / hints / inline states ---------- */
+.ax-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 26px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ink2);
+}
+.ax-notice.ok {
+  background: var(--ok-bg);
+  border-color: transparent;
+  color: var(--ok-ink);
+}
+.ax-notice.warn {
+  background: var(--warn-bg);
+  border-color: transparent;
+  color: var(--warn-ink);
+}
+.ax-notice.error {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--error);
+}
+.ax-notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ax-notice-close {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  margin: -2px -3px -2px 0;
+  border-radius: 6px;
+  color: inherit;
+  opacity: 0.75;
+  flex: none;
+}
+.ax-notice-close:hover {
+  opacity: 1;
+  background: var(--chip-hover);
+}
+.ax-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink2);
+}
+.ax-hint b {
+  color: var(--ink2);
+  font-weight: 650;
+}
+.ax-hint-warn {
+  color: var(--warn-ink);
+}
+.ax-inline-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--error);
+}
+.ax-inline-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--link);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* loading spinner */
+.ax-loading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 26px 14px;
+  font-size: 12px;
+  color: var(--ink2);
+}
+.ax-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  border-top-color: var(--ink3);
+  animation: ax-spin 0.8s linear infinite;
+  flex: none;
+}
+@keyframes ax-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ax-spin {
+    animation: none;
+  }
+}
+
+/* ---------- empty / error states ---------- */
+.ax-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 36px 20px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.ax-empty-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--chip-accent-bg);
+  color: var(--chip-accent-ink);
+  margin-bottom: 2px;
+}
+.ax-empty-icon-error {
+  background: var(--err-bg);
+  color: var(--error);
+}
+.ax-empty h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.ax-empty p {
+  margin: 0;
+  max-width: 48ch;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink2);
+}
+.ax-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.ax-table-state {
+  padding: 22px 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink2);
+  line-height: 1.6;
+}
+.ax-table-state .btn {
+  margin-top: 8px;
+}
+
+/* ---------- buttons ---------- */
+.btn.danger {
+  background: var(--danger);
+  color: var(--on-danger);
+  border-color: transparent;
+}
+.btn.danger:hover {
+  filter: brightness(1.06);
+}
+.btn.danger-ghost {
+  background: var(--surface);
+  border-color: var(--err-border);
+  color: var(--error);
+}
+.btn.danger-ghost:hover {
+  background: var(--err-bg);
+  border-color: var(--error);
+  color: var(--error);
+}
+.admin .btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+.admin .btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+a.ax-link-btn {
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* ---------- detail view shell ---------- */
+.ax-detail {
+  padding: 14px 26px 34px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.ax-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.ax-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.ax-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  min-width: 0;
+  overflow: hidden;
+}
+.ax-card.ax-danger {
+  border-color: var(--err-border);
+}
+.ax-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 13px 15px 0;
+}
+.ax-card-head > div:first-child {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.ax-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  line-height: 1.35;
+}
+.ax-card-title svg {
+  color: var(--ink3);
+  flex: none;
+}
+.ax-card-sub {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink2);
+}
+.ax-card-sub b {
+  color: var(--ink2);
+  font-weight: 650;
+}
+.ax-card-body {
+  padding: 11px 15px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.ax-card-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+.ax-card-tools .btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+.ax-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ax-actions .btn {
+  white-space: nowrap;
+}
+
+/* stats strip on mailbox detail */
+.ax-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 26px 0;
+}
+.ax-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.ax-stat-label {
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--ink2);
+}
+.ax-stat-value {
+  font-size: 17px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ax-stat-sub {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--ink2);
+}
+
+/* key/value rows (domain setup details) */
+.ax-info-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ax-info-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ax-info-row:last-child {
+  border-bottom: 0;
+}
+.ax-info-key {
+  flex: none;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.ax-info-val {
+  min-width: 0;
+  text-align: right;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.ax-info-val .badge {
+  white-space: nowrap;
+}
+
+/* confirmation dialog body */
+.ax-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+.ax-confirm-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--err-bg);
+  color: var(--error);
+}
+.ax-confirm-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ax-confirm-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.ax-confirm-lead b {
+  font-weight: 700;
+}
+
+/* ---------- mailboxes list ---------- */
+.ax-mailboxes .mrow2.ax-mailbox-row {
+  grid-template-columns: minmax(170px, 1.7fr) minmax(100px, 1fr) 76px 108px 82px 88px;
+  align-items: center;
+  gap: 10px;
+}
+.ax-mailboxes .mhead.ax-row-head {
+  grid-template-columns: minmax(170px, 1.7fr) minmax(100px, 1fr) 76px 108px 82px 88px;
+  gap: 10px;
+}
+.ax-mailbox-row .ax-mb-address {
+  min-width: 0;
+}
+.ax-mailbox-row .ax-mb-address .av {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  flex: none;
+}
+.ax-mailbox-row .ax-mb-owner {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ink2);
+}
+.ax-mailbox-row .ax-mb-messages {
+  font-size: 12px;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.ax-mailbox-row .ax-mb-type,
+.ax-mailbox-row .ax-mb-status {
+  justify-self: start;
+  white-space: nowrap;
+}
+
+/* ---------- domains list ---------- */
+.ax-domains .mrow2.ax-domain-row {
+  grid-template-columns: minmax(170px, 1.8fr) 96px 110px 108px 88px;
+  align-items: center;
+  gap: 10px;
+}
+.ax-domains .mhead.ax-row-head {
+  grid-template-columns: minmax(170px, 1.8fr) 96px 110px 108px 88px;
+  gap: 10px;
+}
+.ax-domain-row .ax-dom-host {
+  min-width: 0;
+}
+.ax-domain-row .ax-dom-mx {
+  font-size: 11px;
+  color: var(--ink2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ax-domain-row .ax-dom-status {
+  justify-self: start;
+  white-space: nowrap;
+}
+.ax-domain-row .ax-dom-dkim {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ax-domain-row .ax-dom-added {
+  font-size: 11.5px;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+
+/* ---------- DNS records (domain detail) ---------- */
+.ax-records {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ax-rec-head,
+.ax-record-row {
+  display: grid;
+  grid-template-columns: 74px 52px minmax(96px, 1fr) minmax(150px, 1.7fr) 40px 62px;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+.ax-rec-head {
+  padding: 2px 0 6px;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+  color: var(--ink2);
+  border-bottom: 1px solid var(--line2);
+}
+.ax-record-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line2);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ink2);
+}
+.ax-record-row:last-child {
+  border-bottom: 0;
+}
+.ax-rec-purpose {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+.ax-rec-purpose .badge {
+  font-size: 9.5px;
+  padding: 2px 5px;
+  white-space: nowrap;
+}
+.ax-rec-type {
+  font-weight: 650;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ax-rec-name,
+.ax-rec-value {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ax-rec-ttl {
+  color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+}
+.ax-rec-copy {
+  display: flex;
+  justify-content: flex-end;
+}
+.ax-rec-copy .btn {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.ax-rec-conflict {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--error);
+}
+.ax-result {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink2);
+  overflow-wrap: anywhere;
+}
+.ax-result b {
+  color: var(--ink);
+  font-weight: 650;
+}
+.ax-result.ax-result-warn {
+  border-color: transparent;
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+.ax-result.ax-result-warn b {
+  color: inherit;
+}
+.ax-result.ax-result-error {
+  border-color: var(--err-border);
+  background: var(--err-bg);
+  color: var(--error);
+}
+.ax-result.ax-result-error b {
+  color: inherit;
+}
+.ax-rec-notes {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink2);
+}
+.ax-rec-notes ol {
+  margin: 0;
+  padding-left: 17px;
+}
+
+/* ---------- sharing / access block (mailbox detail) ---------- */
+.ax-access {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ax-access-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--ink2);
+}
+.ax-access-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ax-access-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line2);
+  min-width: 0;
+}
+.ax-access-row:last-child {
+  border-bottom: 0;
+}
+.ax-access-identity {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ax-access-email {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ax-access-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--ink2);
+}
+.ax-access-row .ax-select {
+  flex: 0 0 112px;
+  width: 112px;
+}
+.ax-access-revoke {
+  flex: none;
+  height: 28px;
+  width: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--ink3);
+}
+.ax-access-revoke:hover {
+  background: var(--err-bg);
+  color: var(--error);
+}
+.ax-access-add {
+  display: grid;
+  grid-template-columns: minmax(130px, 1.25fr) minmax(110px, 1fr) 96px auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ax-select {
+  height: 30px;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--control-border);
+  border-radius: 8px;
+  padding: 0 7px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+}
+.ax-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.ax-select:disabled {
+  opacity: 0.55;
+}
+.ax-access-add .btn {
+  white-space: nowrap;
+}
+
+/* ---------- accounts table ---------- */
+.ax-accounts-table {
+  min-width: 900px;
+}
+.ax-accounts-table .mrow2.ax-account-row {
+  grid-template-columns:
+    minmax(180px, 1.55fr) minmax(96px, 1fr) 62px 78px minmax(96px, 0.85fr) 74px
+    minmax(260px, auto);
+  align-items: center;
+  gap: 10px;
+}
+.ax-accounts-table .mhead.ax-row-head {
+  grid-template-columns:
+    minmax(180px, 1.55fr) minmax(96px, 1fr) 62px 78px minmax(96px, 0.85fr) 74px
+    minmax(260px, auto);
+  gap: 10px;
+}
+.ax-account-row .ax-acct-account {
+  min-width: 0;
+}
+.ax-account-row .ax-acct-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  flex: none;
+}
+.ax-account-row .ax-acct-name {
+  font-size: 12px;
+  color: var(--ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ax-account-row .ax-acct-messages {
+  font-size: 12px;
+  color: var(--ink2);
+  white-space: nowrap;
+}
+.ax-account-row .ax-acct-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ax-account-row .ax-acct-actions .btn {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.ax-account-row .ax-acct-actions .btn[data-action='toggle-disabled']:not(.ax-enable) {
+  color: var(--error);
+}
+.ax-account-row .ax-acct-actions .btn[data-action='toggle-disabled']:not(.ax-enable):hover {
+  background: var(--err-bg);
+}
+.ax-account-row .ax-acct-actions .btn.ax-enable {
+  color: var(--ok-ink);
+}
+.ax-account-row .ax-acct-actions .btn.ax-enable:hover {
+  background: var(--ok-bg);
+}
+.ax-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+/* ==========================================================================
+   Responsive: tablet + phone (390px)
+   ========================================================================== */
+@media (max-width: 1020px) {
+  .ax-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .ax-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 980px) {
+  .admin .adminhead.ax-head {
+    padding: 16px 16px 0;
+    row-gap: 8px;
+  }
+  .ax-head-main {
+    flex-basis: 100%;
+  }
+  .ax-head-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .ax-head-hint {
+    text-align: left;
+  }
+  .ax-head-actions .btn,
+  .ax-head-actions .qlink {
+    flex: 0 0 auto;
+  }
+  .ax-toolbar {
+    margin: 12px 16px 10px;
+  }
+  .ax-summary {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+  .ax-body,
+  .roster.ax-roster {
+    padding: 0 16px 24px;
+  }
+  .admin .quicklinks {
+    margin: 12px 16px 0;
+  }
+  .ax-notice {
+    margin: 12px 16px 0;
+  }
+  .ax-detail {
+    padding: 12px 16px 28px;
+    gap: 12px;
+  }
+  .ax-stats {
+    padding: 12px 16px 0;
+    gap: 8px;
+  }
+  .ax-card-head {
+    padding: 12px 12px 0;
+  }
+  .ax-card-body {
+    padding: 10px 12px 12px;
+  }
+  .ax-card-tools {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  /* mailboxes: rows become cards, no column headers */
+  .ax-mailboxes .mhead.ax-row-head {
+    display: none;
+  }
+  .ax-mailboxes .mrow2.ax-mailbox-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'address status'
+      'owner owner'
+      'type messages'
+      'cta cta';
+    gap: 5px 10px;
+    padding: 12px;
+  }
+  .ax-mailbox-row .ax-mb-address {
+    grid-area: address;
+  }
+  .ax-mailbox-row .ax-mb-owner {
+    grid-area: owner;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .ax-mailbox-row .ax-mb-owner::before {
+    content: attr(data-label) ' · ';
+    color: var(--ink3);
+    font-weight: 500;
+  }
+  .ax-mailbox-row .ax-mb-type {
+    grid-area: type;
+  }
+  .ax-mailbox-row .ax-mb-messages {
+    grid-area: messages;
+    justify-self: end;
+    text-align: right;
+  }
+  .ax-mailbox-row .ax-mb-status {
+    grid-area: status;
+    justify-self: end;
+  }
+  .ax-mailbox-row .ax-row-cta {
+    grid-area: cta;
+    justify-content: flex-end;
+    border-top: 1px solid var(--line2);
+    padding-top: 7px;
+    margin-top: 2px;
+  }
+
+  /* domains: rows become cards */
+  .ax-domains .mhead.ax-row-head {
+    display: none;
+  }
+  .ax-domains .mrow2.ax-domain-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'host status'
+      'dkim added'
+      'cta cta';
+    gap: 6px 10px;
+    padding: 12px;
+  }
+  .ax-domain-row .ax-dom-host {
+    grid-area: host;
+  }
+  .ax-domain-row .ax-dom-status {
+    grid-area: status;
+    justify-self: end;
+  }
+  .ax-domain-row .ax-dom-dkim {
+    grid-area: dkim;
+    justify-self: start;
+  }
+  .ax-domain-row .ax-dom-dkim::before {
+    content: 'DKIM ';
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink3);
+    font-weight: 700;
+  }
+  .ax-domain-row .ax-dom-added {
+    grid-area: added;
+    justify-self: end;
+  }
+  .ax-domain-row .ax-dom-added::before {
+    content: 'Added ';
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink3);
+    font-weight: 700;
+  }
+  .ax-domain-row .ax-row-cta {
+    grid-area: cta;
+    justify-content: flex-end;
+    border-top: 1px solid var(--line2);
+    padding-top: 7px;
+    margin-top: 2px;
+  }
+
+  /* accounts: rows become cards, table loses its min-width */
+  .ax-table-scroll {
+    overflow-x: visible;
+  }
+  .ax-accounts-table {
+    min-width: 0;
+  }
+  .ax-accounts-table .mhead.ax-row-head {
+    display: none;
+  }
+  .ax-accounts-table .mrow2.ax-account-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'account status'
+      'name role'
+      'type type'
+      'messages messages'
+      'actions actions';
+    gap: 6px 10px;
+    padding: 12px;
+  }
+  .ax-account-row .ax-acct-account {
+    grid-area: account;
+  }
+  .ax-account-row .ax-acct-name {
+    grid-area: name;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+  .ax-account-row .ax-acct-role {
+    grid-area: role;
+    justify-self: end;
+  }
+  .ax-account-row .ax-acct-type {
+    grid-area: type;
+    justify-self: start;
+  }
+  .ax-account-row .ax-acct-messages {
+    grid-area: messages;
+  }
+  .ax-account-row .ax-acct-status {
+    grid-area: status;
+    justify-self: end;
+  }
+  .ax-account-row .ax-acct-actions {
+    grid-area: actions;
+    justify-content: flex-start;
+    border-top: 1px solid var(--line2);
+    padding-top: 7px;
+    margin-top: 2px;
+  }
+  .ax-account-row .ax-acct-actions .btn {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+}
+
+@media (max-width: 760px) {
+  /* DNS records stack into labelled rows: no sideways scrolling */
+  .ax-rec-head {
+    display: none;
+  }
+  .ax-record-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'purpose copy'
+      'type copy'
+      'name name'
+      'value value'
+      'ttl ttl';
+    gap: 4px 8px;
+    padding: 10px 0;
+  }
+  .ax-rec-purpose {
+    grid-area: purpose;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .ax-rec-type {
+    grid-area: type;
+    font-size: 11px;
+  }
+  .ax-rec-name {
+    grid-area: name;
+  }
+  .ax-rec-value {
+    grid-area: value;
+  }
+  .ax-rec-ttl {
+    grid-area: ttl;
+    font-size: 10.5px;
+  }
+  .ax-rec-copy {
+    grid-area: copy;
+    align-self: start;
+  }
+  .ax-rec-name::before,
+  .ax-rec-value::before,
+  .ax-rec-ttl::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 1px;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    font-weight: 700;
+    color: var(--ink3);
+  }
+  /* access grant form stacks: user + folder on one row, permission + Add below */
+  .ax-access-add {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .ax-access-add .btn {
+    grid-column: 1 / -1;
+    justify-content: center;
+  }
+  .ax-access-row {
+    flex-wrap: wrap;
+  }
+  .ax-access-row .ax-access-identity {
+    flex-basis: 100%;
+  }
+  .ax-access-row .ax-select {
+    flex: 1 1 120px;
+    width: auto;
+  }
+  .ax-access-revoke {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 520px) {
+  .ax-head-title h1 {
+    font-size: 20px;
+  }
+  .ax-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ax-stat-value {
+    font-size: 15px;
+  }
+  .ax-detail .ax-card-tools .btn,
+  .ax-detail .ax-card-tools .qlink {
+    height: 30px;
+  }
+  .ax-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .ax-head-actions .btn {
+    flex: 1 1 calc(50% - 6px);
+    justify-content: center;
+  }
+  .ax-empty {
+    padding: 26px 14px;
+  }
+  .ax-confirm {
+    flex-direction: column;
+  }
+}

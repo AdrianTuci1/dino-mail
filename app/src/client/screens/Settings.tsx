@@ -7,23 +7,34 @@ import {
   type CSSProperties,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
+  Bot,
   CalendarClock,
   CalendarDays,
   Check,
   ChevronRight,
   Copy,
   Globe,
+  KeyRound,
+  KeySquare,
+  LockKeyhole,
   LogOut,
+  Mail as MailIcon,
   Mailbox,
+  Palette,
+  PenLine,
   RotateCw,
+  SlidersHorizontal,
   Trash2,
   Upload,
+  UserRound,
   Users,
   type LucideIcon,
 } from 'lucide-react';
 import {navigate} from '../router';
+import '../settings-extra.css';
 import {
   BACKGROUND_ACCEPT,
   BACKGROUND_MAX_BYTES,
@@ -61,12 +72,268 @@ import {
 } from '../settings-api';
 
 /**
- * Account settings: profile, self-service password change, app passwords for
- * mail clients, read-only delivery/booking context and the workspace links.
+ * Account settings: a set of focusable views reached from one sub-navigation
+ * and deep-linked as `/settings?view=<id>` (Profile, Mail, Appearance,
+ * Signature, Password, App passwords, Agent tokens, Advanced).
  *
- * No card borders: sections are flat rows separated by the same hairlines the
- * admin screens use (`.mtable` for tabular data, plain rows elsewhere).
+ * The active view comes from the URL and is kept in sync through
+ * history.pushState / replaceState + popstate, so reload, browser Back/Forward
+ * and direct links all land on the same view without touching the app shell
+ * (which treats `/settings` and `/settings/*` as the settings screen).
+ *
+ * Everything here uses the shared theme tokens (via inline styles plus
+ * `settings-extra.css`), so light/dark/sand/ocean/midnight and the optional
+ * workspace background stay readable.
  */
+
+type SettingsViewId =
+  | 'profile'
+  | 'mail'
+  | 'appearance'
+  | 'signature'
+  | 'password'
+  | 'app-passwords'
+  | 'agent-tokens'
+  | 'advanced';
+
+type MailLayout = 'gmail' | 'split';
+
+/** GET/PUT /api/settings/mail: the per-mailbox mail layout preference. */
+interface MailLayoutSettings {
+  layout: MailLayout;
+  defaults: {layout: MailLayout};
+  updatedAt: number | null;
+}
+
+interface SettingsViewDef {
+  id: SettingsViewId;
+  label: string;
+  icon: LucideIcon;
+  /** Title shown in the view's section head. */
+  title: string;
+  /** Short one-line note shown next to the title. */
+  note: string;
+}
+
+const SETTINGS_VIEWS: ReadonlyArray<SettingsViewDef> = [
+  {
+    id: 'profile',
+    label: 'Profile',
+    icon: UserRound,
+    title: 'Profile',
+    note: 'Your account on this installation.',
+  },
+  {
+    id: 'mail',
+    label: 'Mail',
+    icon: MailIcon,
+    title: 'Mail layout',
+    note: 'How messages are shown for this mailbox.',
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    icon: Palette,
+    title: 'Appearance',
+    note: 'Theme and background for this mailbox.',
+  },
+  {
+    id: 'signature',
+    label: 'Signature',
+    icon: PenLine,
+    title: 'Sender identity & signature',
+    note: 'From name, footer and profile image for outgoing mail.',
+  },
+  {
+    id: 'password',
+    label: 'Password',
+    icon: LockKeyhole,
+    title: 'Change password',
+    note: 'At least 8 characters.',
+  },
+  {
+    id: 'app-passwords',
+    label: 'App passwords',
+    icon: KeySquare,
+    title: 'App passwords',
+    note: 'For Apple Mail / iPhone (IMAP + SMTP submission).',
+  },
+  {
+    id: 'agent-tokens',
+    label: 'Agent tokens',
+    icon: Bot,
+    title: 'Agent access',
+    note: 'Bearer tokens for MCP servers and other agents.',
+  },
+  {
+    id: 'advanced',
+    label: 'Advanced',
+    icon: SlidersHorizontal,
+    title: 'Delivery, booking & shortcuts',
+    note: 'Read-only summary; edit in Admin / Calendar.',
+  },
+];
+
+const SETTINGS_VIEW_IDS = new Set<string>(SETTINGS_VIEWS.map(view => view.id));
+
+/** Friendly aliases accepted in `?view=` (old/hand-written links). */
+const SETTINGS_VIEW_ALIASES: Record<string, SettingsViewId> = {
+  account: 'profile',
+  identity: 'signature',
+  'sender-identity': 'signature',
+  sender: 'signature',
+  apps: 'app-passwords',
+  'app-password': 'app-passwords',
+  agents: 'agent-tokens',
+  agent: 'agent-tokens',
+  'agent-access': 'agent-tokens',
+  tokens: 'agent-tokens',
+  security: 'password',
+  'change-password': 'password',
+  password: 'password',
+  admin: 'advanced',
+  delivery: 'advanced',
+  shortcuts: 'advanced',
+};
+
+/** Legacy `#section` hashes (the pre-views page used `#appearance`, `#sender-identity`). */
+const SETTINGS_HASH_VIEWS: Record<string, SettingsViewId> = {
+  profile: 'profile',
+  mail: 'mail',
+  appearance: 'appearance',
+  signature: 'signature',
+  'sender-identity': 'signature',
+  identity: 'signature',
+  password: 'password',
+  'change-password': 'password',
+  'app-passwords': 'app-passwords',
+  'agent-access': 'agent-tokens',
+  'agent-tokens': 'agent-tokens',
+  advanced: 'advanced',
+};
+
+const MAIL_LAYOUT_OPTIONS: ReadonlyArray<{
+  id: MailLayout;
+  name: string;
+  description: string;
+  tag: string;
+}> = [
+  {
+    id: 'gmail',
+    name: 'Gmail style — single column',
+    description:
+      'Full-width list; opening a message shows it full-width with Back. Nothing sits next to the list.',
+    tag: 'recommended · default',
+  },
+  {
+    id: 'split',
+    name: 'Split — list + reading pane',
+    description:
+      'Classic two columns: the message list on the left and the open message in a reading pane on the right.',
+    tag: 'classic',
+  },
+];
+
+function mailLayoutName(layout: MailLayout): string {
+  return MAIL_LAYOUT_OPTIONS.find(option => option.id === layout)?.name ?? layout;
+}
+
+/** Normalises `?view=` (case-insensitive) and aliases; `null` when unknown. */
+function normalizeSettingsView(raw: string | null | undefined): SettingsViewId | null {
+  if (!raw) return null;
+  const key = raw.trim().toLowerCase();
+  if (SETTINGS_VIEW_IDS.has(key)) return key as SettingsViewId;
+  return SETTINGS_VIEW_ALIASES[key] ?? null;
+}
+
+/** Active view for the current URL: `?view=` first, then legacy `#hash`, else profile. */
+function resolveSettingsViewFromLocation(): SettingsViewId {
+  const params = new URLSearchParams(window.location.search);
+  const fromQuery = normalizeSettingsView(params.get('view'));
+  if (fromQuery) return fromQuery;
+  const hash = window.location.hash.replace(/^#/, '').toLowerCase();
+  return SETTINGS_HASH_VIEWS[hash] ?? 'profile';
+}
+
+function settingsViewHref(view: SettingsViewId): string {
+  return `/settings?view=${view}`;
+}
+
+function normalizeMailLayoutSettings(value: unknown): MailLayoutSettings | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const layout = record.layout === 'split' ? 'split' : record.layout === 'gmail' ? 'gmail' : null;
+  if (!layout) return null;
+  const defaultsRecord =
+    record.defaults && typeof record.defaults === 'object'
+      ? (record.defaults as Record<string, unknown>)
+      : null;
+  const defaultsLayout: MailLayout = defaultsRecord?.layout === 'split' ? 'split' : 'gmail';
+  return {
+    layout,
+    defaults: {layout: defaultsLayout},
+    updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : null,
+  };
+}
+
+/**
+ * Settings-local mail-layout calls. GET failures are treated as "unknown"
+ * (the view falls back to the default and only surfaces an error on Save) so
+ * the page keeps working against a server without the endpoint yet.
+ */
+async function fetchMailLayoutSettings(): Promise<
+  {ok: true; data: MailLayoutSettings} | {ok: false; message: string}
+> {
+  try {
+    const response = await fetch('/api/settings/mail');
+    if (!response.ok) {
+      const body = (await response.json().catch(() => null)) as {message?: string} | null;
+      return {
+        ok: false,
+        message:
+          body?.message ??
+          (response.status === 404
+            ? 'Mail layout settings are not available on this server yet.'
+            : 'Could not load the mail layout.'),
+      };
+    }
+    const data = normalizeMailLayoutSettings(await response.json().catch(() => null));
+    if (!data) return {ok: false, message: 'Unexpected response while loading the mail layout.'};
+    return {ok: true, data};
+  } catch {
+    return {ok: false, message: 'Could not reach the server.'};
+  }
+}
+
+async function saveMailLayoutSettings(
+  layout: MailLayout,
+): Promise<{ok: true; data: MailLayoutSettings} | {ok: false; message: string}> {
+  try {
+    const response = await fetch('/api/settings/mail', {
+      method: 'PUT',
+      headers: {'content-type': 'application/json'},
+      body: JSON.stringify({layout}),
+    });
+    const body = (await response.json().catch(() => null)) as
+      | (Partial<MailLayoutSettings> & {error?: string; message?: string})
+      | null;
+    if (!response.ok) {
+      return {
+        ok: false,
+        message:
+          body?.message ??
+          (response.status === 404
+            ? 'Mail layout settings are not available on this server yet.'
+            : 'Could not save the mail layout.'),
+      };
+    }
+    const data = normalizeMailLayoutSettings(body);
+    if (!data) return {ok: false, message: 'Unexpected response while saving the mail layout.'};
+    return {ok: true, data};
+  } catch {
+    return {ok: false, message: 'Could not reach the server.'};
+  }
+}
 
 const FIELD: CSSProperties = {
   height: 30,
@@ -103,8 +370,6 @@ const MONO: CSSProperties = {
   wordBreak: 'break-all',
   color: 'var(--ink2)',
 };
-
-const PAGE: CSSProperties = {padding: '18px 26px 34px', maxWidth: 980};
 
 const SECTION: CSSProperties = {marginBottom: 30};
 
@@ -347,12 +612,31 @@ export function SettingsScreen({
   /** Live preview of an unsaved draft; `null` reverts to the saved visual. */
   onAppearancePreview?: (visual: AppearanceVisual | null) => void;
 } = {}) {
+  // Active view comes from `/settings?view=<id>` so reload, Back/Forward and
+  // direct links open the same page. All data below is still loaded once for
+  // the whole screen; switching views is instant and never refetches.
+  const [activeView, setActiveView] = useState<SettingsViewId>(() =>
+    resolveSettingsViewFromLocation(),
+  );
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
   const [me, setMe] = useState<SessionAccount | null>(null);
   const [accounts, setAccounts] = useState<{items: AccountSummary[]; sessionAccount: string; current: string; currentPermission: string} | null>(null);
   const [booking, setBooking] = useState<CalendarSettings | null>(null);
   const [send, setSend] = useState<SendStatus | null>(null);
   const [appPasswords, setAppPasswords] = useState<AppPasswordSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Mail layout preference (Gmail single column vs split reading pane).
+  const [mailLayout, setMailLayout] = useState<MailLayoutSettings>({
+    layout: 'gmail',
+    defaults: {layout: 'gmail'},
+    updatedAt: null,
+  });
+  const [mailLayoutAvailable, setMailLayoutAvailable] = useState(true);
+  const [mailLayoutDraft, setMailLayoutDraft] = useState<MailLayout>('gmail');
+  const [mailLayoutSaving, setMailLayoutSaving] = useState(false);
+  const [mailLayoutNotice, setMailLayoutNotice] = useState<Notice | null>(null);
 
   // Sender identity & signature (display name, footer text, profile image).
   const [identity, setIdentity] = useState<SenderIdentity | null>(null);
@@ -409,7 +693,7 @@ export function SettingsScreen({
 
   const load = useCallback(async () => {
     setLoadError(null);
-    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity, appearanceState] = await Promise.all([
+    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity, appearanceState, mailPrefs] = await Promise.all([
       fetchSessionAccount(),
       fetchAccountList(),
       fetchCalendarSettings(),
@@ -418,6 +702,7 @@ export function SettingsScreen({
       fetchAgentTokens(),
       fetchSenderIdentity(),
       fetchAppearance(),
+      fetchMailLayoutSettings(),
     ]);
 
     if (!session.ok) {
@@ -473,6 +758,22 @@ export function SettingsScreen({
         });
       }
     }
+    if (mailPrefs.ok) {
+      setMailLayout(mailPrefs.data);
+      setMailLayoutDraft(mailPrefs.data.layout);
+      setMailLayoutNotice(null);
+      setMailLayoutAvailable(true);
+    } else {
+      // The endpoint may not exist on an older server yet: fall back to the
+      // Gmail default silently and only surface an error if the user saves.
+      setMailLayout({
+        layout: 'gmail',
+        defaults: {layout: 'gmail'},
+        updatedAt: null,
+      });
+      setMailLayoutDraft('gmail');
+      setMailLayoutAvailable(false);
+    }
     // `appearance` is only read to keep an existing state on a failed refresh;
     // excluding it keeps `load` stable for the mount effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -482,10 +783,46 @@ export function SettingsScreen({
     void load();
   }, [load]);
 
+  // Keep the active view in sync with the URL: popstate covers browser
+  // Back/Forward (and programmatic popstate from the shell router); hashchange
+  // covers legacy `#appearance` / `#sender-identity` links. Alias or unknown
+  // `?view=` values are canonicalised in place with replaceState.
+  useEffect(() => {
+    const syncFromLocation = (): void => {
+      const next = resolveSettingsViewFromLocation();
+      setActiveView(next);
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('view');
+      const hashKey = window.location.hash.replace(/^#/, '').toLowerCase();
+      const hashView = SETTINGS_HASH_VIEWS[hashKey];
+      if (raw === null && hashView) {
+        window.history.replaceState({settingsView: next}, '', settingsViewHref(next));
+      } else if (raw !== null && raw !== next) {
+        window.history.replaceState({settingsView: next}, '', settingsViewHref(next));
+      }
+    };
+    syncFromLocation();
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
+  }, []);
+
+  // Each view starts at the top of the settings pane.
+  useEffect(() => {
+    if (rootRef.current) rootRef.current.scrollTop = 0;
+  }, [activeView]);
+
   const sessionAccount = accounts?.sessionAccount
     ? accounts.items.find(item => item.id === accounts.sessionAccount) ?? null
     : null;
-  const isAdmin = me?.role === 'owner' || me?.role === 'admin' || accounts?.currentPermission === 'manage';
+  // Admin shortcuts point at /admin*, which the shell gates on the app role
+  // (owner/admin) — not on mailbox permission ("manage" on your own mailbox is
+  // true for every member). Keep the two gates in sync: a member must not be
+  // offered shortcuts that /admin would refuse. The server stays the boundary.
+  const isAdmin = me?.role === 'owner' || me?.role === 'admin';
   const initials = (me?.email ?? '··').trim().slice(0, 2).toUpperCase() || '··';
   // The account the identity section (and outgoing mail) applies to: the acting
   // account, which is the session's own unless an owner/admin switched.
@@ -514,11 +851,37 @@ export function SettingsScreen({
   const backgroundStaged = bgDraft !== null && bgDraft !== 'remove';
   const backgroundRemoved = bgDraft === 'remove';
 
+  // Unsaved appearance drafts only live while the Appearance view is open.
+  // Leaving the view (for another Settings view or another screen) resets the
+  // drafts to the saved appearance so the next visit starts clean and the
+  // preview never leaks into other views.
+  useEffect(() => {
+    if (activeView === 'appearance') return;
+    setThemeDraft(appearance?.theme ?? 'light');
+    setOpacityDraft(appearance?.backgroundOpacity ?? 0.35);
+    setBgDraft(null);
+  }, [activeView, appearance]);
+
+  // Notices from the Appearance view (errors, "saved", "save to apply") belong
+  // to that view only; drop them when navigating away.
+  const previousViewRef = useRef<SettingsViewId>(activeView);
+  useEffect(() => {
+    const previous = previousViewRef.current;
+    previousViewRef.current = activeView;
+    if (previous === 'appearance' && activeView !== 'appearance') {
+      setAppearanceNotice(null);
+    }
+  }, [activeView]);
+
   // Live preview: hand the draft to the shell the moment it differs from the
   // saved appearance (no Save needed to see a theme or background). Save below
-  // persists it for this mailbox; unmounting without saving clears the preview.
+  // persists it for this mailbox; leaving the Appearance view without saving
+  // (or unmounting Settings) restores the saved visual.
   useEffect(() => {
-    if (!appearance) return;
+    if (!appearance || activeView !== 'appearance') {
+      onAppearancePreview?.(null);
+      return;
+    }
     const dirty =
       bgDraft !== null ||
       themeDraft !== appearance.theme ||
@@ -539,10 +902,11 @@ export function SettingsScreen({
         bgDraft === 'remove' ? false : bgDraft !== null ? true : appearance.hasBackground,
       backgroundOpacity: opacityDraft,
     });
-  }, [appearance, themeDraft, opacityDraft, bgDraft, onAppearancePreview]);
+  }, [appearance, themeDraft, opacityDraft, bgDraft, onAppearancePreview, activeView]);
 
-  // Leaving Settings with an unsaved preview restores the saved appearance; the
-  // shell owns the committed state, so a preview never leaks to other screens.
+  // Leaving Settings entirely with an unsaved preview restores the saved
+  // appearance; the shell owns the committed state, so a preview never leaks to
+  // other screens.
   useEffect(() => {
     return () => {
       onAppearancePreview?.(null);
@@ -883,6 +1247,128 @@ export function SettingsScreen({
     window.location.assign('/');
   }
 
+  // -------------------------------------------------------------------------
+  // View navigation (URL query param + history) and mail layout preference
+  // -------------------------------------------------------------------------
+
+  const activeViewDef =
+    SETTINGS_VIEWS.find(view => view.id === activeView) ?? SETTINGS_VIEWS[0]!;
+
+  /** Switch view and reflect it in the URL so reload/Back/Forward/deep links work. */
+  function openView(nextId: SettingsViewId, options?: {replace?: boolean}): void {
+    const url = settingsViewHref(nextId);
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (current !== url) {
+      if (options?.replace) window.history.replaceState({settingsView: nextId}, '', url);
+      else window.history.pushState({settingsView: nextId}, '', url);
+    }
+    setActiveView(nextId);
+  }
+
+  /** Plain left-click on a view link navigates in-app; modified clicks open a new tab. */
+  function onViewLinkClick(event: ReactMouseEvent<HTMLAnchorElement>, id: SettingsViewId): void {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    openView(id);
+  }
+
+  function onTabClick(event: ReactMouseEvent<HTMLAnchorElement>, id: SettingsViewId): void {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (id === activeView) {
+      // Canonicalise `/settings` (default Profile) to `?view=profile`.
+      openView(id, {replace: true});
+      return;
+    }
+    openView(id);
+  }
+
+  /** Arrow keys move between tabs like a native tablist (roving tabindex). */
+  function onTabKeyDown(
+    event: ReactKeyboardEvent<HTMLAnchorElement>,
+    currentId: SettingsViewId,
+  ): void {
+    const navKeys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
+    if (!navKeys.includes(event.key)) return;
+    event.preventDefault();
+    const count = SETTINGS_VIEWS.length;
+    const currentIndex = Math.max(
+      0,
+      SETTINGS_VIEWS.findIndex(view => view.id === currentId),
+    );
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % count;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (currentIndex - 1 + count) % count;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = count - 1;
+    }
+    const next = SETTINGS_VIEWS[nextIndex];
+    if (!next) return;
+    openView(next.id);
+    window.requestAnimationFrame(() => {
+      document.getElementById(`settings-tab-${next.id}`)?.focus();
+    });
+  }
+
+  function selectMailLayout(layout: MailLayout): void {
+    setMailLayoutDraft(layout);
+    setMailLayoutNotice(null);
+  }
+
+  async function saveMailLayoutPreference(): Promise<void> {
+    if (mailLayoutSaving) return;
+    setMailLayoutSaving(true);
+    setMailLayoutNotice(null);
+    const result = await saveMailLayoutSettings(mailLayoutDraft);
+    setMailLayoutSaving(false);
+    if (!result.ok) {
+      setMailLayoutNotice({tone: 'error', text: result.message});
+      return;
+    }
+    setMailLayout(result.data);
+    setMailLayoutDraft(result.data.layout);
+    setMailLayoutAvailable(true);
+    setMailLayoutNotice({
+      tone: 'ok',
+      text: `Mail layout saved: ${mailLayoutName(result.data.layout)} for ${
+        actingEmail || 'this mailbox'
+      }. Switching accounts switches the layout.`,
+    });
+    // Let a mounted Mail screen apply the new layout immediately; it also
+    // refetches on mount/account switch, so this is an optimisation.
+    try {
+      window.dispatchEvent(
+        new CustomEvent('dino-mail:mail-prefs-changed', {
+          detail: {layout: result.data.layout},
+        }),
+      );
+    } catch {
+      // Keep Save successful even if a custom event cannot be dispatched.
+    }
+  }
+
   const shortcuts: ReadonlyArray<{
     label: string;
     hint: string;
@@ -926,12 +1412,19 @@ export function SettingsScreen({
   ];
 
   return (
-    <div className="admin">
-      <div className="adminhead">
+    <div
+      className="admin settings-screen"
+      data-settings-view={activeView}
+      ref={rootRef}>
+      <div className="adminhead settings-head">
         <h1>Settings</h1>
         {me ? <span className="badge">{me.role}</span> : null}
         <div className="spacer" />
-        <button className="btn secondary sm" onClick={() => void load()}>
+        <button
+          className="btn secondary sm"
+          type="button"
+          data-settings-refresh
+          onClick={() => void load()}>
           <RotateCw size={14} strokeWidth={1.7} aria-hidden />
           Refresh
         </button>
@@ -946,11 +1439,64 @@ export function SettingsScreen({
         </div>
       ) : null}
 
-      <div style={PAGE}>
-        {/* ------------------------------------------------------------- */}
-        {/* Profile                                                        */}
-        {/* ------------------------------------------------------------- */}
-        <section style={SECTION}>
+      {/*
+        One row of view chips under the header. It stays pinned while a view
+        scrolls (scroll-margin on .settings-view keeps anchored sections clear
+        of it) and scrolls horizontally on narrow screens instead of wrapping
+        into several lines or pushing the page sideways.
+      */}
+      <div className="settings-nav" data-settings-nav>
+        <nav
+          className="settings-tabs"
+          role="tablist"
+          aria-label="Settings views"
+          data-settings-tabs>
+          {SETTINGS_VIEWS.map(view => {
+            const Icon = view.icon;
+            const active = view.id === activeView;
+            return (
+              <a
+                key={view.id}
+                id={`settings-tab-${view.id}`}
+                href={settingsViewHref(view.id)}
+                role="tab"
+                aria-selected={active}
+                aria-controls={`settings-panel-${view.id}`}
+                tabIndex={active ? 0 : -1}
+                data-settings-tab={view.id}
+                className={`settings-tab${active ? ' on' : ''}`}
+                onClick={event => onTabClick(event, view.id)}
+                onKeyDown={event => onTabKeyDown(event, view.id)}>
+                <Icon size={14} strokeWidth={1.7} aria-hidden="true" />
+                <span>{view.label}</span>
+              </a>
+            );
+          })}
+        </nav>
+      </div>
+
+      <div className="settings-body">
+        <div className="settings-crumb" data-settings-crumb>
+          <span>Settings</span>
+          <ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+          {' '}
+          <span className="settings-crumb-current" aria-current="page">
+            {activeViewDef.label}
+          </span>
+        </div>
+
+        <div
+          className="settings-panel"
+          id={`settings-panel-${activeView}`}
+          role="tabpanel"
+          aria-labelledby={`settings-tab-${activeView}`}
+          data-settings-panel={activeView}>
+        {activeView === 'profile' ? (
+        <section
+          id="profile"
+          data-section="profile"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead title="Profile" note="Your account on this installation." />
           <div style={{display: 'flex', alignItems: 'center', gap: 14, padding: '14px 0 6px'}}>
             {profileAvatarUrl ? (
@@ -995,12 +1541,246 @@ export function SettingsScreen({
             Name and email are managed by an administrator: the API has no
             self-service profile-edit endpoint yet.
           </div>
+
+          {/* Navigation aid: the most common destinations as cards, with
+              Change password highlighted so it is easy to find. */}
+          <div className="settings-links-head">
+            <h3>Jump to</h3>
+            <span>Change your password, signature, theme or mail layout.</span>
+          </div>
+          <div className="settings-links" data-settings-links>
+            <a
+              className="settings-linkcard"
+              data-settings-link="mail"
+              href={settingsViewHref('mail')}
+              onClick={event => onViewLinkClick(event, 'mail')}>
+              <span className="settings-linkcard-icon" aria-hidden="true">
+                <MailIcon size={16} strokeWidth={1.7} />
+              </span>
+              <span className="settings-linkcard-body">
+                <span className="settings-linkcard-title">Mail layout</span>
+                <span className="settings-linkcard-desc">
+                  Gmail-style single column or split list + reading pane.
+                </span>
+              </span>
+              <ChevronRight
+                size={15}
+                strokeWidth={1.7}
+                aria-hidden="true"
+                className="settings-linkcard-arrow"
+              />
+            </a>
+            <a
+              className="settings-linkcard"
+              data-settings-link="appearance"
+              href={settingsViewHref('appearance')}
+              onClick={event => onViewLinkClick(event, 'appearance')}>
+              <span className="settings-linkcard-icon" aria-hidden="true">
+                <Palette size={16} strokeWidth={1.7} />
+              </span>
+              <span className="settings-linkcard-body">
+                <span className="settings-linkcard-title">Appearance</span>
+                <span className="settings-linkcard-desc">
+                  Theme, background image and opacity for this mailbox.
+                </span>
+              </span>
+              <ChevronRight
+                size={15}
+                strokeWidth={1.7}
+                aria-hidden="true"
+                className="settings-linkcard-arrow"
+              />
+            </a>
+            <a
+              className="settings-linkcard"
+              data-settings-link="signature"
+              href={settingsViewHref('signature')}
+              onClick={event => onViewLinkClick(event, 'signature')}>
+              <span className="settings-linkcard-icon" aria-hidden="true">
+                <PenLine size={16} strokeWidth={1.7} />
+              </span>
+              <span className="settings-linkcard-body">
+                <span className="settings-linkcard-title">Sender identity</span>
+                <span className="settings-linkcard-desc">
+                  From name, signature/footer text and profile image.
+                </span>
+              </span>
+              <ChevronRight
+                size={15}
+                strokeWidth={1.7}
+                aria-hidden="true"
+                className="settings-linkcard-arrow"
+              />
+            </a>
+            <a
+              className="settings-linkcard highlight"
+              data-settings-link="password"
+              href={settingsViewHref('password')}
+              onClick={event => onViewLinkClick(event, 'password')}>
+              <span className="settings-linkcard-icon" aria-hidden="true">
+                <LockKeyhole size={16} strokeWidth={1.7} />
+              </span>
+              <span className="settings-linkcard-body">
+                <span className="settings-linkcard-title">
+                  Change password
+                  <span className="badge info">security</span>
+                </span>
+                <span className="settings-linkcard-desc">
+                  Update your password; every other browser session is signed out.
+                </span>
+              </span>
+              <ChevronRight
+                size={15}
+                strokeWidth={1.7}
+                aria-hidden="true"
+                className="settings-linkcard-arrow"
+              />
+            </a>
+          </div>
+          <div className="settings-more" data-settings-more>
+            <span className="settings-more-label">More</span>
+            <a
+              href={settingsViewHref('app-passwords')}
+              data-settings-link="app-passwords"
+              onClick={event => onViewLinkClick(event, 'app-passwords')}>
+              App passwords
+            </a>
+            <a
+              href={settingsViewHref('agent-tokens')}
+              data-settings-link="agent-tokens"
+              onClick={event => onViewLinkClick(event, 'agent-tokens')}>
+              Agent tokens
+            </a>
+            <a
+              href={settingsViewHref('advanced')}
+              data-settings-link="advanced"
+              onClick={event => onViewLinkClick(event, 'advanced')}>
+              Delivery &amp; booking · shortcuts
+            </a>
+          </div>
         </section>
+        ) : null}
+
+        {/* ------------------------------------------------------------- */}
+        {/* Mail layout (Gmail single column vs split reading pane)        */}
+        {/* ------------------------------------------------------------- */}
+        {activeView === 'mail' ? (
+        <section id="mail" data-section="mail" className="settings-view" style={SECTION}>
+          <SectionHead title="Mail layout" note="How messages are shown for this mailbox." />
+          <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
+            Saved per mailbox: you are editing{' '}
+            <b style={{color: 'var(--ink2)'}}>{actingEmail || me?.email || '…'}</b>. Switching
+            accounts in the topbar switches the layout with it.
+          </div>
+          <div className="settings-saved-line" data-mail-layout-current>
+            <b>Saved for this mailbox:</b>{' '}
+            <span>{mailLayoutName(mailLayout.layout)}</span>
+            {mailLayout.updatedAt
+              ? ` · updated ${fmtDateTime(mailLayout.updatedAt)}`
+              : ' · default'}
+          </div>
+          {!mailLayoutAvailable ? (
+            <div className="settings-inline-hint" data-mail-layout-fallback>
+              The server did not return a saved mail layout, so the default (Gmail style —
+              single column) is shown. Saving will try to store your choice for this mailbox.
+            </div>
+          ) : null}
+
+          <div
+            className="mail-layouts"
+            role="radiogroup"
+            aria-label="Mail layout"
+            data-mail-layouts>
+            {MAIL_LAYOUT_OPTIONS.map(option => {
+              const selected = mailLayoutDraft === option.id;
+              const saved = mailLayout.layout === option.id;
+              return (
+                <button
+                  key={option.id}
+                  id={`mm-mail-layout-${option.id}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-mail-layout={option.id}
+                  data-mail-layout-saved={saved ? 'true' : 'false'}
+                  className={`mail-layout-card${selected ? ' on' : ''}`}
+                  onClick={() => selectMailLayout(option.id)}>
+                  <span
+                    className={`layout-swatch layout-swatch-${option.id}`}
+                    aria-hidden="true">
+                    <span className="layout-swatch-list">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span className="layout-swatch-reader" />
+                  </span>
+                  <span className="mail-layout-body">
+                    <span className="mail-layout-name">
+                      {option.name}
+                      <span className="theme-card-tag">{option.tag}</span>
+                      {saved ? (
+                        <span className="badge ok" data-mail-layout-saved-badge>
+                          saved
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="mail-layout-desc">{option.description}</span>
+                  </span>
+                  <span className="theme-card-check" aria-hidden="true">
+                    <Check size={11} strokeWidth={2.4} />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="settings-actions-row">
+            <button
+              className="btn primary sm"
+              type="button"
+              id="mm-mail-layout-save"
+              data-mail-layout-save
+              disabled={mailLayoutSaving}
+              onClick={() => void saveMailLayoutPreference()}>
+              {mailLayoutSaving ? 'Saving…' : 'Save layout'}
+            </button>
+            {mailLayoutNotice ? (
+              <span
+                data-mail-layout-notice
+                style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
+                <span
+                  className={noticeBadge(mailLayoutNotice.tone).className}
+                  style={noticeBadgeStyle(mailLayoutNotice.tone)}>
+                  {noticeBadge(mailLayoutNotice.tone).label}
+                </span>
+                <span style={{fontSize: 12, color: 'var(--ink2)'}}>
+                  {mailLayoutNotice.text}
+                </span>
+              </span>
+            ) : (
+              <span style={NOTE}>
+                Nothing changes until you press Save; Mail picks it up the next time it opens.
+              </span>
+            )}
+          </div>
+          <div className="settings-inline-hint">
+            <b>Gmail style</b> is the recommended default: one full-width list, and opening a
+            message shows it full-width with Back. <b>Split</b> keeps the classic list + reading
+            pane on wide screens; on phones both layouts open a message full-width.
+          </div>
+        </section>
+        ) : null}
 
         {/* ------------------------------------------------------------- */}
         {/* Appearance (per-mailbox theme + optional background)           */}
         {/* ------------------------------------------------------------- */}
-        <section id="appearance" data-section="appearance" style={SECTION}>
+        {activeView === 'appearance' ? (
+        <section
+          id="appearance"
+          data-section="appearance"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead title="Appearance" note="Theme and background for this mailbox." />
           <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
             Saved per mailbox: you are editing{' '}
@@ -1216,11 +1996,17 @@ export function SettingsScreen({
             </>
           )}
         </section>
+        ) : null}
 
         {/* ------------------------------------------------------------- */}
         {/* Sender identity & signature                                    */}
         {/* ------------------------------------------------------------- */}
-        <section id="sender-identity" data-section="sender-identity" style={SECTION}>
+        {activeView === 'signature' ? (
+        <section
+          id="sender-identity"
+          data-section="signature"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead
             title="Sender identity & signature"
             note="From name, footer and profile image for outgoing mail."
@@ -1397,23 +2183,32 @@ export function SettingsScreen({
             )}
           </div>
         </section>
+        ) : null}
 
         {/* ------------------------------------------------------------- */}
-        {/* Change password                                                */}
+        {/* Password: change password + session sign out                   */}
         {/* ------------------------------------------------------------- */}
-        <section style={SECTION}>
+        {activeView === 'password' ? (
+        <>
+        <section
+          id="change-password"
+          data-section="password"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead title="Change password" note="At least 8 characters." />
+          <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
+            Pick a password of at least 8 characters that you do not use anywhere else.
+            Updating it signs out every other browser session; this browser stays signed in.
+          </div>
           <form
+            className="settings-pw-grid"
+            data-password-form
             onSubmit={event => void submitPassword(event)}
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: 12,
-              marginTop: 12,
-            }}>
+            noValidate>
             <label>
               <span style={LABEL}>Current password</span>
               <input
+                id="mm-password-current"
                 type="password"
                 autoComplete="current-password"
                 style={FIELD}
@@ -1423,11 +2218,16 @@ export function SettingsScreen({
                   setPasswordErrors(errors => ({...errors, current: undefined}));
                 }}
               />
-              {passwordErrors.current ? <div style={FIELD_ERROR}>{passwordErrors.current}</div> : null}
+              {passwordErrors.current ? (
+                <div style={FIELD_ERROR} data-password-error="current">
+                  {passwordErrors.current}
+                </div>
+              ) : null}
             </label>
             <label>
               <span style={LABEL}>New password</span>
               <input
+                id="mm-password-new"
                 type="password"
                 autoComplete="new-password"
                 style={FIELD}
@@ -1437,11 +2237,16 @@ export function SettingsScreen({
                   setPasswordErrors(errors => ({...errors, next: undefined}));
                 }}
               />
-              {passwordErrors.next ? <div style={FIELD_ERROR}>{passwordErrors.next}</div> : null}
+              {passwordErrors.next ? (
+                <div style={FIELD_ERROR} data-password-error="next">
+                  {passwordErrors.next}
+                </div>
+              ) : null}
             </label>
             <label>
               <span style={LABEL}>Confirm new password</span>
               <input
+                id="mm-password-confirm"
                 type="password"
                 autoComplete="new-password"
                 style={FIELD}
@@ -1451,14 +2256,27 @@ export function SettingsScreen({
                   setPasswordErrors(errors => ({...errors, confirm: undefined}));
                 }}
               />
-              {passwordErrors.confirm ? <div style={FIELD_ERROR}>{passwordErrors.confirm}</div> : null}
+              {passwordErrors.confirm ? (
+                <div style={FIELD_ERROR} data-password-error="confirm">
+                  {passwordErrors.confirm}
+                </div>
+              ) : null}
             </label>
-            <div style={{gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 10, marginTop: 2}}>
-              <button className="btn primary sm" type="submit" disabled={passwordBusy}>
+            <div
+              className="settings-form-actions"
+              style={{gridColumn: '1 / -1'}}>
+              <button
+                className="btn primary sm"
+                type="submit"
+                id="mm-password-submit"
+                data-password-submit
+                disabled={passwordBusy}>
                 {passwordBusy ? 'Updating…' : 'Update password'}
               </button>
               {passwordNotice ? (
-                <span style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
+                <span
+                  data-password-notice
+                  style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
                   <span
                     className={noticeBadge(passwordNotice.tone).className}
                     style={noticeBadgeStyle(passwordNotice.tone)}>
@@ -1471,12 +2289,57 @@ export function SettingsScreen({
               )}
             </div>
           </form>
+          <div className="settings-inline-hint">
+            Forgot your current password? An owner or admin can send you a one-time reset link
+            from <b>Admin → Accounts → Reset</b>; the link replaces the password and signs you
+            in. App passwords keep working after a password change.
+          </div>
         </section>
+
+        <section
+          id="session"
+          data-section="session"
+          className="settings-view settings-session"
+          style={{...SECTION, marginBottom: 0}}>
+          <SectionHead
+            title="Session"
+            note="Signing out clears this browser's session cookie." />
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              marginTop: 12,
+              flexWrap: 'wrap',
+            }}>
+            <button
+              className="btn secondary sm"
+              type="button"
+              data-sign-out
+              style={{color: 'var(--error)'}}
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}>
+              <LogOut size={14} strokeWidth={1.7} aria-hidden />
+              {signingOut ? 'Signing out…' : 'Sign out'}
+            </button>
+            <span style={NOTE}>
+              You will be returned to the sign-in screen. App passwords stay valid; a password
+              change keeps this browser signed in.
+            </span>
+          </div>
+        </section>
+        </>
+        ) : null}
 
         {/* ------------------------------------------------------------- */}
         {/* App passwords                                                  */}
         {/* ------------------------------------------------------------- */}
-        <section style={SECTION}>
+        {activeView === 'app-passwords' ? (
+        <section
+          id="app-passwords"
+          data-section="app-passwords"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead
             title="App passwords"
             note="For Apple Mail / iPhone (IMAP + SMTP submission)."
@@ -1485,6 +2348,8 @@ export function SettingsScreen({
 
           <div style={{display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12}}>
             <input
+              id="mm-app-label"
+              data-app-label
               style={{...FIELD, width: 240}}
               value={appLabel}
               onChange={event => setAppLabel(event.target.value)}
@@ -1504,11 +2369,19 @@ export function SettingsScreen({
                 {protocol.toUpperCase()}
               </label>
             ))}
-            <button className="btn primary sm" disabled={appBusy} onClick={() => void addAppPassword()}>
+            <button
+              className="btn primary sm"
+              type="button"
+              id="mm-app-create"
+              data-app-create
+              disabled={appBusy}
+              onClick={() => void addAppPassword()}>
               {appBusy ? 'Creating…' : 'Create app password'}
             </button>
             {appNotice ? (
-              <span style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
+              <span
+                data-app-notice
+                style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
                 <span
                   className={noticeBadge(appNotice.tone).className}
                   style={noticeBadgeStyle(appNotice.tone)}>
@@ -1521,6 +2394,8 @@ export function SettingsScreen({
 
           {appCreated ? (
             <div
+              className="settings-created"
+              data-app-created
               style={{
                 marginTop: 12,
                 padding: '10px 12px',
@@ -1537,11 +2412,16 @@ export function SettingsScreen({
               </code>
               <button
                 className="btn secondary sm"
+                type="button"
                 onClick={() => void navigator.clipboard?.writeText(appCreated.password)}>
                 <Copy size={13} strokeWidth={1.7} aria-hidden />
                 Copy
               </button>
-              <button className="btn ghost sm" onClick={() => setAppCreated(null)}>
+              <button
+                className="btn ghost sm"
+                type="button"
+                data-app-created-done
+                onClick={() => setAppCreated(null)}>
                 Done
               </button>
               <span style={{fontSize: 11, color: 'var(--ink3)', width: '100%'}}>
@@ -1551,7 +2431,7 @@ export function SettingsScreen({
             </div>
           ) : null}
 
-          <div className="mtable" style={{marginTop: 12}}>
+          <div className="mtable settings-table" data-app-table style={{marginTop: 12}}>
             <div className="mhead" style={{gridTemplateColumns: '1.3fr .9fr .9fr .9fr 72px'}}>
               <span>Label</span>
               <span>Protocols</span>
@@ -1560,27 +2440,47 @@ export function SettingsScreen({
               <span />
             </div>
             {appPasswords === null ? (
-              <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
+              <div
+                className="mrow2 settings-empty-row"
+                style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
                 Loading app passwords…
               </div>
             ) : appPasswords.length === 0 ? (
-              <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
+              <div
+                className="mrow2 settings-empty-row"
+                style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
                 No app passwords yet. Create one for each mail client you connect.
               </div>
             ) : (
               appPasswords.map(item => (
                 <div
                   key={item.id}
-                  className="mrow2"
+                  className="mrow2 settings-data-row"
+                  data-app-password-row={item.id}
                   style={{gridTemplateColumns: '1.3fr .9fr .9fr .9fr 72px', cursor: 'default'}}>
-                  <span className="nm2">{item.label}</span>
-                  <span style={{fontSize: 11.5, color: 'var(--ink2)'}}>
+                  <span className="nm2 settings-cell-label">{item.label}</span>
+                  <span
+                    className="settings-cell-meta"
+                    data-label="Protocols"
+                    style={{fontSize: 11.5, color: 'var(--ink2)'}}>
                     {item.protocols.length > 0 ? item.protocols.join(', ') : 'imap, smtp'}
                   </span>
-                  <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>{fmtDateTime(item.createdAt)}</span>
-                  <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>{fmtDateTime(item.lastUsedAt)}</span>
+                  <span
+                    className="settings-cell-meta"
+                    data-label="Created"
+                    style={{fontSize: 11.5, color: 'var(--ink3)'}}>
+                    {fmtDateTime(item.createdAt)}
+                  </span>
+                  <span
+                    className="settings-cell-meta"
+                    data-label="Last used"
+                    style={{fontSize: 11.5, color: 'var(--ink3)'}}>
+                    {fmtDateTime(item.lastUsedAt)}
+                  </span>
                   <button
-                    className="btn ghost sm"
+                    className="btn ghost sm settings-cell-action"
+                    type="button"
+                    data-app-revoke={item.id}
                     disabled={appRevoking !== null}
                     onClick={() => void revokeAppPasswordById(item.id)}>
                     {appRevoking === item.id ? '…' : 'Revoke'}
@@ -1590,11 +2490,17 @@ export function SettingsScreen({
             )}
           </div>
         </section>
+        ) : null}
 
         {/* ------------------------------------------------------------- */}
         {/* Agent access (MCP / other HTTP agents)                         */}
         {/* ------------------------------------------------------------- */}
-        <section style={SECTION}>
+        {activeView === 'agent-tokens' ? (
+        <section
+          id="agent-tokens"
+          data-section="agent-tokens"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead
             title="Agent access"
             note="Bearer tokens for MCP servers and other agents."
@@ -1610,6 +2516,8 @@ export function SettingsScreen({
 
           <div style={{display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12}}>
             <input
+              id="mm-agent-label"
+              data-agent-label
               style={{...FIELD, width: 240}}
               value={agentLabel}
               onChange={event => setAgentLabel(event.target.value)}
@@ -1630,11 +2538,19 @@ export function SettingsScreen({
                 {scope.label}
               </label>
             ))}
-            <button className="btn primary sm" disabled={agentBusy} onClick={() => void addAgentToken()}>
+            <button
+              className="btn primary sm"
+              type="button"
+              id="mm-agent-create"
+              data-agent-create
+              disabled={agentBusy}
+              onClick={() => void addAgentToken()}>
               {agentBusy ? 'Creating…' : 'Create token'}
             </button>
             {agentNotice ? (
-              <span style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
+              <span
+                data-agent-notice
+                style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
                 <span
                   className={noticeBadge(agentNotice.tone).className}
                   style={noticeBadgeStyle(agentNotice.tone)}>
@@ -1647,6 +2563,8 @@ export function SettingsScreen({
 
           {agentCreated ? (
             <div
+              className="settings-created"
+              data-agent-created
               style={{
                 marginTop: 12,
                 padding: '10px 12px',
@@ -1663,11 +2581,16 @@ export function SettingsScreen({
               </code>
               <button
                 className="btn secondary sm"
+                type="button"
                 onClick={() => void navigator.clipboard?.writeText(agentCreated.token)}>
                 <Copy size={13} strokeWidth={1.7} aria-hidden />
                 Copy
               </button>
-              <button className="btn ghost sm" onClick={() => setAgentCreated(null)}>
+              <button
+                className="btn ghost sm"
+                type="button"
+                data-agent-created-done
+                onClick={() => setAgentCreated(null)}>
                 Done
               </button>
               <span style={{fontSize: 11, color: 'var(--ink3)', width: '100%'}}>
@@ -1678,7 +2601,7 @@ export function SettingsScreen({
             </div>
           ) : null}
 
-          <div className="mtable" style={{marginTop: 12}}>
+          <div className="mtable settings-table" data-agent-table style={{marginTop: 12}}>
             <div className="mhead" style={{gridTemplateColumns: '1.2fr 1fr .9fr .9fr 82px'}}>
               <span>Label</span>
               <span>Scopes</span>
@@ -1687,40 +2610,58 @@ export function SettingsScreen({
               <span />
             </div>
             {agentTokens === null ? (
-              <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
+              <div
+                className="mrow2 settings-empty-row"
+                style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
                 Loading agent tokens…
               </div>
             ) : agentTokens.length === 0 ? (
-              <div className="mrow2" style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
+              <div
+                className="mrow2 settings-empty-row"
+                style={{gridTemplateColumns: '1fr', cursor: 'default', color: 'var(--ink3)'}}>
                 No agent tokens yet. Create one for each MCP server or agent you connect.
               </div>
             ) : (
               agentTokens.map(item => (
                 <div
                   key={item.id}
-                  className="mrow2"
+                  className="mrow2 settings-data-row"
+                  data-agent-token-row={item.id}
                   style={{
                     gridTemplateColumns: '1.2fr 1fr .9fr .9fr 82px',
                     cursor: 'default',
                     opacity: item.active ? 1 : 0.55,
                   }}>
-                  <span className="nm2">{item.label}</span>
-                  <span style={{fontSize: 11.5, color: 'var(--ink2)'}}>
+                  <span className="nm2 settings-cell-label">{item.label}</span>
+                  <span
+                    className="settings-cell-meta"
+                    data-label="Scopes"
+                    style={{fontSize: 11.5, color: 'var(--ink2)'}}>
                     {item.scopes.length > 0 ? item.scopes.join(', ') : '—'}
                   </span>
-                  <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>{fmtDateTime(item.createdAt)}</span>
-                  <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>
+                  <span
+                    className="settings-cell-meta"
+                    data-label="Created"
+                    style={{fontSize: 11.5, color: 'var(--ink3)'}}>
+                    {fmtDateTime(item.createdAt)}
+                  </span>
+                  <span
+                    className="settings-cell-meta"
+                    data-label="Last used"
+                    style={{fontSize: 11.5, color: 'var(--ink3)'}}>
                     {fmtDateTime(item.lastUsedAt)}
                   </span>
                   {item.active ? (
                     <button
-                      className="btn ghost sm"
+                      className="btn ghost sm settings-cell-action"
+                      type="button"
+                      data-agent-revoke={item.id}
                       disabled={agentRevoking !== null}
                       onClick={() => void revokeAgentTokenById(item.id)}>
                       {agentRevoking === item.id ? '…' : 'Revoke'}
                     </button>
                   ) : (
-                    <span className="badge warn">revoked</span>
+                    <span className="badge warn settings-cell-action">revoked</span>
                   )}
                 </div>
               ))
@@ -1731,11 +2672,17 @@ export function SettingsScreen({
             invalidates it immediately; the row stays here for audit.
           </div>
         </section>
+        ) : null}
 
         {/* ------------------------------------------------------------- */}
-        {/* Delivery + booking context                                     */}
+        {/* Advanced: delivery/booking summary + workspace shortcuts       */}
         {/* ------------------------------------------------------------- */}
-        <section style={SECTION}>
+        {activeView === 'advanced' ? (
+        <section
+          id="advanced"
+          data-section="advanced"
+          className="settings-view"
+          style={SECTION}>
           <SectionHead title="Delivery & booking" note="Read-only summary; edit in Admin / Calendar." />
           <FlatRow label="Sending provider" value={send ? `${send.provider} · ${send.ready ? 'ready' : 'not ready'}` : '—'} />
           <FlatRow label="From address" value={send?.from || '—'} />
@@ -1746,13 +2693,9 @@ export function SettingsScreen({
             mono={booking !== null}
           />
           <FlatRow label="Booking timezone" value={booking?.bookingTimezone ?? '—'} />
-        </section>
-
-        {/* ------------------------------------------------------------- */}
-        {/* Shortcuts                                                      */}
-        {/* ------------------------------------------------------------- */}
-        <section style={SECTION}>
-          <SectionHead title="Manage" note={isAdmin ? undefined : 'Admin shortcuts need owner/admin.'} />
+          <div className="settings-subhead">
+            <SectionHead title="Manage" note={isAdmin ? undefined : 'Admin shortcuts need owner/admin.'} />
+          </div>
           {shortcuts
             .filter(item => !item.adminOnly || isAdmin)
             .map(item => (
@@ -1760,6 +2703,7 @@ export function SettingsScreen({
                 key={item.path}
                 role="button"
                 tabIndex={0}
+                data-settings-shortcut={item.path}
                 style={TAPPABLE}
                 onClick={() => navigate(item.path)}
                 onKeyDown={event => {
@@ -1792,25 +2736,19 @@ export function SettingsScreen({
                 </span>
               </div>
             ))}
-        </section>
-
-        {/* ------------------------------------------------------------- */}
-        {/* Sign out                                                       */}
-        {/* ------------------------------------------------------------- */}
-        <section style={{...SECTION, marginBottom: 0}}>
-          <SectionHead title="Session" note="Signing out clears this browser's session cookie." />
-          <div style={{display: 'flex', alignItems: 'center', gap: 12, marginTop: 12}}>
-            <button
-              className="btn secondary sm"
-              style={{color: 'var(--error)'}}
-              disabled={signingOut}
-              onClick={() => void handleSignOut()}>
-              <LogOut size={14} strokeWidth={1.7} aria-hidden />
-              {signingOut ? 'Signing out…' : 'Sign out'}
-            </button>
-            <span style={NOTE}>You will be returned to the sign-in screen. App passwords stay valid.</span>
+          <div className="settings-inline-hint">
+            Looking for the sign-out button or password change? They live in{' '}
+            <a
+              href={settingsViewHref('password')}
+              data-settings-link="password"
+              onClick={event => onViewLinkClick(event, 'password')}>
+              Password
+            </a>
+            .
           </div>
         </section>
+        ) : null}
+        </div>
       </div>
     </div>
   );

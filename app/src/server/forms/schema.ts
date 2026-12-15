@@ -10,6 +10,7 @@
  */
 
 import {db} from '../mail/db.js';
+import {defaultInboxTag} from './inbox-tag.js';
 
 export interface FormRow {
   id: string;
@@ -23,6 +24,12 @@ export interface FormRow {
   success_redirect: string | null;
   /** Payload key holding the visitor email (default `email`). */
   email_field: string;
+  /**
+   * Inbox category notifications are tagged with (`forms` + this tag).
+   * NULL = legacy row that predates the column: fall back to
+   * `form-<public_token>`; '' = auto-tagging explicitly disabled.
+   */
+  inbox_tag: string | null;
   active: number;
   store_submissions: number;
   created_at: number;
@@ -49,7 +56,7 @@ export interface SubmissionRow {
 }
 
 export const FORM_COLUMNS =
-  'id, account_id, name, public_token, recipient_address, allowed_origins, success_redirect, email_field, active, store_submissions, created_at, updated_at';
+  'id, account_id, name, public_token, recipient_address, allowed_origins, success_redirect, email_field, inbox_tag, active, store_submissions, created_at, updated_at';
 
 export const SUBMISSION_COLUMNS =
   'id, form_id, account_id, data_json, visitor_email, visitor_name, ip, user_agent, created_at, read_at, replied_at, reply_message_id';
@@ -69,6 +76,7 @@ export function ensureFormsSchema(): void {
       allowed_origins TEXT NOT NULL DEFAULT '',
       success_redirect TEXT,
       email_field TEXT NOT NULL DEFAULT 'email',
+      inbox_tag TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       store_submissions INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL,
@@ -94,5 +102,21 @@ export function ensureFormsSchema(): void {
     CREATE INDEX IF NOT EXISTS form_submissions_form ON form_submissions(form_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS form_submissions_account ON form_submissions(account_id, created_at DESC);
   `);
+  // Schema evolution without a migration step (same pattern as
+  // `messages.body_html` in mail/db.ts): existing installs get the column lazily
+  // and every existing form is backfilled with its derived default tag
+  // (`form-<public_token>`), so the live `contact` form becomes `form-contact`
+  // as soon as this code runs. '' is preserved (auto-tagging disabled).
+  const columns = db.prepare('PRAGMA table_info(forms)').all() as unknown as Array<{name: string}>;
+  if (!columns.some(column => column.name === 'inbox_tag')) {
+    db.exec('ALTER TABLE forms ADD COLUMN inbox_tag TEXT');
+  }
+  const legacy = db
+    .prepare('SELECT id, public_token FROM forms WHERE inbox_tag IS NULL')
+    .all() as unknown as Array<{id: string; public_token: string}>;
+  if (legacy.length > 0) {
+    const update = db.prepare('UPDATE forms SET inbox_tag = ? WHERE id = ?');
+    for (const row of legacy) update.run(defaultInboxTag(row.public_token), row.id);
+  }
   schemaReady = true;
 }

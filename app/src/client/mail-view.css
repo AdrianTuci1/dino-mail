@@ -132,3 +132,26 @@
 
 /* The email document itself is transparent; theme-driven base styles are
  * injected inside the frame (see MailBody/buildMailFrameDocument). */
+
+/* ---------- full-window reader (Gmail layout + mobile/tablet reader) ----------
+ * In the full-window reader (`.reader.open`, see mail-mobile.css) the reader
+ * itself scrolls, so the iframe grows to the email's real height (no nested
+ * scroll area) and the email body uses the whole width instead of the 780px
+ * split-pane column. Split desktop never gets `.open`, so it is unchanged. */
+.reader.open .mv-body {
+  max-width: none;
+}
+
+.reader.open .mv-html-frame {
+  max-height: none;
+}
+
+@media (max-width: 900px) {
+  .mv-body {
+    max-width: none;
+  }
+
+  .mv-html-frame {
+    max-height: none;
+  }
+}

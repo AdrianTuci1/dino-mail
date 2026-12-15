@@ -14,6 +14,12 @@
  * `.ics` attachment (`text/calendar`) and a short text body with date, time and
  * timezone. Create/update REQUEST mail uses `invite.ics`; CANCEL mail uses
  * `cancel.ics`.
+ *
+ * `events.email_note` (the organizer's optional "Invitation note") is appended
+ * to the plain-text body only — after the description on an invitation, and
+ * before the attachment hint on a cancellation — so it reaches invitees in both
+ * directions without changing the iCalendar `DESCRIPTION` (which stays the event
+ * description) or the iTIP semantics.
  */
 
 import {findAccountById} from '../auth/accounts.js';
@@ -108,14 +114,19 @@ function textBody(row: EventRow, organizer: InviteOrganizer, method: InviteMetho
   const when = formatWhen(row);
 
   if (method === 'CANCEL') {
-    return [
+    const lines = [
       `This event has been cancelled: ${title}`,
       '',
       `When: ${when}`,
       `Organizer: ${organizerLabel}`,
+    ];
+    const note = row.email_note?.trim();
+    if (note) lines.push('', `Note: ${note}`);
+    lines.push(
       '',
       'The cancellation is attached as an iCalendar file (METHOD:CANCEL). Open it to remove the event from your calendar.',
-    ].join('\n');
+    );
+    return lines.join('\n');
   }
 
   const lines = [`You're invited: ${title}`, '', `When: ${when}`];
@@ -128,6 +139,10 @@ function textBody(row: EventRow, organizer: InviteOrganizer, method: InviteMetho
   lines.push(`Organizer: ${organizerLabel}`);
   if (row.description && row.description.trim().length > 0) {
     lines.push('', row.description.trim());
+  }
+  const note = row.email_note?.trim();
+  if (note) {
+    lines.push('', `Note: ${note}`);
   }
   lines.push(
     '',

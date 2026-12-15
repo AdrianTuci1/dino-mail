@@ -12,9 +12,20 @@
  *   /admin/forms       sidebar Admin nav (Domains, Mailboxes, Forms, Accounts)
  *                      + Forms tab: list (counts/status), select contact form,
  *                      endpoint + embed snippet, datalist suggestions, copy
- *                      endpoint, create "Press inquiry" with custom token
- *                      "press", edit it (name/recipient/store toggle), rotate
- *                      token (old endpoint 404, new token works), two-step delete
+ *                      endpoint, Inbox category field + list tag badge
+ *                      (form-contact / Mail → Categories), create "Press
+ *                      inquiry" with custom token "press" (default category
+ *                      form-press), edit it (name/recipient/store toggle,
+ *                      category validation + press-media), "Tag existing
+ *                      notifications" (tags 2 old contact notifications with
+ *                      forms + form-contact, idempotent, external no-op),
+ *                      rotate token (old endpoint 404, new token works),
+ *                      two-step delete
+ *   /mail categories   real loopback contact notifications delivered through
+ *                      SMTP are tagged at ingest; after Tag existing
+ *                      notifications the sidebar Categories lists forms (5) +
+ *                      form-contact (5); clicking form-contact filters the
+ *                      list to only contact notifications
  *   Submissions tab    newest-first list, unread dots, filter by form, opening
  *                      Maria's submission marks it read (API PATCH), detail
  *                      fields + reply box prefilled with \n\n---\n + quote,
@@ -29,9 +40,12 @@
  *
  * Screenshots (docs/screens by default, override SCREENSHOT_DIR):
  *   forms.png             Admin → Forms list + contact form editor, full editor
- *                         height at 1440 width (endpoint + embed snippet visible)
+ *                         height at 1440 width (Inbox category + endpoint +
+ *                         embed snippet visible)
  *   forms-submission.png  submission detail with reply typed above the quote
  *   forms-replied.png     after sending: Replied state + notice
+ *   forms-categories.png  Mail → Categories sidebar (forms, form-contact) +
+ *                         list filtered by form-contact
  *
  * Run from the app directory after `pnpm build`:
  *
@@ -56,6 +70,7 @@ import {
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import path from 'node:path';
+import nodemailer from 'nodemailer';
 
 const APP_DIR = process.cwd();
 const RUN = randomBytes(4).toString('hex');
@@ -76,6 +91,7 @@ const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ?? path.resolve(APP_DIR, '..',
 const SHOT_FORMS = path.join(SCREENSHOT_DIR, 'forms.png');
 const SHOT_SUBMISSION = path.join(SCREENSHOT_DIR, 'forms-submission.png');
 const SHOT_REPLIED = path.join(SCREENSHOT_DIR, 'forms-replied.png');
+const SHOT_CATEGORIES = path.join(SCREENSHOT_DIR, 'forms-categories.png');
 
 const failures = [];
 
@@ -542,6 +558,77 @@ async function main() {
     const supportVisitor = subByEmail.get('support-visitor@example.com');
     requireCondition(maria && ion && ana && supportVisitor, 'seeded submission ids missing');
 
+    // ---- loopback delivery: the seeded contact notifications come back
+    // through the local SMTP listener exactly like MX would deliver them
+    // (forms + form-contact tagged at ingest); two old-style copies without
+    // X-DinoMail-* headers stand in for notifications received before this
+    // feature (to be tagged by the "Tag existing notifications" button). The
+    // support form's recipient is hello@staticlabs.ro (a different account), so
+    // its notification belongs to that mailbox and is not delivered here.
+    const smtpLoopback = async raw => {
+      const transport = nodemailer.createTransport({
+        host: '127.0.0.1',
+        port: smtpPort,
+        secure: false,
+        ignoreTLS: true,
+      });
+      try {
+        await transport.sendMail({envelope: {from: OWNER_EMAIL, to: OWNER_EMAIL}, raw});
+      } finally {
+        transport.close();
+      }
+    };
+    const inboxRows = () =>
+      db
+        .prepare(
+          `SELECT m.id, m.subject, m.message_id, m.from_email
+             FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
+            WHERE m.account_id = ? AND mb.role = 'inbox'
+            ORDER BY m.uid ASC`,
+        )
+        .all(owner.id);
+    const waitInboxCount = async expected => {
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        const rows = inboxRows();
+        if (rows.length >= expected) return rows;
+        await sleep(100);
+      }
+      throw new Error(`expected ${expected} inbox message(s), got ${inboxRows().length}`);
+    };
+    const sentBox = db.prepare("SELECT id FROM mailboxes WHERE account_id = ? AND role = 'sent'").get(owner.id);
+    requireCondition(sentBox, 'owner Sent mailbox missing');
+    const contactNotifs = db
+      .prepare(
+        `SELECT message_id, raw FROM messages
+          WHERE mailbox_id = ? AND subject LIKE 'New form submission: Contact staticlabs.ro — %'
+          ORDER BY uid ASC`,
+      )
+      .all(sentBox.id);
+    requireCondition(contactNotifs.length === 3, `expected 3 seeded contact notifications, got ${contactNotifs.length}`);
+    for (const row of contactNotifs) await smtpLoopback(row.raw);
+    await waitInboxCount(3);
+    const oldRaw = (index, visitor) =>
+      [
+        `From: Adrian <${OWNER_EMAIL}>`,
+        `To: ${OWNER_EMAIL}`,
+        `Subject: New form submission: Contact staticlabs.ro — ${visitor}`,
+        `Message-ID: <old-notification-${index}-${RUN}@loopback.test>`,
+        'Date: Tue, 15 Dec 2026 20:00:00 +0000',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        `Old notification ${index} for the contact form`,
+        '',
+      ].join('\r\n');
+    for (const [index, visitor] of ['old-one@example.com', 'old-two@example.com'].entries()) {
+      await smtpLoopback(oldRaw(index, visitor));
+    }
+    const seededInbox = await waitInboxCount(5);
+    const oldInboxRows = seededInbox.filter(row => /old-one@example\.com|old-two@example\.com/.test(row.subject));
+    requireCondition(oldInboxRows.length === 2, `expected 2 old-style inbox notifications, got ${oldInboxRows.length}`);
+    const oldInboxIds = oldInboxRows.map(row => row.id);
+    console.log(`seeded 3 loopback contact notifications + 2 old-style notifications (untagged) in the owner Inbox`);
+
     // ---- headless Chrome ----------------------------------------------------
     chrome = spawn(
       CHROME,
@@ -648,6 +735,14 @@ async function main() {
         listText.includes('/api/forms/support'),
       listText,
     );
+    const tagBadges = await cdp.evaluate(`[...document.querySelectorAll('[id^="mm-form-tag-"]')].map(el => ({id: el.id, text: el.textContent.trim()}))`);
+    check(
+      'forms list shows the inbox-category badge per form (form-contact, form-support) + Mail → Categories hint',
+      tagBadges.some(badge => badge.id === 'mm-form-tag-contact' && badge.text === 'form-contact') &&
+        tagBadges.some(badge => badge.id === 'mm-form-tag-support' && badge.text === 'form-support') &&
+        /Mail → Categories/.test(listText),
+      JSON.stringify({tagBadges, listText: listText.slice(0, 500)}),
+    );
 
     await clickSelector(cdp, '#mm-form-row-contact');
     await cdp.waitForJs('contact editor values', `document.querySelector('#mm-form-name')?.value === 'Contact staticlabs.ro'`);
@@ -659,6 +754,7 @@ async function main() {
     const editorValues = await cdp.evaluate(`(() => ({
       name: document.querySelector('#mm-form-name')?.value,
       recipient: document.querySelector('#mm-form-recipient')?.value,
+      inboxTag: document.querySelector('#mm-form-inbox-tag')?.value,
       origins: document.querySelector('#mm-form-origins')?.value,
       redirect: document.querySelector('#mm-form-redirect')?.value,
       emailField: document.querySelector('#mm-form-email-field')?.value,
@@ -673,12 +769,27 @@ async function main() {
       'selecting a form fills the editor (name, recipient, origins, redirect, email field, toggles)',
       editorValues.name === 'Contact staticlabs.ro' &&
         editorValues.recipient === OWNER_EMAIL &&
+        editorValues.inboxTag === 'form-contact' &&
         editorValues.origins === `${APP_ORIGIN}\n${WWW_ORIGIN}` &&
         editorValues.redirect === REDIRECT_URL &&
         editorValues.emailField === 'email' &&
         editorValues.active === true &&
         editorValues.store === true,
       JSON.stringify(editorValues),
+    );
+    const inboxHint = await cdp.evaluate(`(() => {
+      const input = document.querySelector('#mm-form-inbox-tag');
+      const hint = input?.parentElement?.querySelector('div')?.textContent ?? '';
+      return {label: input?.parentElement?.querySelector('label')?.textContent?.trim() ?? '', hint};
+    })()`);
+    check(
+      'editor has the "Inbox category" field with Mail → Categories / forms + form-contact hint and tag-existing button',
+      inboxHint.label.toLowerCase().includes('inbox category') &&
+        inboxHint.hint.includes('Mail → Categories') &&
+        inboxHint.hint.includes('forms') &&
+        inboxHint.hint.includes('form-contact') &&
+        Boolean(await cdp.evaluate(`!!document.querySelector('#mm-form-tag-existing')`)),
+      JSON.stringify(inboxHint),
     );
     check(
       'editor shows the public endpoint (location.origin) and embed snippet with honeypot + email field',
@@ -747,6 +858,15 @@ async function main() {
     console.log('\n[2] create form (custom token) via UI');
     await clickSelector(cdp, '#mm-form-new');
     await cdp.waitForJs('new form editor', `!!document.querySelector('#mm-form-name') && !!document.querySelector('#mm-form-token')`);
+    const newInbox = await cdp.evaluate(`(() => {
+      const el = document.querySelector('#mm-form-inbox-tag');
+      return {exists: !!el, value: el?.value ?? null, placeholder: el?.placeholder ?? null};
+    })()`);
+    check(
+      'new form editor has an empty Inbox category field defaulting to form-<public token>',
+      newInbox.exists && newInbox.value === '' && /form-<public token>/.test(newInbox.placeholder ?? ''),
+      JSON.stringify(newInbox),
+    );
     await setField(cdp, '#mm-form-name', 'Press inquiry');
     await setField(cdp, '#mm-form-recipient', 'press@example.com');
     await setField(cdp, '#mm-form-token', 'press');
@@ -757,19 +877,41 @@ async function main() {
       `!!document.querySelector('#mm-form-row-press') && document.querySelector('#mm-forms-screen')?.textContent.includes('Form created')`,
     );
     await cdp.waitForJs('press endpoint shown', `document.querySelector('#mm-form-endpoint')?.value === ${JSON.stringify(`${appUrl}/api/forms/press`)}`);
+    await cdp.waitForJs('press inbox tag shown', `document.querySelector('#mm-form-inbox-tag')?.value === 'form-press'`);
     const pressForm = (await api('/api/admin/forms')).body.items.find(item => item.public_token === 'press');
     check(
-      'UI created form "Press inquiry" with custom token "press" (external recipient, origins normalized)',
+      'UI created form "Press inquiry" with custom token "press" + default inbox_tag form-press (external recipient, origins normalized)',
       Boolean(pressForm) &&
         pressForm.name === 'Press inquiry' &&
         pressForm.recipient_address === 'press@example.com' &&
         JSON.stringify(pressForm.allowed_origins) === JSON.stringify([APP_ORIGIN, 'http://localhost:5173']) &&
+        pressForm.inbox_tag === 'form-press' &&
         pressForm.active === true &&
         pressForm.store_submissions === true,
       JSON.stringify(pressForm),
     );
     const rowsAfterCreate = await cdp.evaluate(`[...document.querySelectorAll('.forms-table .mrow2')].map(r => r.id)`);
     check('forms list now has 3 rows (press selected)', rowsAfterCreate.length === 3 && rowsAfterCreate.includes('mm-form-row-press'), JSON.stringify(rowsAfterCreate));
+    const pressBadge = await textOf(cdp, '#mm-form-tag-press');
+    check('new row shows the derived form-press category badge', pressBadge?.trim() === 'form-press', String(pressBadge));
+    // External recipient: Tag existing notifications is a no-op with a clear notice.
+    await clickSelector(cdp, '#mm-form-tag-existing');
+    await cdp.waitForJs(
+      'external tag-existing notice',
+      `document.querySelector('#mm-forms-screen')?.textContent.includes('external address') && document.querySelector('#mm-forms-screen')?.textContent.includes('nothing to tag')`,
+    );
+    const createdPressExternal = (await api('/api/admin/forms')).body.items.find(item => item.public_token === 'press');
+    const pressExternalExisting = await api(`/api/admin/forms/${createdPressExternal.id}/tag-existing`, {
+      method: 'POST',
+    });
+    check(
+      'Tag existing notifications for the external-recipient press form is a no-op (tagged 0, reason external_recipient)',
+      pressExternalExisting.status === 200 &&
+        pressExternalExisting.body?.tagged === 0 &&
+        pressExternalExisting.body?.matched === 0 &&
+        pressExternalExisting.body?.reason === 'external_recipient',
+      JSON.stringify(pressExternalExisting.body),
+    );
 
     // =======================================================================
     // 3. Edit the form: name, recipient from suggestions, store toggle
@@ -795,6 +937,182 @@ async function main() {
     );
     const rowAfterEdit = await textOf(cdp, '#mm-form-row-press');
     check('list row reflects the edited name/recipient', rowAfterEdit.includes('Press & media') && rowAfterEdit.includes(`hello@${ADDED_DOMAIN}`), rowAfterEdit);
+    // Inbox category: invalid value rejected by the server, valid value saved and
+    // reflected in the list badge.
+    await setField(cdp, '#mm-form-inbox-tag', '!!!');
+    await clickSelector(cdp, '#mm-form-save');
+    await cdp.waitForJs(
+      'invalid inbox category error',
+      `document.querySelector('#mm-forms-screen')?.textContent.includes('inbox_tag must contain at least one character')`,
+    );
+    const pressInvalidTag = (await api('/api/admin/forms')).body.items.find(item => item.public_token === 'press');
+    check(
+      'UI rejects an invalid Inbox category with the server message (stored category unchanged)',
+      pressInvalidTag?.inbox_tag === 'form-press',
+      JSON.stringify(pressInvalidTag),
+    );
+    await setField(cdp, '#mm-form-inbox-tag', 'press-media');
+    await clickSelector(cdp, '#mm-form-save');
+    await cdp.waitForJs(
+      'press inbox category saved',
+      `document.querySelector('#mm-form-tag-press')?.textContent?.trim() === 'press-media' && document.querySelector('#mm-form-inbox-tag')?.value === 'press-media'`,
+    );
+    const pressRetagged = (await api('/api/admin/forms')).body.items.find(item => item.public_token === 'press');
+    check(
+      'UI saved inbox_tag press-media (normalised, persisted) and the list badge shows it',
+      pressRetagged?.inbox_tag === 'press-media',
+      JSON.stringify(pressRetagged),
+    );
+    // Local recipient without matching mail: the UI reports "no existing
+    // notifications found" for the recipient account (hello@staticlabs.ro).
+    await clickSelector(cdp, '#mm-form-tag-existing');
+    await cdp.waitForJs(
+      'no-match tag-existing notice',
+      `document.querySelector('#mm-forms-screen')?.textContent.includes('No existing notifications found') && document.querySelector('#mm-forms-screen')?.textContent.includes('hello@${ADDED_DOMAIN}')`,
+    );
+    const pressNoMatch = await api(`/api/admin/forms/${pressRetagged.id}/tag-existing`, {
+      method: 'POST',
+    });
+    check(
+      'Tag existing notifications for the press form (recipient hello@) scans the hello mailbox: matched 0, tagged 0, account hello@',
+      pressNoMatch.status === 200 &&
+        pressNoMatch.body?.tagged === 0 &&
+        pressNoMatch.body?.matched === 0 &&
+        pressNoMatch.body?.reason === null &&
+        pressNoMatch.body?.account === `hello@${ADDED_DOMAIN}`,
+      JSON.stringify(pressNoMatch.body),
+    );
+
+    // =======================================================================
+    // 3b. Inbox categories + "Tag existing notifications" (contact form) and
+    //     the Mail → Categories sidebar / filter the notifications land in.
+    // =======================================================================
+    console.log('\n[3b] Inbox categories: ingest tagging + Tag existing notifications + Mail → Categories');
+    const tagsBefore = await api('/api/mail/tags');
+    const beforeMap = new Map((tagsBefore.body?.items ?? []).map(item => [item.tag, item]));
+    check(
+      'loopback contact notifications are already tagged at ingest: forms 3, form-contact 3; old copies untagged',
+      tagsBefore.status === 200 &&
+        beforeMap.get('forms')?.count === 3 &&
+        beforeMap.get('form-contact')?.count === 3 &&
+        tagsBefore.body?.total === 3 &&
+        oldInboxIds.every(id => db.prepare('SELECT COUNT(*) AS c FROM message_tags WHERE message_id = ?').get(id)?.c === 0),
+      JSON.stringify({tags: tagsBefore.body, old: oldInboxIds.map(id => db.prepare('SELECT COUNT(*) AS c FROM message_tags WHERE message_id = ?').get(id)?.c)}),
+    );
+
+    await clickSelector(cdp, '#mm-form-row-contact');
+    await cdp.waitForJs(
+      'contact editor with inbox category',
+      `document.querySelector('#mm-form-name')?.value === 'Contact staticlabs.ro' && document.querySelector('#mm-form-inbox-tag')?.value === 'form-contact'`,
+    );
+    await clickSelector(cdp, '#mm-form-tag-existing');
+    await cdp.waitForJs(
+      'tag-existing notice',
+      `document.querySelector('#mm-forms-screen')?.textContent.includes('Tagged 2 existing notifications') && document.querySelector('#mm-forms-screen')?.textContent.includes('Mail → Categories')`,
+      15000,
+    );
+    const tagsAfter = await api('/api/mail/tags');
+    const afterMap = new Map((tagsAfter.body?.items ?? []).map(item => [item.tag, item]));
+    const oldTagRows = oldInboxIds.map(id =>
+      db.prepare('SELECT tag FROM message_tags WHERE message_id = ? ORDER BY tag').all(id).map(row => row.tag),
+    );
+    check(
+      'Tag existing notifications (UI button) tags the 2 old contact notifications with forms + form-contact',
+      tagsAfter.status === 200 &&
+        afterMap.get('forms')?.count === 5 &&
+        afterMap.get('form-contact')?.count === 5 &&
+        !afterMap.has('form-support') &&
+        tagsAfter.body?.total === 5 &&
+        oldTagRows.every(tags => JSON.stringify(tags) === JSON.stringify(['form-contact', 'forms'])),
+      JSON.stringify({tags: tagsAfter.body, oldTagRows}),
+    );
+    await clickSelector(cdp, '#mm-form-tag-existing');
+    await cdp.waitForJs(
+      'idempotent tag-existing notice',
+      `document.querySelector('#mm-forms-screen')?.textContent.includes('already carry') && document.querySelector('#mm-forms-screen')?.textContent.includes('nothing new to tag')`,
+    );
+    const tagsAfterAgain = await api('/api/mail/tags');
+    check(
+      'clicking Tag existing notifications again is idempotent (counts unchanged)',
+      tagsAfterAgain.status === 200 &&
+        new Map(tagsAfterAgain.body.items.map(item => [item.tag, item.count])).get('forms') === 5 &&
+        new Map(tagsAfterAgain.body.items.map(item => [item.tag, item.count])).get('form-contact') === 5,
+      JSON.stringify(tagsAfterAgain.body),
+    );
+
+    // Mail → Categories: sidebar lists forms + form-contact; clicking
+    // form-contact shows only the contact notifications. (form-support belongs
+    // to the hello@ account, not the owner's.)
+    await cdp.send('Page.navigate', {url: `${appUrl}/mail`});
+    await cdp.waitForJs(
+      'Mail categories sidebar',
+      `document.readyState === 'complete' && [...document.querySelectorAll('.side .nav .cat-label')].length >= 2`,
+      25000,
+    );
+    await waitSettled(cdp);
+    const sidebarCategories = await cdp.evaluate(`(() => {
+      const rows = [...document.querySelectorAll('.side .nav')].filter(row => row.querySelector('.cat-label'));
+      return rows.map(row => ({
+        tag: row.querySelector('.cat-label').textContent.trim(),
+        count: row.querySelector('.cnt')?.textContent.trim() ?? '',
+      }));
+    })()`);
+    check(
+      'Mail sidebar Categories lists forms (5) and form-contact (5) for the owner account (form-support lives in the hello@ account)',
+      sidebarCategories.some(row => row.tag === 'forms' && row.count === '5') &&
+        sidebarCategories.some(row => row.tag === 'form-contact' && row.count === '5') &&
+        !sidebarCategories.some(row => row.tag === 'form-support'),
+      JSON.stringify(sidebarCategories),
+    );
+    const clickedCategory = await cdp.evaluate(`(() => {
+      const row = [...document.querySelectorAll('.side .nav')].find(item => item.querySelector('.cat-label')?.textContent.trim() === 'form-contact');
+      if (!row) return false;
+      row.click();
+      return true;
+    })()`);
+    requireCondition(clickedCategory, 'form-contact category row not found');
+    await cdp.waitForJs(
+      'form-contact category filter applied',
+      `(() => {
+        const cards = [...document.querySelectorAll('.mailcard')];
+        if (cards.length !== 5) return false;
+        const subjects = cards.map(card => card.querySelector('.subj')?.textContent ?? '');
+        return subjects.every(subject => subject.includes('New form submission: Contact staticlabs.ro')) &&
+          !subjects.some(subject => subject.includes('New form submission: Support'));
+      })()`,
+      20000,
+    );
+    const categoryView = await cdp.evaluate(`({
+      cards: [...document.querySelectorAll('.mailcard')].map(card => card.querySelector('.subj')?.textContent ?? ''),
+      active: [...document.querySelectorAll('.side .nav.on .cat-label')].map(el => el.textContent.trim()),
+      header: document.querySelector('.maintop')?.textContent ?? document.querySelector('.content')?.textContent?.slice(0, 200) ?? '',
+    })`);
+    check(
+      'clicking Mail → Categories "form-contact" filters to only the 5 contact notifications (support excluded)',
+      categoryView.cards.length === 5 &&
+        categoryView.cards.every(subject => subject.includes('New form submission: Contact staticlabs.ro')) &&
+        categoryView.active.includes('form-contact'),
+      JSON.stringify(categoryView),
+    );
+    await waitSettled(cdp);
+    await cdp.screenshot(SHOT_CATEGORIES);
+    check(
+      'screenshot forms-categories.png written (Mail → Categories + form-contact filter)',
+      existsSync(SHOT_CATEGORIES) && readFileSync(SHOT_CATEGORIES).length > 5000,
+      SHOT_CATEGORIES,
+    );
+    // Back to Admin → Forms with the press form selected for the rotate step.
+    await cdp.send('Page.navigate', {url: `${appUrl}/admin/forms`});
+    await cdp.waitForJs(
+      'Admin → Forms after Mail categories',
+      `document.readyState === 'complete' && !!document.querySelector('#mm-forms-screen') && !!document.querySelector('#mm-form-row-press')`,
+      25000,
+    );
+    await clickSelector(cdp, '#mm-form-row-press');
+    await cdp.waitForJs(
+      'press editor reselected',
+      `document.querySelector('#mm-form-name')?.value === 'Press & media' && document.querySelector('#mm-form-inbox-tag')?.value === 'press-media'`,
+    );
 
     // =======================================================================
     // 4. Rotate token: old endpoint 404, new token works, nothing stored
@@ -821,7 +1139,8 @@ async function main() {
         newPost.status === 200 &&
         newPost.body?.ok === true &&
         pressAfterRotate?.public_token === newToken &&
-        pressAfterRotate?.endpoint === rotatedEndpoint,
+        pressAfterRotate?.endpoint === rotatedEndpoint &&
+        pressAfterRotate?.inbox_tag === 'press-media',
       JSON.stringify({rotatedEndpoint, oldPost: oldPost.status, newPost: newPost.body, token: pressAfterRotate?.public_token}),
     );
     const pressStored = db.prepare('SELECT COUNT(*) AS c FROM form_submissions WHERE form_id = ?').get(pressForm.id).c;
@@ -1143,6 +1462,8 @@ async function main() {
     console.log(`forms:             ${SHOT_FORMS}`);
     console.log(`submission/reply:  ${SHOT_SUBMISSION}`);
     console.log(`replied:           ${SHOT_REPLIED}`);
+    console.log(`categories:        ${SHOT_CATEGORIES}`);
+    console.log(`categories API:    ${JSON.stringify((await api('/api/mail/tags')).body)}`);
   } finally {
     try {
       db?.close();

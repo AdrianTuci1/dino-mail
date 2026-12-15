@@ -11,6 +11,7 @@
  *   PATCH  /api/admin/forms/:id
  *   DELETE /api/admin/forms/:id
  *   POST   /api/admin/forms/:id/rotate-token
+ *   POST   /api/admin/forms/:id/tag-existing
  *   GET    /api/admin/forms/recipients
  *   GET    /api/admin/forms/submissions?form_id=&limit=&offset=
  *   GET    /api/admin/forms/submissions/:id
@@ -38,6 +39,8 @@ export interface FormItem {
   allowed_origins: string[];
   success_redirect: string | null;
   email_field: string;
+  /** Inbox category notifications are tagged with (`forms` + this), or '' when disabled. */
+  inbox_tag: string;
   active: boolean;
   store_submissions: boolean;
   created_at: number;
@@ -51,6 +54,8 @@ export interface FormInput {
   allowed_origins?: string[];
   success_redirect?: string | null;
   email_field?: string;
+  /** Inbox category (`form-contact`); omitted on create → `form-<token>`, '' disables. */
+  inbox_tag?: string;
   active?: boolean;
   store_submissions?: boolean;
   /** Custom public token on create only (`contact`); omit for a random token. */
@@ -124,6 +129,20 @@ export interface ReplySentResponse {
   replied_at?: number;
 }
 
+export interface TagExistingResponse {
+  ok: true;
+  /** Matching notifications that gained at least one category. */
+  tagged: number;
+  /** Notifications matching the form (already-tagged ones included). */
+  matched: number;
+  /** Categories applied (`forms` + inbox_tag, deduped). */
+  tags: string[];
+  inbox_tag: string;
+  /** Recipient account whose mailbox was scanned; null for external recipients. */
+  account: string | null;
+  reason: 'external_recipient' | 'inbox_tag_disabled' | null;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<FormsResult<T>> {
   try {
     const response = await fetch(path, {
@@ -191,6 +210,17 @@ export function deleteForm(id: string): Promise<FormsResult<{ok: true; deleted: 
 /** POST /api/admin/forms/:id/rotate-token — old endpoint stops working. */
 export function rotateFormToken(id: string): Promise<FormsResult<{item: FormItem}>> {
   return request<{item: FormItem}>(`/api/admin/forms/${encodeURIComponent(id)}/rotate-token`, {
+    method: 'POST',
+  });
+}
+
+/**
+ * POST /api/admin/forms/:id/tag-existing — files the notifications already in
+ * the recipient's mailbox under Mail → Categories (`forms` + inbox_tag).
+ * Idempotent; external recipients / disabled tags answer a no-op with `reason`.
+ */
+export function tagExistingNotifications(id: string): Promise<FormsResult<TagExistingResponse>> {
+  return request<TagExistingResponse>(`/api/admin/forms/${encodeURIComponent(id)}/tag-existing`, {
     method: 'POST',
   });
 }

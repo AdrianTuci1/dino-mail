@@ -144,6 +144,8 @@ export interface ResendSendPayload {
   bcc?: string[];
   /** Optional Reply-To (Resend API field `reply_to`); omitted when unset. */
   reply_to?: string;
+  /** Optional custom headers (`X-DinoMail-*`); omitted when empty. */
+  headers?: Record<string, string>;
   subject: string;
   text: string;
   html?: string;
@@ -160,6 +162,7 @@ export async function sendResendEmail(key: string, payload: ResendSendPayload): 
       ...(payload.cc && payload.cc.length > 0 ? {cc: payload.cc} : {}),
       ...(payload.bcc && payload.bcc.length > 0 ? {bcc: payload.bcc} : {}),
       ...(payload.reply_to ? {reply_to: payload.reply_to} : {}),
+      ...(payload.headers && Object.keys(payload.headers).length > 0 ? {headers: payload.headers} : {}),
       subject: payload.subject,
       text: payload.text,
       ...(payload.html ? {html: payload.html} : {}),

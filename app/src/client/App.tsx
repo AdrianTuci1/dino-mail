@@ -67,6 +67,7 @@ import {
   LogOut,
   Mail,
   Mailbox,
+  Menu,
   Search,
   Send,
   Settings,
@@ -77,6 +78,7 @@ import {
   Tag,
   Trash2,
   Users,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -321,6 +323,8 @@ function Workspace({
   const [draftId, setDraftId] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  /** Mobile/tablet: the sidebar is an off-canvas drawer toggled by the topbar hamburger. */
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   // Command palette (⌘K / Ctrl+K): real actions, filtered locally.
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -451,6 +455,7 @@ function Workspace({
   async function handleSwitchAccount(id: string): Promise<void> {
     if (switching) return;
     setSwitcherOpen(false);
+    setDrawerOpen(false);
     if (id === accounts?.current) return;
     setSwitching(true);
     setSwitchError(null);
@@ -517,11 +522,18 @@ function Workspace({
     return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, onAccountsChanged);
   }, [refreshAccounts]);
 
+  // The mobile drawer closes whenever navigation actually happens: a folder or
+  // category choice, a route change, or opening the composer/palette.
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [path, folder, category, screen]);
+
   /** Opens the palette fresh (empty query, first row selected). */
   function openPalette(): void {
     setPaletteQuery('');
     setPaletteIndex(0);
     setPaletteOpen(true);
+    setDrawerOpen(false);
     // The palette is a modal surface: no point keeping a dropdown under it.
     setMenuOpen(false);
     setSwitcherOpen(false);
@@ -760,6 +772,14 @@ function Workspace({
       }
       // While the palette is open its input owns arrows/Enter/Escape.
       if (paletteOpen) return;
+      // Escape closes the mobile navigation drawer, even while a field has focus.
+      if (event.key === 'Escape' && drawerOpen) {
+        event.preventDefault();
+        setDrawerOpen(false);
+        return;
+      }
+      // Single-key shortcuts (m/c/b/a, /) do not fire underneath the open drawer.
+      if (drawerOpen) return;
       // A centered admin modal owns the keyboard while open: its own Escape
       // handler closes it, and single-key navigation (m/c/b/a, /) must not
       // navigate away underneath it.
@@ -778,11 +798,12 @@ function Workspace({
         setCompose(false);
         setMenuOpen(false);
         setSwitcherOpen(false);
+        setDrawerOpen(false);
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [adminAllowed, paletteOpen]);
+  }, [adminAllowed, paletteOpen, drawerOpen]);
 
   async function handleLogout() {
     if (loggingOut) return;
@@ -807,6 +828,7 @@ function Workspace({
    * below does not need a separate HTML variant.
    */
   function openCompose(prefill?: ComposePrefill): void {
+    setDrawerOpen(false);
     setComposeTitle(prefill?.title ?? 'New message');
     setTo(prefill?.to ?? '');
     setCc('');
@@ -822,6 +844,7 @@ function Workspace({
    * plus the row id, so autosave updates that draft and a send deletes it.
    */
   function openComposeDraft(prefill: ComposeDraftPrefill): void {
+    setDrawerOpen(false);
     setComposeTitle(prefill.title ?? 'Draft');
     setTo(prefill.to);
     setCc(prefill.cc);
@@ -834,6 +857,7 @@ function Workspace({
 
   /** Plain folder view: a folder click always drops any category filter. */
   function openFolder(key: string): void {
+    setDrawerOpen(false);
     setCategory(null);
     setFolder(key);
     if (screen !== 'mail') navigate('/mail');
@@ -844,6 +868,7 @@ function Workspace({
    * are an Inbox feature, so the folder always returns to Inbox.
    */
   function openCategory(tag: string): void {
+    setDrawerOpen(false);
     setCategory(tag);
     setFolder('inbox');
     if (screen !== 'mail') navigate('/mail');
@@ -898,12 +923,22 @@ function Workspace({
       style={appearanceStyle(appearance) as CSSProperties}>
       {backgroundActive ? <div className="app-bg" aria-hidden="true" /> : null}
       {screen !== 'booking' && (
-        <header className="topbar">
-          <button className="brand" onClick={() => navigate('/mail')}>
+        <header className={`topbar${screen === 'mail' ? ' has-search' : ''}`}>
+          <button
+            type="button"
+            className="menubtn"
+            title="Open navigation"
+            aria-label="Open navigation"
+            aria-controls="app-sidebar"
+            aria-expanded={drawerOpen}
+            onClick={() => setDrawerOpen(true)}>
+            <Menu size={18} strokeWidth={1.8} aria-hidden />
+          </button>
+          <button className="brand" onClick={() => navigate('/mail')} title="DinoMail">
             <BrandMark size={26} />
             <span>DinoMail</span>
           </button>
-          <div style={{position: 'relative'}}>
+          <div className="mb-wrap">
             <button
               className="mb-switch"
               title={accounts ? `Mailbox: ${topbarEmail} (switch account)` : 'Mailbox'}
@@ -921,11 +956,11 @@ function Workspace({
                   return !open;
                 });
               }}>
-              <b>{topbarEmail}</b>
-              {currentAccount && currentAccount.counts.unread > 0 ? (
-                <span style={{color: 'var(--ink3)'}}>{currentAccount.counts.unread} unread</span>
-              ) : null}
-              <span style={{color: 'var(--ink3)', display: 'inline-flex'}}>
+                <b>{topbarEmail}</b>
+                {currentAccount && currentAccount.counts.unread > 0 ? (
+                  <span className="mb-unread">{currentAccount.counts.unread} unread</span>
+                ) : null}
+              <span className="mb-chevron">
                 {switching ? (
                   '…'
                 ) : (
@@ -936,19 +971,9 @@ function Workspace({
             {switcherOpen && accounts ? (
               <div
                 role="listbox"
+                className="mb-menu"
                 onClick={event => event.stopPropagation()}
-                style={{
-                  position: 'absolute',
-                  left: 0,
-                  top: 36,
-                  width: 320,
-                  zIndex: 30,
-                  background: 'var(--surface)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 12,
-                  boxShadow: 'var(--shadow-menu)',
-                  padding: 8,
-                }}>
+                aria-label="Mailboxes">
                 <div
                   style={{
                     fontSize: 10,
@@ -1091,13 +1116,14 @@ function Workspace({
                   setQuery(event.target.value);
                 }}
                 placeholder="Search mail"
+                aria-label="Search mail"
               />
               <span className="kbd">/</span>
             </div>
           ) : null}
           <div className="spacer" />
           <button
-            className="btn ghost sm"
+            className="btn ghost sm cmd-btn"
             title="Command palette (⌘K)"
             aria-haspopup="dialog"
             aria-expanded={paletteOpen}
@@ -1189,7 +1215,37 @@ function Workspace({
         <BookingScreen onBack={() => navigate('/mail')} />
       ) : (
         <div className="body">
-          <aside className="side">
+          {drawerOpen ? (
+            <div
+              className="side-backdrop on"
+              role="presentation"
+              aria-hidden="true"
+              onClick={() => setDrawerOpen(false)}
+            />
+          ) : null}
+          <aside
+            className={`side${drawerOpen ? ' open' : ''}`}
+            id="app-sidebar"
+            aria-label="Navigation"
+            onClick={event => {
+              // Any nav choice closes the mobile drawer, including a click on the
+              // already-active folder (where no state/path change would fire).
+              if ((event.target as HTMLElement).closest('.nav, .compose')) setDrawerOpen(false);
+            }}>
+            <div className="drawer-head">
+              <span className="drawer-title">
+                <BrandMark size={22} />
+                <span>DinoMail</span>
+              </span>
+              <button
+                type="button"
+                className="iconbtn"
+                aria-label="Close navigation"
+                title="Close navigation"
+                onClick={() => setDrawerOpen(false)}>
+                <X size={16} strokeWidth={1.8} aria-hidden />
+              </button>
+            </div>
             {screen === 'mail' && (
               <button className="compose" onClick={() => openCompose()}>
                 <SquarePen size={15} strokeWidth={1.7} aria-hidden />
@@ -1204,6 +1260,12 @@ function Workspace({
                 Back to mail
               </div>
             )}
+            <div className="nav drawer-only" onClick={() => openPalette()}>
+              <span className="ic">
+                <Command size={15} strokeWidth={1.7} aria-hidden />
+              </span>
+              Command palette
+            </div>
 
             {screen === 'mail' && (
               <>

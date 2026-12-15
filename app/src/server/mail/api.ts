@@ -155,6 +155,91 @@ export function messageMailboxId(accountId: string, messageId: string): string |
   return row?.mailbox_id ?? null;
 }
 
+/**
+ * Actions accepted by `POST /api/mail/batch` (see `mail/routes.ts`).
+ *
+ * `read`/`unread` and `star`/`unstar` set one flag on every selected message;
+ * `move` moves to `folder`; `archive`, `spam` and `trash` are shorthand moves to
+ * those folders; `delete` is the same as `trash` (mail is never dropped by a
+ * batch — the only hard delete stays `emptyTrash`).
+ */
+export const BATCH_ACTIONS = [
+  'read',
+  'unread',
+  'star',
+  'unstar',
+  'move',
+  'delete',
+  'archive',
+  'spam',
+  'trash',
+] as const;
+export type BatchAction = (typeof BATCH_ACTIONS)[number];
+
+export function isBatchAction(value: unknown): value is BatchAction {
+  return typeof value === 'string' && (BATCH_ACTIONS as readonly string[]).includes(value);
+}
+
+/** Maximum ids accepted by one `POST /api/mail/batch` request. */
+export const BATCH_MAX_IDS = 200;
+
+/** One message as the batch endpoint needs it: folder + current flags. */
+export interface BatchMessageState {
+  id: string;
+  mailboxId: string;
+  /** Current IMAP UID inside `mailboxId` (needed to record a QRESYNC expunge on move). */
+  uid: number;
+  /** Canonical folder key (or the raw role for custom folders). */
+  folder: string;
+  unread: boolean;
+  flagged: boolean;
+}
+
+/**
+ * Resolves batch message ids to the acting account's messages, in request
+ * order. Ids that do not belong to the account (unknown, or another account's)
+ * are omitted: the route counts them as ignored, so a cross-account id can
+ * never be touched. Callers cap the list at `BATCH_MAX_IDS` before calling.
+ */
+export function batchMessageStates(
+  accountId: string,
+  ids: readonly string[],
+): BatchMessageState[] {
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT m.id AS id, m.mailbox_id AS mailbox_id, m.uid AS uid, mb.role AS mailbox_role,
+              m.seen AS seen, m.flagged AS flagged
+         FROM messages m
+         JOIN mailboxes mb ON mb.id = m.mailbox_id
+        WHERE m.account_id = ? AND m.id IN (${placeholders})`,
+    )
+    .all(accountId, ...ids) as unknown as Array<{
+    id: string;
+    mailbox_id: string;
+    uid: number;
+    mailbox_role: string | null;
+    seen: number;
+    flagged: number;
+  }>;
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const states: BatchMessageState[] = [];
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) continue;
+    states.push({
+      id: row.id,
+      mailboxId: row.mailbox_id,
+      uid: Number(row.uid),
+      folder: folderDisplayKey(row.mailbox_role) ?? 'inbox',
+      unread: row.seen === 0,
+      flagged: row.flagged === 1,
+    });
+  }
+  return states;
+}
+
 /** One entry of the Admin folder selector. */
 export interface FolderOption {
   /** `mailboxes.id`, or null for a canonical folder never used yet (created on grant). */
@@ -201,6 +286,15 @@ export interface MailListItem {
   folder: RealFolderKey;
   /** Plus-addressing categories of this copy (`you+news@host` -> `news`), sorted. */
   tags: string[];
+  /**
+   * True when the stored MIME carries a non-inline attachment part (Gmail-style
+   * paperclip in the list). Derived cheaply from the raw MIME
+   * (`Content-Disposition: attachment`), so it also covers legacy/Sent copies
+   * that never entered the attachment catalog.
+   */
+  hasAttachments: boolean;
+  /** True when the stored MIME carries a calendar part (`text/calendar` / VCALENDAR). */
+  hasCalendar: boolean;
 }
 
 export interface MailDetail extends MailListItem {
@@ -254,6 +348,9 @@ interface MessageRow {
   seen: number;
   flagged: number;
   mailbox_role?: string | null;
+  /** SQL CASE flags, see SELECT_LIST. */
+  has_attachments?: number | null;
+  has_calendar?: number | null;
 }
 
 interface MessageDetailRow extends MessageRow {
@@ -286,12 +383,28 @@ function toItem(row: MessageRow): MailListItem {
     folder: folderKeyForRole(row.mailbox_role ?? null),
     // Filled by attachTags()/getMessage(); [] keeps every payload self-describing.
     tags: [],
+    hasAttachments: row.has_attachments === 1,
+    hasCalendar: row.has_calendar === 1,
   };
 }
 
+/**
+ * List-row projection. The two CASE columns are a deliberately cheap heuristic
+ * over the stored raw MIME (no MIME parse per row): a `Content-Disposition:
+ * attachment` header means the row gets the paperclip, and a calendar content
+ * type/VCALENDAR payload means the row gets the calendar marker. Inline
+ * `Content-Disposition: inline` parts (signature logos, cid images) do not
+ * count as attachments, matching the reader's chip filter.
+ */
 const SELECT_LIST = `
   SELECT m.id, m.thread_id, m.from_name, m.from_email, m.subject, m.preview,
-         m.received_at, m.seen, m.flagged, mb.role AS mailbox_role
+         m.received_at, m.seen, m.flagged, mb.role AS mailbox_role,
+         CASE WHEN m.raw LIKE '%content-disposition: attachment%'
+                OR m.raw LIKE '%content-disposition:attachment%'
+              THEN 1 ELSE 0 END AS has_attachments,
+         CASE WHEN m.raw LIKE '%text/calendar%'
+                OR m.raw LIKE '%begin:vcalendar%'
+              THEN 1 ELSE 0 END AS has_calendar
     FROM messages m
     JOIN mailboxes mb ON mb.id = m.mailbox_id
 `;
@@ -526,10 +639,15 @@ export function removeMessageTag(accountId: string, messageId: string, tag: stri
 }
 
 /**
- * Most recent messages of one folder (newest first), optionally narrowed to one
+ * One page of messages of one folder (newest first), optionally narrowed to one
  * plus tag. `allowedMailboxIds` scopes the result to the folders a folder-only
  * grantee may read (null = all folders). The tag predicate is part of the WHERE
- * clause, so it applies before LIMIT and the counts in `listTags` match.
+ * clause, so it applies before LIMIT/OFFSET and the counts in `listTags` match.
+ *
+ * Ordering is `received_at DESC, id DESC`: received_at alone can tie (two mails
+ * delivered in the same millisecond), and a stable tiebreaker is what keeps
+ * `offset` pages from duplicating or skipping a row. `offset` defaults to 0 and
+ * `limit` to 100, so the original `/api/mail/list` contract is unchanged.
  */
 export function listByFolder(
   accountId: string,
@@ -537,7 +655,10 @@ export function listByFolder(
   limit = 100,
   allowedMailboxIds: MailboxScope = null,
   tag: string | null = null,
+  offset = 0,
 ): MailListItem[] {
+  const safeLimit = Math.max(0, Math.trunc(limit));
+  const safeOffset = Math.max(0, Math.trunc(offset));
   const scope = mailboxScope('m.mailbox_id', allowedMailboxIds);
   const tagFilter = tagScope(tag);
   if (folder === 'starred') {
@@ -545,9 +666,9 @@ export function listByFolder(
       .prepare(
         `${SELECT_LIST}
           WHERE m.account_id = ? AND m.flagged = 1${scope.sql}${tagFilter.sql}
-          ORDER BY m.received_at DESC LIMIT ?`,
+          ORDER BY m.received_at DESC, m.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(accountId, ...scope.params, ...tagFilter.params, limit) as unknown as MessageRow[];
+      .all(accountId, ...scope.params, ...tagFilter.params, safeLimit, safeOffset) as unknown as MessageRow[];
     return attachTags(accountId, rows.map(toItem));
   }
   const roles = rolesForFolder(folder);
@@ -556,10 +677,47 @@ export function listByFolder(
     .prepare(
       `${SELECT_LIST}
         WHERE m.account_id = ? AND mb.role IN (${placeholders})${scope.sql}${tagFilter.sql}
-        ORDER BY m.received_at DESC LIMIT ?`,
+        ORDER BY m.received_at DESC, m.id DESC LIMIT ? OFFSET ?`,
     )
-    .all(accountId, ...roles, ...scope.params, ...tagFilter.params, limit) as unknown as MessageRow[];
+    .all(accountId, ...roles, ...scope.params, ...tagFilter.params, safeLimit, safeOffset) as unknown as MessageRow[];
   return attachTags(accountId, rows.map(toItem));
+}
+
+/**
+ * Total messages matching one folder view (same WHERE scope as `listByFolder`,
+ * so `hasMore = offset + items.length < total` is exact for folder-only grantees
+ * and tag filters too). Used for the list's `{total, limit, offset, hasMore}`
+ * pagination fields; one COUNT query, no rows loaded.
+ */
+export function countByFolder(
+  accountId: string,
+  folder: FolderKey,
+  allowedMailboxIds: MailboxScope = null,
+  tag: string | null = null,
+): number {
+  const scope = mailboxScope('m.mailbox_id', allowedMailboxIds);
+  const tagFilter = tagScope(tag);
+  if (folder === 'starred') {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS count FROM messages m
+          WHERE m.account_id = ? AND m.flagged = 1${scope.sql}${tagFilter.sql}`,
+      )
+      .get(accountId, ...scope.params, ...tagFilter.params) as unknown as {count: number} | undefined;
+    return Number(row?.count ?? 0);
+  }
+  const roles = rolesForFolder(folder);
+  const placeholders = roles.map(() => '?').join(',');
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM messages m
+         JOIN mailboxes mb ON mb.id = m.mailbox_id
+        WHERE m.account_id = ? AND mb.role IN (${placeholders})${scope.sql}${tagFilter.sql}`,
+    )
+    .get(accountId, ...roles, ...scope.params, ...tagFilter.params) as unknown as
+    | {count: number}
+    | undefined;
+  return Number(row?.count ?? 0);
 }
 
 /** Kept for the original `/api/mail/list` contract used by older clients. */
@@ -634,7 +792,13 @@ export function getMessage(accountId: string, id: string): MailDetail | null {
     .prepare(
       `SELECT m.id, m.thread_id, m.from_name, m.from_email, m.to_json, m.subject,
               m.preview, m.body_text, m.body_html, m.received_at, m.seen, m.flagged,
-              mb.role AS mailbox_role
+              mb.role AS mailbox_role,
+              CASE WHEN m.raw LIKE '%content-disposition: attachment%'
+                     OR m.raw LIKE '%content-disposition:attachment%'
+                   THEN 1 ELSE 0 END AS has_attachments,
+              CASE WHEN m.raw LIKE '%text/calendar%'
+                     OR m.raw LIKE '%begin:vcalendar%'
+                   THEN 1 ELSE 0 END AS has_calendar
          FROM messages m
          JOIN mailboxes mb ON mb.id = m.mailbox_id
         WHERE m.id = ? AND m.account_id = ?`,
@@ -765,7 +929,7 @@ export function searchMessages(
             OR COALESCE(m.preview, '') LIKE ? ESCAPE '\\'
             OR COALESCE(m.body_text, '') LIKE ? ESCAPE '\\'
           )${scope.sql}
-        ORDER BY m.received_at DESC LIMIT ?`,
+        ORDER BY m.received_at DESC, m.id DESC LIMIT ?`,
     )
     .all(
       accountId,

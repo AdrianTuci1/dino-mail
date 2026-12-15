@@ -1,0 +1,801 @@
+/* ==========================================================================
+   Calendar extras: view switcher, Week/Day time grid, content templates,
+   delete confirmation, booking availability picker and booking page copy.
+   Loaded by Calendar.tsx and Booking.tsx; every colour goes through the theme
+   tokens in styles.css so light/dark/sand/ocean/midnight stay readable.
+   ========================================================================== */
+
+/* ---------- view switcher (Month · Week · Day) ---------- */
+.seg button {
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  color: var(--ink2);
+  background: var(--surface);
+  cursor: pointer;
+  line-height: 1.35;
+}
+.seg button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.seg button.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.seg button:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+
+/* Keep the calendar header on one row at desktop width (the day title is long
+   and the Booking availability button sits next to Subscribe/Event). */
+.calhead {
+  gap: 6px;
+}
+.calhead .btn.sm {
+  padding: 0 8px;
+}
+.calmonth {
+  white-space: nowrap;
+}
+
+/* Header buttons wrap instead of overflowing when the extra Booking
+   availability button is present on narrow/tablet widths. */
+@media (max-width: 1200px) {
+  .calhead {
+    flex-wrap: wrap;
+  }
+  .calmonth {
+    white-space: normal;
+  }
+}
+
+/* The calendar rail now carries Upcoming, Content templates and the Booking
+   page settings; let it scroll inside the app shell instead of clipping. */
+.upcoming {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+/* ---------- Week / Day time grid ---------- */
+.tg-shell {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.tg-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.tg-inner {
+  position: relative;
+  min-width: 0;
+}
+.tg-head {
+  display: grid;
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  min-height: 46px;
+}
+.tg-corner {
+  border-right: 1px solid var(--line2);
+  background: var(--table-head-bg);
+}
+.tg-dayhead {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 6px;
+  border: 0;
+  border-right: 1px solid var(--line2);
+  background: var(--table-head-bg);
+  color: var(--ink2);
+  cursor: pointer;
+  min-width: 0;
+}
+.tg-dayhead:last-child {
+  border-right: 0;
+}
+.tg-dayhead:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.tg-dayhead .tg-dow {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink3);
+}
+.tg-dayhead .tg-date {
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 999px;
+}
+.tg-dayhead.today .tg-date {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.tg-allday {
+  display: grid;
+  position: sticky;
+  top: 46px;
+  z-index: 3;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.tg-allday-label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink3);
+  text-align: right;
+  padding: 6px 6px 6px 4px;
+  border-right: 1px solid var(--line2);
+  background: var(--table-head-bg);
+}
+.tg-allday-col {
+  min-height: 30px;
+  min-width: 0;
+  padding: 3px 3px 4px;
+  border-right: 1px solid var(--line2);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  cursor: pointer;
+}
+.tg-allday-col:last-child {
+  border-right: 0;
+}
+.tg-allday-col:hover {
+  background: var(--row-hover);
+}
+.tg-allday-ev {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  border-radius: 5px;
+  padding: 2px 5px;
+  background: var(--ev-bg);
+  color: var(--ev-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.tg-allday-ev.g {
+  background: var(--ev-g-bg);
+  color: var(--ev-g-ink);
+}
+.tg-allday-ev.w {
+  background: var(--ev-w-bg);
+  color: var(--ev-w-ink);
+}
+.tg-allday-add {
+  align-self: flex-start;
+  border: 0;
+  background: none;
+  color: var(--ink4);
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.tg-allday-col:hover .tg-allday-add {
+  color: var(--ink2);
+}
+.tg-body {
+  display: grid;
+  background: var(--surface);
+}
+.tg-times {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--surface);
+  border-right: 1px solid var(--line2);
+}
+.tg-time {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink3);
+  text-align: right;
+  padding: 2px 5px 0 0;
+  box-sizing: border-box;
+  transform: translateY(-6px);
+  font-variant-numeric: tabular-nums;
+}
+.tg-col {
+  position: relative;
+  min-width: 0;
+  border-right: 1px solid var(--line2);
+  background-image: linear-gradient(to bottom, var(--line2) 1px, transparent 1px);
+  background-repeat: repeat-y;
+  cursor: copy;
+}
+.tg-col:last-child {
+  border-right: 0;
+}
+.tg-col:hover {
+  background-color: var(--row-hover);
+}
+.tg-col.today {
+  background-color: var(--muted);
+}
+.tg-col.today:hover {
+  background-color: var(--row-hover);
+}
+.tg-ev {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border-radius: 6px;
+  padding: 3px 5px;
+  background: var(--ev-bg);
+  color: var(--ev-ink);
+  overflow: hidden;
+  cursor: pointer;
+  border-left: 3px solid var(--ev-ink);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.tg-ev:hover {
+  filter: brightness(0.97);
+  z-index: 2;
+}
+.tg-ev.g {
+  background: var(--ev-g-bg);
+  color: var(--ev-g-ink);
+  border-left-color: var(--ev-g-ink);
+}
+.tg-ev.w {
+  background: var(--ev-w-bg);
+  color: var(--ev-w-ink);
+  border-left-color: var(--ev-w-ink);
+}
+.tg-ev:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+.tg-ev-time {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.78;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tg-ev-time svg {
+  flex: none;
+}
+.tg-ev-title {
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.tg-ev.short {
+  padding: 1px 5px;
+}
+.tg-ev.short .tg-ev-title {
+  -webkit-line-clamp: 1;
+}
+.tg-hint {
+  font-size: 10.5px;
+  color: var(--ink3);
+  padding: 6px 2px 0;
+}
+
+/* ---------- delete confirmation dialog ---------- */
+.del-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--ink2);
+  line-height: 1.55;
+}
+.del-body strong {
+  color: var(--ink);
+}
+.del-warn {
+  border: 1px solid var(--err-border);
+  background: var(--err-bg);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.del-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: var(--table-head-bg);
+  cursor: pointer;
+}
+.del-option input {
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+.del-option-text {
+  min-width: 0;
+}
+.del-option-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.del-option-hint {
+  display: block;
+  font-size: 11px;
+  color: var(--ink3);
+  margin-top: 2px;
+  line-height: 1.45;
+}
+.del-error {
+  font-size: 11.5px;
+  color: var(--error);
+}
+.del-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- content templates ---------- */
+.tpl-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 6px 8px;
+  margin-top: 5px;
+  cursor: pointer;
+}
+.tpl-row:first-child {
+  margin-top: 0;
+}
+.tpl-row:hover {
+  background: var(--hover);
+  border-color: var(--control-border);
+}
+.tpl-row:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+.tpl-row .tpl-name {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tpl-row .tpl-meta {
+  font-size: 10.5px;
+  color: var(--ink3);
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.tpl-empty {
+  font-size: 11px;
+  color: var(--ink3);
+  line-height: 1.5;
+}
+.tpl-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.tpl-inline input {
+  flex: 1;
+  min-width: 120px;
+}
+.tpl-note {
+  font-size: 10.5px;
+  color: var(--ink3);
+  margin-top: 5px;
+}
+.field-area {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 12.5px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+.field-area:focus {
+  border-color: var(--control-border);
+}
+.field-hint {
+  font-size: 10.5px;
+  color: var(--ink3);
+  margin-top: 5px;
+  line-height: 1.45;
+}
+.tpl-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ---------- booking availability picker ---------- */
+.avail-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.avail-label {
+  display: block;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink3);
+  font-weight: 700;
+  margin-bottom: 5px;
+}
+.avail-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.avail-chip {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.avail-chip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.avail-chip.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.avail-chip:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+.avail-duration {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.avail-duration .avail-label {
+  margin: 0;
+}
+.avail-duration-input {
+  width: 62px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 7px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--surface);
+  outline: none;
+  box-sizing: border-box;
+}
+.avail-duration-unit {
+  font-size: 11px;
+  color: var(--ink3);
+}
+.avail-summary {
+  font-size: 12px;
+  color: var(--ink2);
+  background: var(--table-head-bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 7px 10px;
+  margin-bottom: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  /* Reserve two lines so painting the first cell (which changes the summary
+     text) can never shift the grid under the pointer mid-drag. */
+  min-height: 51px;
+  box-sizing: border-box;
+}
+.avail-summary b {
+  color: var(--ink);
+}
+.avail-error {
+  font-size: 11.5px;
+  color: var(--error);
+  margin: 0 0 8px;
+  line-height: 1.45;
+}
+.avail-scroll {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: auto;
+  max-height: min(44vh, 360px);
+  background: var(--surface);
+}
+.avail-grid {
+  display: grid;
+  grid-template-columns: 48px repeat(7, minmax(36px, 1fr));
+  gap: 2px;
+  padding: 2px;
+  min-width: 316px;
+  align-items: stretch;
+}
+.avail-corner {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--surface);
+  height: 36px;
+}
+.avail-dayhead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 3px 2px 4px;
+  cursor: pointer;
+  color: var(--ink2);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  min-height: 36px;
+  box-sizing: border-box;
+}
+.avail-dayhead small {
+  display: block;
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--ink3);
+  margin-top: 1px;
+}
+.avail-dayhead.on {
+  color: var(--ink);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.avail-dayhead:hover {
+  background: var(--hover);
+}
+.avail-time {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink3);
+  text-align: right;
+  padding: 1px 5px 0 0;
+  height: 20px;
+  line-height: 20px;
+  box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.avail-cell {
+  height: 20px;
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  background: var(--muted);
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-sizing: border-box;
+  transition: background-color 0.06s linear, border-color 0.06s linear;
+}
+.avail-cell:hover {
+  border-color: var(--control-border);
+  background: var(--hover);
+}
+.avail-cell.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.avail-cell.on:hover {
+  background: var(--accent);
+  opacity: 0.92;
+}
+.avail-cell:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+  z-index: 1;
+}
+.avail-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--ink3);
+}
+.avail-legend .swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  vertical-align: -2px;
+  margin-right: 4px;
+  box-sizing: border-box;
+}
+.avail-legend .swatch.on {
+  background: var(--accent);
+  border: 1px solid var(--accent);
+}
+.avail-legend .swatch.off {
+  background: var(--muted);
+  border: 1px solid var(--line2);
+}
+.avail-preview {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--table-head-bg);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  color: var(--ink2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.avail-preview b {
+  color: var(--ink);
+}
+.avail-preview-slots {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  margin-top: 2px;
+  word-spacing: 2px;
+}
+
+/* ---------- booking page content additions ---------- */
+.bdesc {
+  margin-top: 14px;
+  max-width: 46ch;
+}
+.bdesc p {
+  margin: 0 0 9px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--ink2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.bdesc p:last-child {
+  margin-bottom: 0;
+}
+.bavail {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--ink2);
+  background: var(--table-head-bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px 10px;
+  line-height: 1.4;
+}
+.bavail svg {
+  flex: none;
+  color: var(--ink3);
+  margin-top: 2px;
+}
+.bavail span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bclosed {
+  font-size: 12px;
+  color: var(--ink2);
+  margin-top: 10px;
+  line-height: 1.6;
+}
+.days button.off {
+  background: var(--muted-cell);
+  border-style: dashed;
+  color: var(--ink3);
+}
+.days button.off b {
+  color: var(--ink2);
+}
+.days button.off.on {
+  background: var(--accent);
+  border-style: solid;
+  color: var(--on-accent-soft);
+}
+.days button.off.on b {
+  color: var(--on-accent);
+}
+
+/* ---------- narrow screens ---------- */
+@media (max-width: 900px) {
+  .tg-allday {
+    top: 46px;
+  }
+  .bdesc {
+    max-width: none;
+  }
+}
+@media (max-width: 520px) {
+  .avail-top {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .avail-scroll {
+    max-height: 46vh;
+  }
+  .avail-preview {
+    font-size: 11px;
+  }
+  .bavail {
+    border-radius: 10px;
+  }
+}

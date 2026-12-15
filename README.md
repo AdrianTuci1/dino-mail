@@ -11,7 +11,12 @@ end: our SMTP/IMAP server, our SQLite store, our API — no external mail server
 The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 
 - **Mail** — inbox/threads, folders, search, attachments, drafts, compose,
-  forwarding, plus-addressing categories (`you+news@`), manual tags.
+  forwarding, plus-addressing categories (`you+news@`), manual tags. The list
+  offers a **Gmail-style single column** (default) or the classic **split list +
+  reading pane** (Settings → Mail, per mailbox), **multi-select** (checkboxes,
+  Shift-click ranges, select-all, bulk read/star/move/delete), **Load more**
+  pagination (50/page, "Showing X of Y") and a mobile master/detail layout
+  (full-window reader with Back, sidebar drawer, full-screen compose).
 - **Postbox, not just a client** — real SMTP inbound (+STARTTLS), IMAP4rev1
   (STARTTLS/TLS, QRESYNC, SORT/THREAD, keywords), SMTP submission with
   STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
@@ -32,20 +37,34 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   toggle, and shows sender avatars in the inbox list and reader: uploaded
   profile image for internal accounts, Gravatar and domain icon best-effort for
   external senders, initials as fallback. See [`docs/mail-view.md`](docs/mail-view.md).
-- **Calendar + booking** — month view, recurrence with exceptions and per
-  occurrence overrides, public booking page, tokenized ICS feed.
+- **Calendar + booking** — **Month / Week / Day** views, recurrence with
+  exceptions and per-occurrence overrides, **event content templates**
+  (title/description/location/duration/invitation note; save & reuse) and a
+  clear delete-vs-cancel flow (per-event "notify attendees", cancel occurrence
+  vs delete series). The public booking page has editable title, description and
+  location plus **availability** (duration, hours, weekdays) configured through
+  a visual week-grid picker; tokenized ICS feed.
 - **Forms** — public `POST /api/forms/<token>` endpoints for static sites:
   per-form CORS allow-list, `_gotcha` honeypot, per-IP rate limit, stored
   submissions, notification email to any account/alias/external recipient with
   **Reply-To = visitor**, and **Admin → Forms** to manage forms, read
-  submissions and reply by email (embed snippet included).
-- **Admin** — compact Mailboxes hub with headline quicklinks (exact Cloudflare
-  zone DNS page, Resend domains, Resend API keys) and centered overlay menus for
+  submissions and reply by email (embed snippet included). Each form has an
+  **inbox category** (default `form-<token>`, plus `forms`): notifications are
+  auto-tagged under **Mail → Categories** so each form's mail is a separate
+  list; an idempotent "Tag existing notifications" action files older ones.
+- **Admin** — compact hub with headline quicklinks (exact Cloudflare zone DNS
+  page, Resend domains, Resend API keys) and centered overlay menus for
   **Sending** (local / Resend / SMTP relay), **App passwords**, **Aliases**,
-  **Add domain** and **New mailbox**. Accounts can reset any password (including
-  their own) with an emailed one-time link shown in a result popup, switch the
-  acting mailbox (topbar or Admin → Accounts) and see which mailbox is current;
-  domains cover MX/SPF/DKIM/DMARC; forms and agent-token audit live alongside.
+  **Add domain** and **New mailbox**. Mailboxes and Domains are clean lists with
+  **separate detail views** (`/admin?mailbox=<id>`, `/admin/domains?domain=<id>`,
+  with Back) instead of side panels; destructive actions confirm in-app.
+  Accounts can reset any password (including their own) with an emailed one-time
+  link shown in a result popup, switch the acting mailbox (topbar or Admin →
+  Accounts) and see which mailbox is current; domains cover MX/SPF/DKIM/DMARC.
+- **Settings** — split into deep-linkable views (`/settings?view=…`): Profile,
+  Mail (layout), Appearance, Signature, Password (+ Session), App passwords,
+  Agent tokens, Advanced — with scrollable tabs on mobile. See
+  [`docs/settings.md`](docs/settings.md).
 - **Agents** — docs and scoped bearer tokens for `/api/agent`, plus a stdio
   **MCP server** (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
 - **Storage adapters** — attachments in SQLite (VPS + Worker), `fs` or R2;
@@ -56,18 +75,28 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 
 ## Screenshots
 
-[mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
-[booking](docs/screens/booking.png) · [settings](docs/screens/settings.png) ·
+[mail (Gmail layout)](docs/screens/mail-gmail.png) · [Load more](docs/screens/mail-load-more.png) ·
+[multi-select](docs/screens/mail-multiselect.png) · [mail](docs/screens/mail.png) ·
+[mobile mail](docs/screens/mobile-mail-list.png) · [mobile reader](docs/screens/mobile-mail-reader.png) ·
+[mobile compose](docs/screens/mobile-compose.png) · [mobile drawer](docs/screens/mobile-drawer.png) ·
+[calendar](docs/screens/calendar.png) · [week view](docs/screens/calendar-week.png) ·
+[day view](docs/screens/calendar-day.png) · [availability picker](docs/screens/calendar-availability.png) ·
+[content templates](docs/screens/calendar-templates.png) · [booking](docs/screens/booking.png) ·
+[booking (custom content)](docs/screens/booking-custom.png) ·
+[settings](docs/screens/settings.png) · [settings: mail layout](docs/screens/settings-mail.png) ·
+[settings: password](docs/screens/settings-password.png) ·
 [sender identity](docs/screens/settings-identity.png) ·
 [appearance](docs/screens/appearance.png) · [dark mail](docs/screens/dark-mail.png) ·
 [dark calendar](docs/screens/dark-calendar.png) · [dark admin](docs/screens/dark-admin.png) ·
 [Sand theme](docs/screens/theme-sand.png) · [background image](docs/screens/background.png) ·
 [HTML mail + logo](docs/screens/mail-html.png) · [sender avatars](docs/screens/mail-avatars.png) ·
-[forms](docs/screens/forms.png) ·
+[forms](docs/screens/forms.png) · [form categories](docs/screens/forms-categories.png) ·
 [form submission + reply](docs/screens/forms-submission.png) ·
-[admin](docs/screens/admin.png) · [admin sending modal](docs/screens/admin-sending.png) ·
-[domains](docs/screens/domains.png) · [accounts](docs/screens/accounts.png) ·
-[password reset result](docs/screens/accounts-reset.png) ·
+[admin](docs/screens/admin.png) · [mailbox detail](docs/screens/admin-mailbox-detail.png) ·
+[admin sending modal](docs/screens/admin-sending.png) ·
+[domains](docs/screens/domains.png) · [domain detail](docs/screens/domain-detail.png) ·
+[accounts](docs/screens/accounts.png) · [password reset result](docs/screens/accounts-reset.png) ·
+[admin mobile](docs/screens/admin-mobile.png) ·
 [command palette](docs/screens/palette.png) ·
 [categories](docs/screens/categories.png) · [agent access](docs/screens/agent-access.png).
 
@@ -194,6 +223,8 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - [`docs/forms.md`](docs/forms.md) — public form endpoints, CORS, notifications, replies
 - [`docs/appearance.md`](docs/appearance.md) — per-account themes, tokens, background image
 - [`docs/mail-view.md`](docs/mail-view.md) — HTML email rendering, sanitizer/sandbox, sender avatars
+- [`docs/mail-ui.md`](docs/mail-ui.md) — Gmail/split layout, multi-select + batch API, pagination, mobile shell
+- [`docs/settings.md`](docs/settings.md) — Settings views, deep links, per-view behaviour
 - [`docs/mcp.md`](docs/mcp.md) · [`app/docs/agent-api.md`](app/docs/agent-api.md)
 
 ## Known gaps
@@ -223,6 +254,12 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - Forms: no CAPTCHA/Turnstile and no hosted public form page yet; the form is
   embedded on the site. Rate limiting is in-memory and notification failure
   after storage is not retried — see [`docs/forms.md`](docs/forms.md#gaps-and-limitations).
+- Mail list: select-all and Shift-ranges cover loaded rows; search is capped at
+  100 matches; browser Back does not close the Gmail-style reader (use Back/Esc).
+  See [`docs/mail-ui.md`](docs/mail-ui.md#limits).
+- Calendar: booking slots are 09:00–17:00 style windows from the availability
+  grid (no multi-window per-day breaks); week/day views render in the event's
+  own timezone; see [`docs/calendar.md`](docs/calendar.md).
 
 ## Naming and compatibility
 

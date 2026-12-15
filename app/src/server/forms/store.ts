@@ -16,7 +16,9 @@ import {
   normalizeAddress,
   primaryDomain,
 } from '../mail/aliases.js';
-import {listMailAccountSummaries} from '../mail/api.js';
+import {addTagRow, listMailAccountSummaries} from '../mail/api.js';
+import {bumpMessageModseq} from '../mail/imap/condstore.js';
+import {resolveRecipient} from '../mail/routing.js';
 import {listDomains} from '../domains/schema.js';
 import {
   ensureFormsSchema,
@@ -31,6 +33,12 @@ import {
   humanizeKey,
   type FieldEntry,
 } from './format.js';
+import {
+  FORM_GROUP_TAG,
+  FORM_TOKEN_HEADER,
+  defaultInboxTag,
+  effectiveInboxTag,
+} from './inbox-tag.js';
 import {splitOriginList, type FormPatch} from './validation.js';
 
 // ---------------------------------------------------------------------------
@@ -53,6 +61,11 @@ export interface FormView {
   allowed_origins: string[];
   success_redirect: string | null;
   email_field: string;
+  /**
+   * Inbox category notifications are tagged with (`forms` + this tag). Always a
+   * normalised tag, or '' when auto-tagging is disabled for the form.
+   */
+  inbox_tag: string;
   active: boolean;
   store_submissions: boolean;
   created_at: number;
@@ -78,6 +91,7 @@ export function toFormView(
     allowed_origins: splitOriginList(row.allowed_origins),
     success_redirect: row.success_redirect,
     email_field: row.email_field,
+    inbox_tag: effectiveInboxTag(row) ?? '',
     active: row.active === 1,
     store_submissions: row.store_submissions === 1,
     created_at: row.created_at,
@@ -240,11 +254,14 @@ export function createForm(accountId: string, patch: FormPatch): FormWriteResult
 
   const now = Date.now();
   const insert = (token: string): void => {
+    // Create semantics: omitted inbox_tag → derived default `form-<token>`;
+    // an explicit '' disables tagging; anything else is already normalised.
+    const inboxTag = patch.inbox_tag === undefined ? defaultInboxTag(token) : patch.inbox_tag;
     db.prepare(
       `INSERT INTO forms
          (id, account_id, name, public_token, recipient_address, allowed_origins,
-          success_redirect, email_field, active, store_submissions, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          success_redirect, email_field, inbox_tag, active, store_submissions, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       randomUUID(),
       accountId,
@@ -254,6 +271,7 @@ export function createForm(accountId: string, patch: FormPatch): FormWriteResult
       patch.allowed_origins ?? '',
       patch.success_redirect ?? null,
       patch.email_field ?? 'email',
+      inboxTag,
       patch.active === false ? 0 : 1,
       patch.store_submissions === false ? 0 : 1,
       now,
@@ -344,6 +362,11 @@ export function updateForm(accountId: string, id: string, patch: FormPatch): For
     sets.push('email_field = ?');
     values.push(patch.email_field);
   }
+  if (patch.inbox_tag !== undefined) {
+    // '' disables auto-tagging; omitted leaves the stored category untouched.
+    sets.push('inbox_tag = ?');
+    values.push(patch.inbox_tag);
+  }
   if (patch.active !== undefined) {
     sets.push('active = ?');
     values.push(patch.active ? 1 : 0);
@@ -406,6 +429,139 @@ export function rotateFormToken(accountId: string, id: string): FormRow | null {
     }
   }
   throw new Error('could not generate a unique public token');
+}
+
+// ---------------------------------------------------------------------------
+// Tag existing notifications (Admin → Forms → Tag existing notifications)
+// ---------------------------------------------------------------------------
+
+/** Escapes `%`, `_` and `\` for a SQLite `LIKE ... ESCAPE '\'` pattern. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, match => `\\${match}`);
+}
+
+/** Result of `POST /api/admin/forms/:id/tag-existing`. */
+export interface TagExistingResult {
+  ok: true;
+  /** Matching notifications that gained at least one new category row. */
+  tagged: number;
+  /** Notifications matching the form (already-tagged ones included). */
+  matched: number;
+  /** Categories applied (`forms` + the form's inbox_tag, deduped). */
+  tags: string[];
+  /** Effective inbox category of the form ('' when disabled). */
+  inbox_tag: string;
+  /** Recipient account whose mailbox was scanned, or null for external recipients. */
+  account: string | null;
+  reason: 'external_recipient' | 'inbox_tag_disabled' | null;
+}
+
+/**
+ * Tags the notifications that are already sitting in the recipient's mailbox for
+ * one form. Used by the "Tag existing notifications" button so notifications
+ * delivered before this feature existed show up under Mail → Categories without
+ * re-sending anything.
+ *
+ * Matching (scoped to the recipient's account, excluding Sent/Drafts copies):
+ *   From = the form owner account's email (what sendMail uses for notifications)
+ *   AND (subject starts with `New form submission: <form name> — `
+ *        OR the raw MIME carries `X-DinoMail-Form: <public_token>`).
+ *
+ * The categories applied are the form's **current** `forms` + `inbox_tag`; rows
+ * already carrying them are counted in `matched` but not `tagged`, so calling
+ * this repeatedly is idempotent (`tagged: 0`). External recipients have no local
+ * mailbox and disabled tags have nothing to apply, so both are no-ops reported
+ * through `reason`. Returns null when the form does not belong to the account.
+ */
+export function tagExistingNotifications(
+  accountId: string,
+  formId: string,
+): TagExistingResult | null {
+  ensureFormsSchema();
+  const form = getFormRow(accountId, formId);
+  if (!form) return null;
+
+  const inboxTag = effectiveInboxTag(form);
+  const recipient = resolveRecipient(form.recipient_address);
+  const recipientAccount = recipient ? findFormAccount(recipient.accountId) : undefined;
+  const accountEmail = recipientAccount?.email ?? null;
+
+  if (!recipient || !recipientAccount) {
+    return {
+      ok: true,
+      tagged: 0,
+      matched: 0,
+      tags: [],
+      inbox_tag: inboxTag ?? '',
+      account: null,
+      reason: 'external_recipient',
+    };
+  }
+  if (inboxTag === null) {
+    return {
+      ok: true,
+      tagged: 0,
+      matched: 0,
+      tags: [],
+      inbox_tag: '',
+      account: accountEmail,
+      reason: 'inbox_tag_disabled',
+    };
+  }
+
+  const owner = findFormAccount(form.account_id);
+  const ownerEmail = normalizeAddress(owner?.email ?? '');
+  const subjectPrefix = `New form submission: ${form.name} — `;
+  const rawTokenMarker = `${FORM_TOKEN_HEADER}: ${form.public_token}`;
+  const subjectPattern = `${escapeLike(subjectPrefix)}%`;
+  const rawPattern = `%${escapeLike(rawTokenMarker)}%`;
+  const rows = db
+    .prepare(
+      `SELECT m.id AS id, m.mailbox_id AS mailbox_id
+         FROM messages m
+         JOIN mailboxes mb ON mb.id = m.mailbox_id
+        WHERE m.account_id = ?
+          AND mb.role NOT IN ('sent', 'draft', 'drafts')
+          AND lower(COALESCE(m.from_email, '')) = lower(?)
+          AND (
+            m.subject LIKE ? ESCAPE '\\'
+            OR m.raw LIKE ? ESCAPE '\\'
+          )
+        ORDER BY m.received_at ASC, m.rowid ASC`,
+    )
+    .all(recipient.accountId, ownerEmail ?? '\u0000', subjectPattern, rawPattern) as unknown as Array<{
+    id: string;
+    mailbox_id: string;
+  }>;
+
+  const tags = inboxTag === FORM_GROUP_TAG ? [FORM_GROUP_TAG] : [FORM_GROUP_TAG, inboxTag];
+  let tagged = 0;
+  for (const row of rows) {
+    let changed = false;
+    for (const tag of tags) {
+      if (addTagRow(row.id, recipient.accountId, tag)) changed = true;
+    }
+    if (changed) {
+      tagged += 1;
+      // A category is an IMAP keyword: keep CONDSTORE in sync, best effort
+      // (IMAP side tables may be absent in a mail-only process).
+      try {
+        bumpMessageModseq(row.id, row.mailbox_id);
+      } catch {
+        // best effort
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    tagged,
+    matched: rows.length,
+    tags,
+    inbox_tag: inboxTag,
+    account: accountEmail,
+    reason: null,
+  };
 }
 
 // ---------------------------------------------------------------------------

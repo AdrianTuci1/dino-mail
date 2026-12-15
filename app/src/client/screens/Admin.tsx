@@ -1,25 +1,31 @@
-import {useEffect, useState, type CSSProperties, useCallback} from 'react';
+import {useCallback, useEffect, useRef, useState, type CSSProperties} from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   AtSign,
   Ban,
   Check,
   CheckCircle2,
+  ChevronRight,
   Copy,
   Globe,
   KeyRound,
-  MoreHorizontal,
+  Mail,
   Plus,
   RotateCw,
   Send,
+  ShieldCheck,
   Trash2,
+  Users,
   UserPlus,
   X,
 } from 'lucide-react';
-import {createAlias, createMailbox, createSendDns, deleteAlias, deleteMailbox, fetchAccountAccess, fetchAliases, fetchDomainQuicklinks, fetchMailboxes, getSendConfig, getSendStatus, grantAccountAccess, notifyAccountsChanged, putSendConfig, revokeAccessGrant, sendTestEmail, setMailboxDisabled, verifySend, type ApiAccountAccess, type ApiAccountFolder, type ApiAlias, type ApiMailbox, type DnsRecord, type DnsSetupResult, type DomainQuicklinkInfo, type MailboxPermission, type MailboxRoleType, type SendConfig, type SendProvider, type SendStatus, type VerifySummary, getAppPasswords, createAppPassword, revokeAppPassword, type AppPassword, inviteAccount, resetAccountPassword} from '../api';
+import {ACCOUNT_SWITCHED_EVENT, createAlias, createMailbox, createSendDns, deleteAlias, deleteMailbox, fetchAccountAccess, fetchAccounts, fetchAliases, fetchDomainQuicklinks, fetchMailboxes, getSendConfig, getSendStatus, grantAccountAccess, notifyAccountsChanged, putSendConfig, revokeAccessGrant, selectMailAccount, sendTestEmail, setMailboxDisabled, verifySend, type ApiAccountAccess, type ApiAccountFolder, type ApiAlias, type ApiMailbox, type DnsRecord, type DnsSetupResult, type DomainQuicklinkInfo, type MailboxPermission, type MailboxRoleType, type SendConfig, type SendProvider, type SendStatus, type VerifySummary, getAppPasswords, createAppPassword, revokeAppPassword, type AppPassword, inviteAccount, resetAccountPassword} from '../api';
 import {Modal} from '../Modal';
 import {AccountLinkModal, type AccountLinkState} from '../AccountLinkModal';
 import {Quicklinks, RESEND_API_KEYS_URL, ResendDomainsLink, ResendKeysLink} from '../quicklinks';
 import {navigate} from '../router';
+import '../admin-extra.css';
 
 const FIELD: CSSProperties = {
   height: 30,
@@ -45,19 +51,6 @@ const LABEL: CSSProperties = {
 
 const ROW: CSSProperties = {marginBottom: 10};
 
-/** Compact field/select for the narrow mailbox drawer. */
-const FIELD_SM: CSSProperties = {
-  height: 26,
-  width: '100%',
-  border: '1px solid var(--line)',
-  borderRadius: 7,
-  padding: '0 6px',
-  fontSize: 11,
-  color: 'var(--ink)',
-  background: 'var(--surface)',
-  outline: 'none',
-};
-
 const MONO: CSSProperties = {
   fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace',
   fontSize: 11,
@@ -72,6 +65,27 @@ interface Notice {
   text: string;
 }
 
+/** Dismissible inline banner shared by the list and detail views. */
+function NoticeBanner({notice, onDismiss}: {notice: Notice; onDismiss?: () => void}) {
+  return (
+    <div
+      className={`ax-notice ${notice.tone}`}
+      data-notice={notice.tone}
+      role={notice.tone === 'error' ? 'alert' : 'status'}>
+      <span className="ax-notice-text">{notice.text}</span>
+      {onDismiss ? (
+        <button
+          type="button"
+          className="ax-notice-close"
+          aria-label="Dismiss message"
+          title="Dismiss"
+          onClick={onDismiss}>
+          <X size={13} strokeWidth={1.8} aria-hidden />
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 function timeLabel(value: number | null): string {
   if (!value) return 'never';
@@ -533,76 +547,74 @@ function AccessBlock({mailbox, accounts}: {mailbox: ApiMailbox; accounts: ApiMai
   }
 
   return (
-    <div style={{marginTop: 16, borderTop: '1px solid var(--line)', paddingTop: 12}}>
-      <div style={{display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8}}>
-        <span style={{fontSize: 10, letterSpacing: '.1em', textTransform: 'uppercase', color: 'var(--ink3)', fontWeight: 700}}>
-          Access
+    <div className="ax-access">
+      <div className="ax-access-meta">
+        <span className="badge">
+          {items === null && !loadError
+            ? 'loading…'
+            : `${items?.length ?? 0} ${(items?.length ?? 0) === 1 ? 'grant' : 'grants'}`}
         </span>
-        <span className="badge">{items?.length ?? 0}</span>
-        <div style={{flex: 1}} />
-        <span style={{fontSize: 10, color: 'var(--ink3)'}}>
-          {scope === 'folders' ? 'folder manager' : 'shared mailbox'}
-        </span>
+        <span aria-hidden="true">·</span>
+        <span>{scope === 'folders' ? 'folder manager' : 'shared mailbox'}</span>
       </div>
 
-      {items === null && !loadError ? (
-        <div style={{fontSize: 11, color: 'var(--ink3)'}}>Loading access…</div>
-      ) : null}
       {loadError ? (
-        <div style={{fontSize: 11, color: 'var(--error)'}}>Could not load sharing grants.</div>
+        <div className="ax-inline-error" role="alert">
+          Could not load sharing grants. Close and reopen this mailbox, or refresh the page.
+        </div>
       ) : null}
       {items !== null && items.length === 0 ? (
-        <div style={{fontSize: 11, color: 'var(--ink3)', lineHeight: 1.5}}>
-          Not shared with anyone yet — only owner/admins can open this mailbox.
+        <p className="ax-hint">
+          Not shared with anyone yet — only owner/admins can open this mailbox. Add a member below
+          to let them read or manage it.
+        </p>
+      ) : null}
+
+      {(items ?? []).length > 0 ? (
+        <div className="ax-access-list">
+          {(items ?? []).map(item => (
+            <div key={item.id} className="ax-access-row" data-access-row={item.email}>
+              <span className="ax-access-identity">
+                <span className="ax-access-email">{item.email}</span>
+                <span className="ax-access-meta-line">
+                  <span className={`badge${item.mailboxId ? ' info' : ''}`}>{folderLabel(item)}</span>
+                  <span>{item.role}</span>
+                </span>
+              </span>
+              <select
+                className="ax-select"
+                aria-label={`Permission for ${item.email}`}
+                value={item.permission}
+                disabled={busy}
+                onChange={event => void updatePermission(item, event.target.value as MailboxPermission)}>
+                {PERMISSION_OPTIONS.map(option => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn ghost sm ax-access-revoke"
+                data-action="revoke-access"
+                aria-label={`Remove ${item.email} from ${folderLabel(item)}`}
+                title={`Remove ${item.email} from ${folderLabel(item)}`}
+                disabled={busy}
+                onClick={() => void revoke(item)}>
+                <X size={14} strokeWidth={1.8} aria-hidden />
+              </button>
+            </div>
+          ))}
         </div>
       ) : null}
 
-      {(items ?? []).map(item => (
-        <div
-          key={item.id}
-          style={{display: 'flex', alignItems: 'center', gap: 6, padding: '5px 0', borderBottom: '1px solid var(--line2)'}}>
-          <span style={{flex: 1, minWidth: 0}}>
-            <span
-              style={{display: 'block', fontSize: 11.5, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
-              {item.email}
-            </span>
-            <span style={{display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--ink3)'}}>
-              <span className={`badge${item.mailboxId ? ' info' : ''}`} style={{fontSize: 9, padding: '0 5px'}}>
-                {folderLabel(item)}
-              </span>
-              <span>{item.role}</span>
-            </span>
-          </span>
-          <select
-            aria-label={`Permission for ${item.email}`}
-            value={item.permission}
-            disabled={busy}
-            onChange={event => void updatePermission(item, event.target.value as MailboxPermission)}
-            style={{...FIELD_SM, width: 108, flex: '0 0 108px'}}>
-            {PERMISSION_OPTIONS.map(option => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-          <button
-            className="btn ghost sm"
-            title={`Remove ${item.email} from ${folderLabel(item)}`}
-            style={{height: 24, padding: '0 6px', fontSize: 11}}
-            disabled={busy}
-            onClick={() => void revoke(item)}>
-            <X size={13} strokeWidth={1.7} aria-hidden />
-          </button>
-        </div>
-      ))}
-
-      <div style={{display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8}}>
+      <div className="ax-access-add">
         <select
+          className="ax-select"
           aria-label="User to grant"
           value={selectedUserId}
           disabled={busy || candidates.length === 0}
-          onChange={event => setAddUserId(event.target.value)}
-          style={{...FIELD_SM, flex: '1 1 120px', minWidth: 0}}>
+          onChange={event => setAddUserId(event.target.value)}>
           {candidates.length === 0 ? (
             <option value="">No users to add</option>
           ) : (
@@ -614,11 +626,11 @@ function AccessBlock({mailbox, accounts}: {mailbox: ApiMailbox; accounts: ApiMai
           )}
         </select>
         <select
+          className="ax-select"
           aria-label="Folder to grant"
           value={activeFolder}
           disabled={busy || folderChoices.length === 0}
           onChange={event => setAddFolderId(event.target.value)}
-          style={{...FIELD_SM, flex: '0 0 118px'}}
           title="All folders = account-wide grant">
           {scope === 'account' ? <option value="">All folders</option> : null}
           {folderChoices.map(choice => (
@@ -628,11 +640,11 @@ function AccessBlock({mailbox, accounts}: {mailbox: ApiMailbox; accounts: ApiMai
           ))}
         </select>
         <select
+          className="ax-select"
           aria-label="Permission to grant"
           value={addPermission}
           disabled={busy || candidates.length === 0}
-          onChange={event => setAddPermission(event.target.value as MailboxPermission)}
-          style={{...FIELD_SM, flex: '0 0 92px'}}>
+          onChange={event => setAddPermission(event.target.value as MailboxPermission)}>
           {PERMISSION_OPTIONS.map(option => (
             <option key={option.value} value={option.value}>
               {option.label}
@@ -640,21 +652,24 @@ function AccessBlock({mailbox, accounts}: {mailbox: ApiMailbox; accounts: ApiMai
           ))}
         </select>
         <button
-          className="btn primary sm"
-          style={{height: 26, padding: '0 9px', fontSize: 11}}
+          type="button"
+          className="btn secondary sm"
+          data-action="grant-access"
           disabled={busy || candidates.length === 0 || selectedUserId.length === 0}
           onClick={() => void add()}>
-          Add
+          {busy ? 'Saving…' : 'Add grant'}
         </button>
       </div>
 
       {notice ? (
-        <div style={{marginTop: 6, fontSize: 10.5, color: 'var(--ink3)', lineHeight: 1.4}}>{notice}</div>
+        <div className="ax-hint" role="status">
+          {notice}
+        </div>
       ) : null}
-      <div style={{marginTop: 6, fontSize: 10.5, color: 'var(--ink3)', lineHeight: 1.5}}>
+      <p className="ax-hint">
         read = browse only · read + write = flags/move/send · manage = also this list. A folder grant
         only exposes that folder; “All folders” covers the whole mailbox.
-      </div>
+      </p>
     </div>
   );
 }
@@ -1201,11 +1216,6 @@ function mailboxColor(mailbox: ApiMailbox): string {
   return MAILBOX_COLORS[hash % MAILBOX_COLORS.length] ?? '#E9EEF7';
 }
 
-function mailboxDate(value: number): string {
-  if (!value) return '—';
-  return new Date(value).toLocaleDateString('ro-RO', {day: 'numeric', month: 'short', year: 'numeric'});
-}
-
 function matchesFilter(mailbox: ApiMailbox, filter: MailboxFilter): boolean {
   switch (filter) {
     case 'personal':
@@ -1219,17 +1229,37 @@ function matchesFilter(mailbox: ApiMailbox, filter: MailboxFilter): boolean {
   }
 }
 
+/** `/admin?mailbox=<id>` — the separate mailbox detail view. */
+function readMailboxParam(): string | null {
+  if (typeof window === 'undefined') return null;
+  const value = new URLSearchParams(window.location.search).get('mailbox');
+  return value && value.trim().length > 0 ? value : null;
+}
+
+function mailboxDetailUrl(id: string): string {
+  return `/admin?mailbox=${encodeURIComponent(id)}`;
+}
+
 /**
  * Mailboxes admin: real addresses from the store (GET /api/admin/mailboxes),
- * create + disable + soft delete. No demo rows and no local-only state: every
- * mutation is a server call followed by a refetch.
+ * create + disable + soft delete + sharing.
+ *
+ * The list (`/admin`) is full-width and has no permanent side panel: every row
+ * is a real link that opens the separate detail view (`/admin?mailbox=<id>`),
+ * which names the mailbox, starts with "← Back to Mailboxes" and holds all of
+ * its details, actions and the shared-mailbox Access grants. History entries
+ * are pushed on open so browser Back/Forward and reload/deep links all work
+ * without touching App.tsx (screen detection is path-based; the query is ours).
  */
 export function AdminScreen() {
   const [mailboxes, setMailboxes] = useState<ApiMailbox[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Mailbox id from `?mailbox=`; null = the full-width list view. */
+  const [detailId, setDetailId] = useState<string | null>(() => readMailboxParam());
+  /** Acting mailbox (GET /api/accounts.current) so "Open mailbox" can say whether it switches. */
+  const [currentAccountId, setCurrentAccountId] = useState<string | null>(null);
   const [filter, setFilter] = useState<MailboxFilter>('all');
-  const [busy, setBusy] = useState<null | 'create' | 'disable' | 'delete' | 'invite' | 'reset'>(null);
+  const [busy, setBusy] = useState<null | 'create' | 'disable' | 'delete' | 'invite' | 'reset' | 'open'>(null);
   const [link, setLink] = useState<AccountLinkState | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   /** Which centered overlay is open; null = the compact Admin root. */
@@ -1242,6 +1272,9 @@ export function AdminScreen() {
   const [mailDomain, setMailDomain] = useState('');
   const [roleType, setRoleType] = useState<MailboxRoleType>('personal');
   const [createError, setCreateError] = useState<string | null>(null);
+  /** Mailbox awaiting the soft-delete confirmation modal. */
+  const [confirmDelete, setConfirmDelete] = useState<ApiMailbox | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   async function reload(): Promise<void> {
     const data = await fetchMailboxes();
@@ -1251,7 +1284,6 @@ export function AdminScreen() {
     }
     setLoadError(null);
     setMailboxes(data);
-    setSelectedId(current => (current && data.some(item => item.id === current) ? current : (data[0]?.id ?? null)));
   }
 
   useEffect(() => {
@@ -1264,7 +1296,6 @@ export function AdminScreen() {
         return;
       }
       setMailboxes(data);
-      setSelectedId(data[0]?.id ?? null);
     })();
     return () => {
       cancelled = true;
@@ -1285,19 +1316,125 @@ export function AdminScreen() {
     };
   }, []);
 
+  // Browser Back/Forward between the list (`/admin`) and a detail view
+  // (`/admin?mailbox=<id>`): both are the same pathname, so App's router does
+  // not re-render; the query change is synced here.
+  useEffect(() => {
+    const sync = () => setDetailId(readMailboxParam());
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
+
+  // Each view starts at the top of the Admin scroll container.
+  useEffect(() => {
+    rootRef.current?.scrollTo({top: 0});
+  }, [detailId]);
+
+  // Which mailbox is acting — for an honest "Open mailbox" vs "Switch" label.
+  useEffect(() => {
+    if (!detailId) return;
+    let cancelled = false;
+    void (async () => {
+      const data = await fetchAccounts();
+      if (!cancelled) setCurrentAccountId(data?.current ?? null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [detailId]);
+
+  const openMailbox = useCallback((mailbox: ApiMailbox): void => {
+    window.history.pushState({axView: 'mailbox', fromList: true}, '', mailboxDetailUrl(mailbox.id));
+    setNotice(null);
+    setDetailId(mailbox.id);
+  }, []);
+
+  const backToList = useCallback((): void => {
+    // Came from the list: go back one entry so browser Forward still reopens the
+    // detail. Deep link / reload: replace the entry so "Back" always lands on
+    // the list instead of leaving the app.
+    if (window.history.state?.fromList === true) {
+      window.history.back();
+      return;
+    }
+    window.history.replaceState({}, '', '/admin');
+    setDetailId(null);
+  }, []);
+
+  // `router.navigate('/admin')` is a no-op while the pathname is already
+  // `/admin` (only the query differs), so the shell's own "Mailboxes" / "Admin"
+  // nav entries, the single-mailbox hint, the palette row and the `a` shortcut
+  // are routed back to the list here. (A proper fix belongs in router.navigate;
+  // this keeps Admin working without editing App.tsx.)
+  useEffect(() => {
+    if (!detailId) return;
+    function handleClick(event: MouseEvent): void {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      const nav = target.closest('aside.side .nav');
+      if (nav) {
+        const label = (nav.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (label === 'Mailboxes' || label === 'Admin') backToList();
+        return;
+      }
+      if (target.closest('[data-hint="single-mailbox"]')) {
+        backToList();
+        return;
+      }
+      const paletteItem = target.closest('.palette .pal-item');
+      if (
+        paletteItem &&
+        (paletteItem.querySelector('.pal-label')?.textContent ?? '').trim() === 'Admin'
+      ) {
+        backToList();
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === 'Enter') {
+        const active = document.querySelector('.palette .pal-item.on .pal-label')?.textContent?.trim();
+        if (active === 'Admin') backToList();
+        return;
+      }
+      if (event.key !== 'a') return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('.overlay.centered.on')) return;
+      if (document.querySelector('.palette')) return;
+      if (document.querySelector('aside.side.open')) return;
+      backToList();
+    }
+    document.addEventListener('click', handleClick, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('click', handleClick, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [detailId, backToList]);
+
   const all = mailboxes ?? [];
   const visible = all.filter(mailbox => matchesFilter(mailbox, filter));
-  const selected =
-    all.find(mailbox => mailbox.id === selectedId) ?? visible[0] ?? null;
+  const sharedCount = all.filter(item => item.roleType === 'shared').length;
+  const disabledCount = all.filter(item => item.disabled).length;
+  const loading = mailboxes === null;
+  const detailMailbox = detailId ? (all.find(item => item.id === detailId) ?? null) : null;
 
-  function openCreate(): void {
+  const openCreate = (): void => {
     setCreateError(null);
     setLocalPart('');
     setDisplayName('');
     setMailDomain('');
     setRoleType('personal');
     setCreateOpen(true);
-  }
+  };
 
   async function create(): Promise<void> {
     if (busy || localPart.trim().length === 0) return;
@@ -1314,10 +1451,21 @@ export function AdminScreen() {
       setCreateError(result.message);
       return;
     }
-    setNotice({tone: 'ok', text: `Mailbox ${result.data.item.address} created.`});
+    const created = result.data.item;
     setCreateOpen(false);
-    setSelectedId(result.data.item.id);
     notifyAccountsChanged();
+    // Optimistically add the row, then open its separate detail view so the
+    // admin can invite/reset/share right away (same outcome as the old drawer,
+    // without a side panel).
+    setMailboxes(current =>
+      current ? [created, ...current.filter(item => item.id !== created.id)] : [created],
+    );
+    window.history.pushState({axView: 'mailbox', fromList: true}, '', mailboxDetailUrl(created.id));
+    setDetailId(created.id);
+    setNotice({
+      tone: 'ok',
+      text: `Mailbox ${created.address} created. Invite its owner or reset its password below.`,
+    });
     await reload();
   }
 
@@ -1333,27 +1481,35 @@ export function AdminScreen() {
     }
     setNotice({
       tone: 'ok',
-      text: `${result.data.item.address} ${result.data.item.disabled ? 'disabled' : 'enabled'}.`,
+      text: result.data.item.disabled
+        ? `${result.data.item.address} is now disabled — messages are kept and the address stays reserved.`
+        : `${result.data.item.address} is active again — it can sign in and receive mail.`,
     });
     notifyAccountsChanged();
     await reload();
   }
 
-  async function softDelete(mailbox: ApiMailbox): Promise<void> {
+  async function softDelete(target: ApiMailbox): Promise<void> {
     if (busy) return;
     setBusy('delete');
     setNotice(null);
-    const result = await deleteMailbox(mailbox.id);
+    const result = await deleteMailbox(target.id);
     setBusy(null);
     if (!result.ok) {
+      setConfirmDelete(null);
       setNotice({tone: 'error', text: result.message});
       return;
     }
+    setConfirmDelete(null);
     setNotice({
       tone: 'warn',
-      text: `${result.data.item.address} soft-deleted: disabled, all messages kept.`,
+      text: `${result.data.item.address} was soft-deleted — the mailbox is disabled and every message is kept. You can re-enable it from the Mailboxes list any time.`,
     });
     notifyAccountsChanged();
+    // Return to the list and replace the detail entry so browser Back does not
+    // reopen the just-deleted mailbox's detail page.
+    window.history.replaceState({}, '', '/admin');
+    setDetailId(null);
     await reload();
   }
 
@@ -1399,230 +1555,615 @@ export function AdminScreen() {
     });
   }
 
-  const noticeError = notice?.tone === 'error';
+  /** Make this mailbox the acting account and open Mail (same endpoint as the topbar switcher). */
+  async function openInMail(mailbox: ApiMailbox): Promise<void> {
+    if (busy || mailbox.disabled) return;
+    if (currentAccountId === mailbox.id) {
+      navigate('/mail');
+      return;
+    }
+    setBusy('open');
+    setNotice(null);
+    const result = await selectMailAccount(mailbox.id);
+    setBusy(null);
+    if (!result.ok) {
+      setNotice({tone: 'error', text: result.message});
+      return;
+    }
+    setCurrentAccountId(result.data.current);
+    window.dispatchEvent(new CustomEvent(ACCOUNT_SWITCHED_EVENT));
+    navigate('/mail');
+  }
 
-  return (
-    <div className="admin">
-      <div className="adminhead" style={{flexWrap: 'wrap', rowGap: 8}}>
-        <h1>Mailboxes</h1>
-        <span className="count">{all.length}</span>
-        <div className="spacer" />
-        <button
-          className="btn secondary sm"
-          data-action="open-sending"
-          title="Sending provider, DNS records and Resend domains"
-          onClick={() => setModal('sending')}>
-          <Send size={14} strokeWidth={1.7} aria-hidden />
-          Sending
-        </button>
-        <button
-          className="btn secondary sm"
-          data-action="open-app-passwords"
-          title="App passwords for Apple Mail / IMAP + SMTP"
-          onClick={() => setModal('app-passwords')}>
-          <KeyRound size={14} strokeWidth={1.7} aria-hidden />
-          App passwords
-        </button>
-        <button
-          className="btn secondary sm"
-          data-action="open-aliases"
-          title="Inbound aliases and catch-all routing"
-          onClick={() => setModal('aliases')}>
-          <AtSign size={14} strokeWidth={1.7} aria-hidden />
-          Aliases
-        </button>
-        <button
-          className="btn secondary sm"
-          data-action="add-domain"
-          title="Add a receiving domain on the Domains page"
-          onClick={() => navigate('/admin/domains?add=1')}>
-          <Globe size={14} strokeWidth={1.7} aria-hidden />
-          Add domain
-        </button>
-        <button className="btn secondary sm" onClick={() => void reload()}>
-          <RotateCw size={14} strokeWidth={1.7} aria-hidden />
-          Refresh
-        </button>
-        <button className="btn primary sm" data-action="new-mailbox" onClick={openCreate}>
-          <Plus size={14} strokeWidth={1.7} aria-hidden />
-          New mailbox
-        </button>
-      </div>
+  const backButton = (action: string, label: string) => (
+    <button
+      type="button"
+      className="ax-back"
+      data-action={action}
+      onClick={backToList}>
+      <ArrowLeft size={14} strokeWidth={1.8} aria-hidden />
+      {label}
+    </button>
+  );
 
-      <Quicklinks
-        cloudflareAccountId={quicklinks?.cloudflare_account_id ?? null}
-        cloudflareZoneId={quicklinks?.cloudflare_zone_id ?? null}
-      />
-
-      <div className="chips">
-        {MAILBOX_FILTERS.map(item => (
-          <span
-            key={item.key}
-            className={`chip${filter === item.key ? ' on' : ''}`}
-            onClick={() => setFilter(item.key)}>
-            {item.label}
-          </span>
-        ))}
-      </div>
-
-      <div className="roster">
-        <div className="mtable mailboxes">
-          <div className="mhead">
-            <span>Address</span>
-            <span>Owner</span>
-            <span>Type</span>
-            <span>Messages</span>
-            <span>Status</span>
-            <span />
+  function renderDetail() {
+    if (!detailMailbox) {
+      return (
+        <div data-mailbox-detail="missing">
+          <div className="adminhead ax-head">
+            <div className="ax-head-main">
+              {backButton('back-to-mailboxes', 'Back to Mailboxes')}
+              <div className="ax-head-title">
+                <h1>{loadError ? 'Mailboxes unavailable' : loading ? 'Mailbox' : 'Mailbox not found'}</h1>
+              </div>
+              <p className="ax-sub">
+                {loadError
+                  ? 'The mailbox list could not be loaded.'
+                  : loading
+                    ? 'Loading the mailbox…'
+                    : 'This mailbox may have been removed, or the link is out of date.'}
+              </p>
+            </div>
           </div>
-
-          {mailboxes === null && loadError === null ? (
-            <div className="mrow2" style={{cursor: 'default'}}>
-              <span style={{fontSize: 12, color: 'var(--ink3)'}}>Loading mailboxes…</span>
-            </div>
-          ) : null}
-
-          {loadError ? (
-            <div className="mrow2" style={{cursor: 'default'}}>
-              <span style={{fontSize: 12, color: 'var(--error)'}}>{loadError}</span>
-            </div>
-          ) : null}
-
-          {mailboxes !== null && visible.length === 0 && !loadError ? (
-            <div className="mrow2" style={{cursor: 'default'}}>
-              <span style={{fontSize: 12, color: 'var(--ink3)'}}>
-                {all.length === 0 ? 'No mailboxes yet — create the first one.' : 'No mailboxes match this filter.'}
-              </span>
-            </div>
-          ) : null}
-
-          {visible.map(mailbox => (
-            <div
-              key={mailbox.id}
-              className={`mrow2${mailbox.id === selected?.id ? ' sel' : ''}`}
-              onClick={() => setSelectedId(mailbox.id)}>
-              <div className="mcell">
-                <div className="av" style={{background: mailboxColor(mailbox), width: 30, height: 30, borderRadius: 9}}>
-                  {mailboxInitials(mailbox)}
-                </div>
-                <div style={{minWidth: 0}}>
-                  <div className="nm2">{mailbox.address}</div>
+          <div className="ax-body">
+            {loading && !loadError ? (
+              <div className="ax-loading" role="status">
+                <span className="ax-spin" aria-hidden />
+                Loading mailbox…
+              </div>
+            ) : loadError ? (
+              <div className="ax-empty" role="alert">
+                <span className="ax-empty-icon ax-empty-icon-error">
+                  <AlertTriangle size={18} strokeWidth={1.8} aria-hidden />
+                </span>
+                <h2>Couldn&apos;t load mailboxes</h2>
+                <p>{loadError} Check that the server is running, then try again.</p>
+                <div className="ax-empty-actions">
+                  <button type="button" className="btn primary sm" onClick={() => void reload()}>
+                    <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+                    Try again
+                  </button>
                 </div>
               </div>
-              <span className="ow2" style={{marginTop: 0}}>{mailbox.name}</span>
-              <span className={`badge${mailbox.roleType === 'shared' ? ' info' : ''}`}>{mailbox.roleType}</span>
-              <span style={{fontSize: 12, color: 'var(--ink2)'}}>
-                {mailbox.counts.messages}
-                {mailbox.counts.unread > 0 ? (
-                  <span style={{color: 'var(--ink3)'}}> · {mailbox.counts.unread} unread</span>
-                ) : null}
+            ) : (
+              <div className="ax-empty" data-empty="mailbox-not-found">
+                <span className="ax-empty-icon">
+                  <Mail size={18} strokeWidth={1.8} aria-hidden />
+                </span>
+                <h2>Mailbox not found</h2>
+                <p>
+                  No mailbox matches this link. It may have been removed, or the link is out of date.
+                  Go back to the list to pick a mailbox.
+                </p>
+                <div className="ax-empty-actions">
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    data-action="back-to-mailboxes-empty"
+                    onClick={backToList}>
+                    <ArrowLeft size={14} strokeWidth={1.8} aria-hidden />
+                    Back to Mailboxes
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const mailbox = detailMailbox;
+    const shared = mailbox.roleType === 'shared';
+    const disabled = mailbox.disabled;
+    const currentKnown = currentAccountId !== null;
+    const isCurrent = currentAccountId === mailbox.id;
+    const switchNeeded = currentKnown && !isCurrent;
+    const openLabel = switchNeeded ? 'Switch to this mailbox' : 'Open mailbox';
+    const openHint = disabled
+      ? 'Enable the mailbox before opening it in Mail.'
+      : switchNeeded
+        ? `Makes ${mailbox.address} the acting mailbox in this browser, then opens Mail.`
+        : isCurrent
+          ? 'This is the acting mailbox — opens Mail.'
+          : 'Opens Mail for this address (switches the acting mailbox if needed).';
+    const inviteHint = disabled
+      ? 'Enable the mailbox first'
+      : 'Create a one-time invite link so this person can set their first password';
+    const resetHint = disabled
+      ? 'Enable the mailbox first'
+      : 'Create a one-time password reset link (works for your own mailbox too)';
+
+    return (
+      <div data-mailbox-detail={mailbox.id}>
+        <div className="adminhead ax-head">
+          <div className="ax-head-main">
+            {backButton('back-to-mailboxes', 'Back to Mailboxes')}
+            <div className="ax-head-title">
+              <span
+                className="av ax-head-avatar"
+                style={{background: mailboxColor(mailbox)}}
+                aria-hidden="true">
+                {mailboxInitials(mailbox)}
               </span>
-              <span className={`badge ${mailbox.disabled ? 'warn' : 'ok'}`}>
-                {mailbox.disabled ? 'disabled' : 'active'}
+              <h1>{mailbox.address}</h1>
+              <span className={`badge ${disabled ? 'warn' : 'ok'}`}>
+                {disabled ? 'disabled' : 'active'}
               </span>
-              <button
-                className="iconbtn"
-                title="Open details"
-                onClick={event => {
-                  event.stopPropagation();
-                  setSelectedId(mailbox.id);
-                }}>
-                <MoreHorizontal size={15} strokeWidth={1.7} aria-hidden />
-              </button>
+              <span className={`badge${shared ? ' info' : ''}`}>{mailbox.roleType}</span>
+              <span className="badge">{mailbox.role}</span>
             </div>
-          ))}
+            <p className="ax-sub">
+              {mailbox.name ? (
+                <>
+                  <b>{mailbox.name}</b> ·{' '}
+                </>
+              ) : null}
+              {shared ? 'Shared' : 'Personal'} mailbox · created {fmtDate(mailbox.createdAt)}
+            </p>
+          </div>
+          <div className="ax-head-actions">
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="refresh-mailbox"
+              title="Reload this mailbox's details"
+              disabled={busy !== null}
+              onClick={() => void reload()}>
+              <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+              Refresh
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              data-action="open-mailbox"
+              disabled={busy !== null || disabled}
+              title={openHint}
+              onClick={() => void openInMail(mailbox)}>
+              <Mail size={14} strokeWidth={1.7} aria-hidden />
+              {busy === 'open' ? 'Opening…' : openLabel}
+            </button>
+            <span
+              className={`ax-head-hint${disabled ? ' ax-head-hint-warn' : ''}`}
+              data-open-hint>
+              {openHint}
+            </span>
+          </div>
         </div>
 
-        <aside className="drawer">
-          {selected ? (
-            <>
-              <div className="av" style={{borderRadius: 10, background: mailboxColor(selected)}}>
-                {mailboxInitials(selected)}
-              </div>
-              <h3 style={{marginTop: 8}}>{selected.address}</h3>
-              <div style={{fontSize: 11.5, color: 'var(--ink3)'}}>{selected.name}</div>
-              <div style={{display: 'flex', gap: 6, margin: '10px 0'}}>
-                <span className={`badge ${selected.disabled ? 'warn' : 'ok'}`}>
-                  {selected.disabled ? 'disabled' : 'active'}
-                </span>
-                <span className={`badge${selected.roleType === 'shared' ? ' info' : ''}`}>{selected.roleType}</span>
-                <span className="badge">{selected.role}</span>
-              </div>
-              <div className="rowline"><span>Messages</span><span>{selected.counts.messages}</span></div>
-              <div className="rowline"><span>Unread</span><span>{selected.counts.unread}</span></div>
-              <div className="rowline"><span>Role type</span><span>{selected.roleType}</span></div>
-              <div className="rowline"><span>Created</span><span>{mailboxDate(selected.createdAt)}</span></div>
-              <div style={{display: 'flex', gap: 8, marginTop: 14}}>
-                <button
-                  className="btn secondary sm"
-                  style={{flex: 1, justifyContent: 'center'}}
-                  disabled={busy !== null}
-                  onClick={() => void toggleDisabled(selected)}>
-                  {selected.disabled ? (
-                    <CheckCircle2 size={14} strokeWidth={1.7} aria-hidden />
-                  ) : (
-                    <Ban size={14} strokeWidth={1.7} aria-hidden />
-                  )}
-                  {busy === 'disable' ? 'Saving…' : selected.disabled ? 'Enable' : 'Disable'}
-                </button>
-                <button
-                  className="btn sm"
-                  style={{flex: 1, justifyContent: 'center', background: 'var(--danger)', color: 'var(--on-danger)'}}
-                  disabled={busy !== null || selected.disabled}
-                  onClick={() => void softDelete(selected)}>
-                  <Trash2 size={14} strokeWidth={1.7} aria-hidden />
-                  {busy === 'delete' ? 'Deleting…' : 'Delete'}
-                </button>
-              </div>
-              <div style={{fontSize: 10.5, color: 'var(--ink3)', marginTop: 8, lineHeight: 1.5}}>
-                Delete is soft: the address is disabled and every message stays in the store.
-              </div>
-              <div style={{display: 'flex', gap: 8, marginTop: 10}}>
-                <button
-                  className="btn secondary sm"
-                  data-action="drawer-invite"
-                  style={{flex: 1, justifyContent: 'center'}}
-                  disabled={busy !== null}
-                  onClick={() => void invite(selected)}>
-                  <UserPlus size={14} strokeWidth={1.7} aria-hidden />
-                  {busy === 'invite' ? 'Creating…' : 'Invite'}
-                </button>
-                <button
-                  className="btn secondary sm"
-                  data-action="drawer-reset"
-                  style={{flex: 1, justifyContent: 'center'}}
-                  disabled={busy !== null}
-                  onClick={() => void resetPassword(selected)}>
-                  <KeyRound size={14} strokeWidth={1.7} aria-hidden />
-                  {busy === 'reset' ? 'Creating…' : 'Reset password'}
-                </button>
-              </div>
-              <div style={{fontSize: 10.5, color: 'var(--ink3)', marginTop: 8, lineHeight: 1.5}}>
-                Invite / Reset generate a one-time 24h link. It is also emailed when a sending
-                provider is configured; either way the link is shown in a popup with Copy and Open.
-              </div>
-              {selected.roleType === 'shared' ? (
-                <AccessBlock key={selected.id} mailbox={selected} accounts={all} />
+        {notice ? <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} /> : null}
+        {loadError ? (
+          <NoticeBanner
+            notice={{tone: 'error', text: loadError}}
+            onDismiss={() => setLoadError(null)}
+          />
+        ) : null}
+
+        <div className="ax-stats" data-mailbox-stats>
+          <div className="ax-stat">
+            <span className="ax-stat-label">Messages</span>
+            <span className="ax-stat-value">{mailbox.counts.messages}</span>
+            <span className="ax-stat-sub">Stored in this mailbox</span>
+          </div>
+          <div className="ax-stat">
+            <span className="ax-stat-label">Unread</span>
+            <span className="ax-stat-value">{mailbox.counts.unread}</span>
+            <span className="ax-stat-sub">Waiting to be read</span>
+          </div>
+          <div className="ax-stat">
+            <span className="ax-stat-label">Type</span>
+            <span className="ax-stat-value">{shared ? 'Shared' : 'Personal'}</span>
+            <span className="ax-stat-sub">
+              {shared ? 'Shared with selected people' : 'One owner'}
+            </span>
+          </div>
+          <div className="ax-stat">
+            <span className="ax-stat-label">Created</span>
+            <span className="ax-stat-value">{fmtDate(mailbox.createdAt)}</span>
+            <span className="ax-stat-sub">Mailbox creation date</span>
+          </div>
+        </div>
+
+        <div className="ax-detail">
+          <div className="ax-detail-grid">
+            <div className="ax-col">
+              <section className="ax-card" aria-labelledby="ax-mailbox-credentials">
+                <div className="ax-card-head">
+                  <div>
+                    <h2 className="ax-card-title" id="ax-mailbox-credentials">
+                      <KeyRound size={14} strokeWidth={1.7} aria-hidden />
+                      Sign-in &amp; credentials
+                    </h2>
+                    <p className="ax-card-sub">
+                      Invite this mailbox&apos;s owner to set a first password, or generate a
+                      one-time reset link. Links are valid for 24 hours; they are emailed when a
+                      sending provider is configured and always shown in a popup with Copy and
+                      Open.
+                    </p>
+                  </div>
+                </div>
+                <div className="ax-card-body">
+                  {disabled ? (
+                    <p className="ax-hint ax-hint-warn">
+                      This mailbox is disabled — enable it under <b>Mailbox settings</b> to invite
+                      its owner or reset its password.
+                    </p>
+                  ) : null}
+                  <div className="ax-actions">
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      data-action="mailbox-invite"
+                      disabled={busy !== null || disabled}
+                      title={inviteHint}
+                      onClick={() => void invite(mailbox)}>
+                      <UserPlus size={14} strokeWidth={1.7} aria-hidden />
+                      {busy === 'invite' ? 'Creating…' : 'Invite'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      data-action="mailbox-reset"
+                      disabled={busy !== null || disabled}
+                      title={resetHint}
+                      onClick={() => void resetPassword(mailbox)}>
+                      <KeyRound size={14} strokeWidth={1.7} aria-hidden />
+                      {busy === 'reset' ? 'Creating…' : 'Reset password'}
+                    </button>
+                  </div>
+                  <p className="ax-hint">
+                    Reset works for every mailbox, including your own. Invite is for someone who
+                    has not set a password yet.
+                  </p>
+                </div>
+              </section>
+
+              {shared ? (
+                <section className="ax-card" aria-labelledby="ax-mailbox-sharing">
+                  <div className="ax-card-head">
+                    <div>
+                      <h2 className="ax-card-title" id="ax-mailbox-sharing">
+                        <Users size={14} strokeWidth={1.7} aria-hidden />
+                        Sharing &amp; access
+                      </h2>
+                      <p className="ax-card-sub">
+                        Choose who can open this shared mailbox and how much they can do. Only
+                        members and viewers can be granted access — owner and admins already have
+                        full access.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="ax-card-body">
+                    <AccessBlock key={mailbox.id} mailbox={mailbox} accounts={all} />
+                  </div>
+                </section>
               ) : null}
-            </>
+            </div>
+
+            <div className="ax-col">
+              <section className="ax-card" aria-labelledby="ax-mailbox-settings">
+                <div className="ax-card-head">
+                  <div>
+                    <h2 className="ax-card-title" id="ax-mailbox-settings">
+                      <ShieldCheck size={14} strokeWidth={1.7} aria-hidden />
+                      Mailbox settings
+                    </h2>
+                    <p className="ax-card-sub">
+                      Disabling blocks sign-in and inbound delivery but keeps every message.
+                      Re-enable it at any time — nothing is deleted.
+                    </p>
+                  </div>
+                </div>
+                <div className="ax-card-body">
+                  <div className="ax-actions">
+                    <button
+                      type="button"
+                      className={`btn sm ${disabled ? 'primary' : 'secondary'}`}
+                      data-action="toggle-disabled"
+                      disabled={busy !== null}
+                      title={disabled ? 'Re-enable this mailbox' : 'Temporarily disable this mailbox'}
+                      onClick={() => void toggleDisabled(mailbox)}>
+                      {disabled ? (
+                        <CheckCircle2 size={14} strokeWidth={1.7} aria-hidden />
+                      ) : (
+                        <Ban size={14} strokeWidth={1.7} aria-hidden />
+                      )}
+                      {busy === 'disable' ? 'Saving…' : disabled ? 'Enable mailbox' : 'Disable mailbox'}
+                    </button>
+                  </div>
+                  <p className="ax-hint">
+                    Current state: <b>{disabled ? 'disabled' : 'active'}</b>
+                    {disabled
+                      ? ' — messages are kept and the address is not routable until re-enabled.'
+                      : ' — the mailbox can sign in, receive and send mail.'}
+                  </p>
+                </div>
+              </section>
+
+              <section className="ax-card ax-danger" aria-labelledby="ax-mailbox-danger">
+                <div className="ax-card-head">
+                  <div>
+                    <h2 className="ax-card-title" id="ax-mailbox-danger">
+                      <AlertTriangle size={14} strokeWidth={1.7} aria-hidden />
+                      Danger zone
+                    </h2>
+                    <p className="ax-card-sub">
+                      Deleting a mailbox is a <b>soft delete</b>: it disables{' '}
+                      <b>{mailbox.address}</b> and keeps every message in the store. DNS and the
+                      domain are not touched, and you can re-enable the mailbox later from the
+                      Mailboxes list.
+                    </p>
+                  </div>
+                </div>
+                <div className="ax-card-body">
+                  <div className="ax-actions">
+                    <button
+                      type="button"
+                      className="btn danger-ghost sm"
+                      data-action="delete-mailbox"
+                      disabled={busy !== null || disabled}
+                      title={
+                        disabled
+                          ? 'This mailbox is already disabled — messages are kept'
+                          : 'Soft-delete this mailbox (disable it and keep every message)'
+                      }
+                      onClick={() => setConfirmDelete(mailbox)}>
+                      <Trash2 size={14} strokeWidth={1.7} aria-hidden />
+                      {busy === 'delete' ? 'Deleting…' : 'Delete mailbox'}
+                    </button>
+                    {disabled ? (
+                      <span className="ax-hint">
+                        Already disabled — there is nothing to delete; every message is kept.
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function renderList() {
+    return (
+      <>
+        <div className="adminhead ax-head">
+          <div className="ax-head-main">
+            <div className="ax-head-title">
+              <h1>Mailboxes</h1>
+              <span className="count">{all.length}</span>
+            </div>
+            <p className="ax-sub">
+              Create, share and manage every mailbox — open one for details and actions.
+            </p>
+          </div>
+          <div className="ax-head-actions">
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="refresh-mailboxes"
+              title="Reload the mailbox list"
+              disabled={busy !== null}
+              onClick={() => void reload()}>
+              <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+              Refresh
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="add-domain"
+              title="Add a receiving domain on the Domains page"
+              onClick={() => navigate('/admin/domains?add=1')}>
+              <Globe size={14} strokeWidth={1.7} aria-hidden />
+              Add domain
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="open-aliases"
+              title="Inbound aliases and catch-all routing"
+              onClick={() => setModal('aliases')}>
+              <AtSign size={14} strokeWidth={1.7} aria-hidden />
+              Aliases
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="open-app-passwords"
+              title="App passwords for Apple Mail / IMAP + SMTP"
+              onClick={() => setModal('app-passwords')}>
+              <KeyRound size={14} strokeWidth={1.7} aria-hidden />
+              App passwords
+            </button>
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="open-sending"
+              title="Sending provider, DNS records and Resend domains"
+              onClick={() => setModal('sending')}>
+              <Send size={14} strokeWidth={1.7} aria-hidden />
+              Sending
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              data-action="new-mailbox"
+              onClick={openCreate}>
+              <Plus size={14} strokeWidth={1.7} aria-hidden />
+              New mailbox
+            </button>
+          </div>
+        </div>
+
+        <Quicklinks
+          cloudflareAccountId={quicklinks?.cloudflare_account_id ?? null}
+          cloudflareZoneId={quicklinks?.cloudflare_zone_id ?? null}
+        />
+
+        {notice ? <NoticeBanner notice={notice} onDismiss={() => setNotice(null)} /> : null}
+        {loadError && mailboxes !== null ? (
+          <NoticeBanner
+            notice={{tone: 'error', text: loadError}}
+            onDismiss={() => setLoadError(null)}
+          />
+        ) : null}
+
+        <div className="ax-toolbar">
+          <div className="chips" role="group" aria-label="Filter mailboxes">
+            {MAILBOX_FILTERS.map(item => (
+              <button
+                key={item.key}
+                type="button"
+                className={`chip${filter === item.key ? ' on' : ''}`}
+                aria-pressed={filter === item.key}
+                onClick={() => setFilter(item.key)}>
+                {item.label}
+                <span className="ax-chip-count">{all.filter(mailbox => matchesFilter(mailbox, item.key)).length}</span>
+              </button>
+            ))}
+          </div>
+          <span className="ax-summary" data-mailbox-summary>
+            <b>{all.length}</b> {all.length === 1 ? 'mailbox' : 'mailboxes'} · <b>{sharedCount}</b>{' '}
+            shared · <b>{disabledCount}</b> disabled
+          </span>
+        </div>
+
+        <div className="roster ax-roster">
+          {loading && !loadError ? (
+            <div className="ax-loading" role="status">
+              <span className="ax-spin" aria-hidden />
+              Loading mailboxes…
+            </div>
+          ) : loadError && mailboxes === null ? (
+            <div className="ax-empty" role="alert">
+              <span className="ax-empty-icon ax-empty-icon-error">
+                <AlertTriangle size={18} strokeWidth={1.8} aria-hidden />
+              </span>
+              <h2>Couldn&apos;t load mailboxes</h2>
+              <p>{loadError} Check that the server is running, then try again.</p>
+              <div className="ax-empty-actions">
+                <button type="button" className="btn primary sm" onClick={() => void reload()}>
+                  <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+                  Try again
+                </button>
+              </div>
+            </div>
+          ) : all.length === 0 ? (
+            <div className="ax-empty" data-empty="mailboxes">
+              <span className="ax-empty-icon">
+                <Mail size={18} strokeWidth={1.8} aria-hidden />
+              </span>
+              <h2>No mailboxes yet</h2>
+              <p>
+                Create the first mailbox for your domain. You can add its owner, reset its password
+                or share it from the mailbox page.
+              </p>
+              <div className="ax-empty-actions">
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  data-action="new-mailbox-empty"
+                  onClick={openCreate}>
+                  <Plus size={14} strokeWidth={1.7} aria-hidden />
+                  New mailbox
+                </button>
+                <button
+                  type="button"
+                  className="btn secondary sm"
+                  onClick={() => navigate('/admin/domains')}>
+                  <Globe size={14} strokeWidth={1.7} aria-hidden />
+                  Domains
+                </button>
+              </div>
+            </div>
+          ) : visible.length === 0 ? (
+            <div className="ax-empty" data-empty="mailboxes-filter">
+              <span className="ax-empty-icon">
+                <Mail size={18} strokeWidth={1.8} aria-hidden />
+              </span>
+              <h2>No {filter} mailboxes</h2>
+              <p>Nothing matches this filter right now.</p>
+              <div className="ax-empty-actions">
+                <button
+                  type="button"
+                  className="btn secondary sm"
+                  onClick={() => setFilter('all')}>
+                  Show all mailboxes
+                </button>
+              </div>
+            </div>
           ) : (
-            <div style={{fontSize: 12, color: 'var(--ink3)'}}>
-              {loadError ? 'Mailboxes unavailable.' : 'Select a mailbox to manage it.'}
+            <div className="mtable mailboxes ax-mailboxes">
+              <div className="mhead ax-row-head">
+                <span>Address</span>
+                <span>Owner</span>
+                <span>Type</span>
+                <span>Messages</span>
+                <span>Status</span>
+                <span />
+              </div>
+              {visible.map(mailbox => (
+                <a
+                  key={mailbox.id}
+                  className="mrow2 ax-row-link ax-mailbox-row"
+                  data-mailbox-row={mailbox.address}
+                  data-mailbox-id={mailbox.id}
+                  href={mailboxDetailUrl(mailbox.id)}
+                  title={`Open ${mailbox.address} details`}
+                  onClick={event => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+                      return;
+                    }
+                    event.preventDefault();
+                    openMailbox(mailbox);
+                  }}>
+                  <div className="mcell ax-mb-address">
+                    <div
+                      className="av"
+                      style={{background: mailboxColor(mailbox), width: 30, height: 30, borderRadius: 9}}
+                      aria-hidden="true">
+                      {mailboxInitials(mailbox)}
+                    </div>
+                    <div style={{minWidth: 0}}>
+                      <div className="nm2">{mailbox.address}</div>
+                    </div>
+                  </div>
+                  <span
+                    className="ow2 ax-mb-owner"
+                    data-label="Owner"
+                    style={{marginTop: 0}}
+                    title={mailbox.name || mailbox.address}>
+                    {mailbox.name || '—'}
+                  </span>
+                  <span className={`badge ax-mb-type${mailbox.roleType === 'shared' ? ' info' : ''}`}>
+                    {mailbox.roleType}
+                  </span>
+                  <span className="ax-mb-messages" data-label="Messages">
+                    {mailbox.counts.messages}
+                    {mailbox.counts.unread > 0 ? (
+                      <span className="ax-muted"> · {mailbox.counts.unread} unread</span>
+                    ) : null}
+                  </span>
+                  <span className={`badge ax-mb-status ${mailbox.disabled ? 'warn' : 'ok'}`}>
+                    {mailbox.disabled ? 'disabled' : 'active'}
+                  </span>
+                  <span className="ax-row-cta" aria-hidden="true">
+                    Manage
+                    <ChevronRight size={14} strokeWidth={1.8} />
+                  </span>
+                </a>
+              ))}
             </div>
           )}
-        </aside>
-      </div>
-
-      {notice ? (
-        <div style={{display: 'flex', alignItems: 'center', gap: 8, margin: '0 26px 12px'}}>
-          <span
-            className={`badge ${notice.tone === 'ok' ? 'ok' : 'warn'}`}
-            style={noticeError ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined}>
-            {notice.tone === 'ok' ? 'ok' : notice.tone === 'warn' ? 'attention' : 'error'}
-          </span>
-          <span style={{fontSize: 12, color: 'var(--ink2)'}}>{notice.text}</span>
         </div>
-      ) : null}
+      </>
+    );
+  }
+
+  return (
+    <div className="admin" ref={rootRef} data-admin-view={detailId ? 'mailbox-detail' : 'mailboxes'}>
+      {detailId ? renderDetail() : renderList()}
 
       {createOpen ? (
         <Modal
@@ -1717,6 +2258,63 @@ export function AdminScreen() {
           {createError ? (
             <div style={{fontSize: 12, color: 'var(--error)', marginTop: 8}}>{createError}</div>
           ) : null}
+        </Modal>
+      ) : null}
+
+      {confirmDelete ? (
+        <Modal
+          name="delete-mailbox"
+          title="Delete mailbox?"
+          subtitle={confirmDelete.address}
+          size="sm"
+          busy={busy === 'delete'}
+          onClose={() => {
+            if (busy === null) setConfirmDelete(null);
+          }}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn danger sm"
+                data-action="confirm-delete-mailbox"
+                disabled={busy !== null}
+                onClick={() => void softDelete(confirmDelete)}>
+                <Trash2 size={14} strokeWidth={1.7} aria-hidden />
+                {busy === 'delete' ? 'Deleting…' : 'Delete mailbox'}
+              </button>
+              <div className="spacer" />
+              <button
+                type="button"
+                className="btn secondary sm"
+                data-action="cancel-delete-mailbox"
+                disabled={busy === 'delete'}
+                onClick={() => setConfirmDelete(null)}>
+                Cancel
+              </button>
+            </>
+          }>
+          <div className="ax-confirm">
+            <span className="ax-confirm-icon" aria-hidden="true">
+              <AlertTriangle size={18} strokeWidth={1.8} />
+            </span>
+            <div className="ax-confirm-body">
+              <p className="ax-confirm-lead">
+                This is a <b>soft delete</b>. <b>{confirmDelete.address}</b> is disabled
+                immediately: it can no longer sign in, send or receive mail, and it disappears
+                from the mailbox switcher.
+              </p>
+              <p className="ax-hint">
+                Every message already in the mailbox is kept
+                {confirmDelete.counts.messages > 0
+                  ? ` (${confirmDelete.counts.messages} ${
+                      confirmDelete.counts.messages === 1 ? 'message' : 'messages'
+                    })`
+                  : ''}
+                . DNS and the domain are not touched. You can re-enable the mailbox at any time from
+                the Mailboxes list.
+              </p>
+            </div>
+          </div>
         </Modal>
       ) : null}
 

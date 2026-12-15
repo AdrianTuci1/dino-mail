@@ -24,6 +24,14 @@
  * `reply_to`, nodemailer's `replyTo` and a `Reply-To` header in the stored raw
  * MIME. Existing callers that omit it are unchanged (forms use it so replying to
  * the notification reaches the visitor; see server/forms/ and docs/forms.md).
+ *
+ * `headers` is the second additive extension: an optional map of custom headers
+ * (forms set `X-DinoMail-Form-Tag` / `X-DinoMail-Form` / `X-DinoMail-Form-Group`
+ * so ingest can file notifications under Mail → Categories). It becomes
+ * Resend's `headers`, nodemailer's `headers`, and real headers in the stored
+ * Sent raw MIME. Sanitised by `sanitizeCustomHeaders` (RFC 5322 names,
+ * reserved routing headers refused, CR/LF flattened); omitted/empty = byte-for-
+ * byte unchanged.
  */
 
 import nodemailer from 'nodemailer';
@@ -43,7 +51,7 @@ import {
   type ResolvedSendConfig,
   type SendProvider,
 } from './config-store.js';
-import {buildRawMessage} from './mime.js';
+import {buildRawMessage, customHeadersObject} from './mime.js';
 import {sendResendEmail} from './resend.js';
 import {normalizeHtml} from '../html.js';
 import {
@@ -63,6 +71,12 @@ export interface Outgoing {
    * omitted, no Reply-To is sent and the message is exactly as before.
    */
   replyTo?: string;
+  /**
+   * Optional custom headers (e.g. form notification tags). Omitted/empty means
+   * no custom header is sent anywhere; reserved headers (From/To/Subject/...)
+   * are dropped by the sanitiser.
+   */
+  headers?: Record<string, string>;
   subject: string;
   text: string;
   html?: string;
@@ -141,6 +155,7 @@ function storeSentCopy(
     to,
     cc,
     ...(message.replyTo ? {replyTo: message.replyTo} : {}),
+    ...(message.headers ? {headers: message.headers} : {}),
     subject: message.subject,
     text: message.text,
     ...(message.html ? {html: message.html} : {}),
@@ -194,6 +209,7 @@ async function sendViaResend(
 ): Promise<SendResult> {
   if (!config.resend_api_key) throw new Error(missingCredentials(config) ?? 'Resend API key missing');
   const message = prepared.message;
+  const customHeaders = customHeadersObject(message.headers);
 
   const data = await sendResendEmail(config.resend_api_key, {
     from: prepared.from,
@@ -204,6 +220,7 @@ async function sendViaResend(
     text: message.text,
     ...(message.html ? {html: message.html} : {}),
     ...(message.replyTo ? {reply_to: message.replyTo} : {}),
+    ...(Object.keys(customHeaders).length > 0 ? {headers: customHeaders} : {}),
     ...(message.attachments && message.attachments.length > 0
       ? {
           attachments: message.attachments.map(attachment => ({
@@ -229,6 +246,7 @@ async function sendViaSmtp(
 ): Promise<SendResult> {
   if (!config.smtp_url) throw new Error(missingCredentials(config) ?? 'SMTP_URL is not set');
   const message = prepared.message;
+  const customHeaders = customHeadersObject(message.headers);
 
   const transport = nodemailer.createTransport(config.smtp_url);
   const dkim = dkimTransportOptions();
@@ -241,6 +259,7 @@ async function sendViaSmtp(
     text: message.text,
     ...(message.html ? {html: message.html} : {}),
     ...(message.replyTo ? {replyTo: message.replyTo} : {}),
+    ...(Object.keys(customHeaders).length > 0 ? {headers: customHeaders} : {}),
     ...(message.attachments && message.attachments.length > 0
       ? {
           attachments: message.attachments.map(attachment => ({

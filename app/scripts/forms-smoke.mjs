@@ -483,6 +483,9 @@ async function main() {
       ['javascript redirect', {name: 'A', recipient_address: OWNER_EMAIL, success_redirect: 'javascript:alert(1)'}, 400, 'invalid_redirect'],
       ['multiline redirect', {name: 'A', recipient_address: OWNER_EMAIL, success_redirect: 'https://staticlabs.ro/ok\nSet-Cookie: x=1'}, 400, 'invalid_redirect'],
       ['bad email_field', {name: 'A', recipient_address: OWNER_EMAIL, email_field: 'bad key!'}, 400, 'invalid_email_field'],
+      ['non-string inbox_tag', {name: 'A', recipient_address: OWNER_EMAIL, inbox_tag: 42}, 400, 'invalid_inbox_tag'],
+      ['too-long inbox_tag', {name: 'A', recipient_address: OWNER_EMAIL, inbox_tag: 'x'.repeat(33)}, 400, 'invalid_inbox_tag'],
+      ['symbol-only inbox_tag', {name: 'A', recipient_address: OWNER_EMAIL, inbox_tag: '!!!'}, 400, 'invalid_inbox_tag'],
       ['non-boolean active', {name: 'A', recipient_address: OWNER_EMAIL, active: 'yes'}, 400, 'invalid_active'],
       ['uppercase custom token', {name: 'A', recipient_address: OWNER_EMAIL, public_token: 'Contact'}, 400, 'invalid_public_token'],
       ['too-short custom token', {name: 'A', recipient_address: OWNER_EMAIL, public_token: 'c'}, 400, 'invalid_public_token'],
@@ -526,6 +529,7 @@ async function main() {
         JSON.stringify(contactForm?.allowed_origins) === JSON.stringify([APP_ORIGIN, WWW_ORIGIN]) &&
         contactForm?.success_redirect === REDIRECT_URL &&
         contactForm?.email_field === 'email' &&
+        contactForm?.inbox_tag === 'form-contact' &&
         contactForm?.active === true &&
         contactForm?.store_submissions === true &&
         contactForm?.submissions?.total === 0 &&
@@ -560,6 +564,7 @@ async function main() {
         Array.isArray(supportForm?.allowed_origins) &&
         supportForm.allowed_origins.length === 0 &&
         supportForm?.success_redirect === null &&
+        supportForm?.inbox_tag === 'form-support' &&
         supportForm?.store_submissions === true,
       JSON.stringify(supportRes.body),
     );
@@ -573,6 +578,7 @@ async function main() {
         recipient_address: 'external@example.com',
         allowed_origins: [APP_ORIGIN],
         email_field: 'contact_email',
+        inbox_tag: 'Leads!',
         store_submissions: false,
         public_token: 'capture',
       },
@@ -583,6 +589,7 @@ async function main() {
       captureRes.status === 201 &&
         captureForm?.recipient_address === 'external@example.com' &&
         captureForm?.email_field === 'contact_email' &&
+        captureForm?.inbox_tag === 'leads' &&
         captureForm?.store_submissions === false,
       JSON.stringify(captureRes.body),
     );
@@ -638,7 +645,9 @@ async function main() {
       randomRes.status === 201 &&
         typeof randomForm?.public_token === 'string' &&
         randomForm.public_token.length >= 24 &&
-        /^[A-Za-z0-9_-]+$/.test(randomForm.public_token),
+        /^[A-Za-z0-9_-]+$/.test(randomForm.public_token) &&
+        randomForm.inbox_tag ===
+          `form-${randomForm.public_token}`.toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 32),
       JSON.stringify(randomRes.body),
     );
     requireCondition(randomForm, 'random form missing');
@@ -668,6 +677,46 @@ async function main() {
         patchRandom.body?.item?.public_token === randomForm.public_token,
       JSON.stringify(patchRandom.body),
     );
+    const patchTag = await api(`/api/admin/forms/${randomForm.id}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: {inbox_tag: 'Form-Draft!'},
+    });
+    check(
+      'PATCH inbox_tag normalises like any category ("Form-Draft!" -> "form-draft")',
+      patchTag.status === 200 && patchTag.body?.item?.inbox_tag === 'form-draft',
+      JSON.stringify(patchTag.body?.item ?? patchTag.body),
+    );
+    const patchTagTooLong = await api(`/api/admin/forms/${randomForm.id}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: {inbox_tag: 'y'.repeat(33)},
+    });
+    check('PATCH inbox_tag longer than 32 chars -> 400 invalid_inbox_tag', patchTagTooLong.status === 400 && patchTagTooLong.body?.error === 'invalid_inbox_tag', JSON.stringify(patchTagTooLong.body));
+    const patchTagSymbols = await api(`/api/admin/forms/${randomForm.id}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: {inbox_tag: '!!!'},
+    });
+    check('PATCH symbol-only inbox_tag -> 400 invalid_inbox_tag', patchTagSymbols.status === 400 && patchTagSymbols.body?.error === 'invalid_inbox_tag', JSON.stringify(patchTagSymbols.body));
+    const patchTagNumber = await api(`/api/admin/forms/${randomForm.id}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: {inbox_tag: 7},
+    });
+    check('PATCH non-string inbox_tag -> 400 invalid_inbox_tag', patchTagNumber.status === 400 && patchTagNumber.body?.error === 'invalid_inbox_tag', JSON.stringify(patchTagNumber.body));
+    const patchTagDisabled = await api(`/api/admin/forms/${randomForm.id}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: {inbox_tag: ''},
+    });
+    check("PATCH inbox_tag '' disables auto-tagging (DTO inbox_tag '')", patchTagDisabled.status === 200 && patchTagDisabled.body?.item?.inbox_tag === '', JSON.stringify(patchTagDisabled.body?.item ?? patchTagDisabled.body));
+    const patchTagEmptyObject = await api(`/api/admin/forms/${randomForm.id}`, {
+      method: 'PATCH',
+      cookie: ownerCookie,
+      body: {name: 'Updated draft'},
+    });
+    check('PATCH omitting inbox_tag keeps the disabled value', patchTagEmptyObject.status === 200 && patchTagEmptyObject.body?.item?.inbox_tag === '', JSON.stringify(patchTagEmptyObject.body?.item ?? patchTagEmptyObject.body));
     const patchInvalid = await api(`/api/admin/forms/${randomForm.id}`, {
       method: 'PATCH',
       cookie: ownerCookie,
@@ -805,6 +854,17 @@ async function main() {
       rawHeader(contactNotification.row.raw, 'reply-to'),
     );
     check(
+      'notification carries form category headers: X-DinoMail-Form-Tag=form-contact, X-DinoMail-Form=contact, X-DinoMail-Form-Group=forms',
+      rawHeader(contactNotification.row.raw, 'x-dinomail-form-tag') === 'form-contact' &&
+        rawHeader(contactNotification.row.raw, 'x-dinomail-form') === 'contact' &&
+        rawHeader(contactNotification.row.raw, 'x-dinomail-form-group') === 'forms',
+      JSON.stringify({
+        tag: rawHeader(contactNotification.row.raw, 'x-dinomail-form-tag'),
+        form: rawHeader(contactNotification.row.raw, 'x-dinomail-form'),
+        group: rawHeader(contactNotification.row.raw, 'x-dinomail-form-group'),
+      }),
+    );
+    check(
       'notification subject = New form submission: <form name> — <visitor email>',
       contactNotification.row.subject === 'New form submission: Contact staticlabs.ro — ana@example.com',
       contactNotification.row.subject,
@@ -928,6 +988,16 @@ async function main() {
         supportNotification.row.subject === 'New form submission: Support — maria@example.com' &&
         db.prepare('SELECT visitor_name FROM form_submissions WHERE id = ?').get(supportPost.body.submissionId)?.visitor_name === 'Maria Ionescu',
       JSON.stringify({to: supportNotification.row.to_json, subject: supportNotification.row.subject, replyTo: rawHeader(supportNotification.row.raw, 'reply-to')}),
+    );
+    check(
+      'support notification headers: X-DinoMail-Form-Tag=form-support, X-DinoMail-Form=support',
+      rawHeader(supportNotification.row.raw, 'x-dinomail-form-tag') === 'form-support' &&
+        rawHeader(supportNotification.row.raw, 'x-dinomail-form') === 'support' &&
+        rawHeader(supportNotification.row.raw, 'x-dinomail-form-group') === 'forms',
+      JSON.stringify({
+        tag: rawHeader(supportNotification.row.raw, 'x-dinomail-form-tag'),
+        form: rawHeader(supportNotification.row.raw, 'x-dinomail-form'),
+      }),
     );
     const numePost = await formPost('support', {
       json: {nume: 'Andrei Pop', email: 'andrei@example.com', message: 'Nume variant'},
@@ -1630,6 +1700,27 @@ async function main() {
     );
     const smtpSent = await nextSent(owner.id, 'smtp notification');
     check('SMTP notification Sent copy also carries Reply-To', rawHeader(smtpSent.row.raw, 'reply-to') === 'smtp-visitor@example.com' && smtpSent.row.subject === 'New form submission: Support — smtp-visitor@example.com', JSON.stringify({replyTo: rawHeader(smtpSent.row.raw, 'reply-to'), subject: smtpSent.row.subject}));
+    check(
+      'SMTP wire (nodemailer): custom form headers sent (X-DinoMail-Form-Tag=form-support, X-DinoMail-Form=support, X-DinoMail-Form-Group=forms)',
+      rawHeader(wire.raw, 'x-dinomail-form-tag') === 'form-support' &&
+        rawHeader(wire.raw, 'x-dinomail-form') === 'support' &&
+        rawHeader(wire.raw, 'x-dinomail-form-group') === 'forms',
+      JSON.stringify({
+        tag: rawHeader(wire.raw, 'x-dinomail-form-tag'),
+        form: rawHeader(wire.raw, 'x-dinomail-form'),
+        group: rawHeader(wire.raw, 'x-dinomail-form-group'),
+      }),
+    );
+    check(
+      'SMTP notification Sent raw MIME keeps the custom form headers',
+      rawHeader(smtpSent.row.raw, 'x-dinomail-form-tag') === 'form-support' &&
+        rawHeader(smtpSent.row.raw, 'x-dinomail-form') === 'support' &&
+        rawHeader(smtpSent.row.raw, 'x-dinomail-form-group') === 'forms',
+      JSON.stringify({
+        tag: rawHeader(smtpSent.row.raw, 'x-dinomail-form-tag'),
+        form: rawHeader(smtpSent.row.raw, 'x-dinomail-form'),
+      }),
+    );
     const restoreLocal = await api('/api/send/config', {method: 'PUT', cookie: ownerCookie, body: {provider: 'local'}});
     check('send config restored to local', restoreLocal.status === 200 && restoreLocal.body?.provider === 'local', JSON.stringify(restoreLocal.body));
     await new Promise(resolve => smtpSink.close(resolve));
@@ -1652,7 +1743,18 @@ async function main() {
         `const {sendMail} = await import(pathToFileURL(path.join(process.cwd(), 'src/server/mail/send/index.ts')).href);\n` +
         `const withReply = await sendMail({to: 'recipient@example.com', subject: 'With reply-to', text: 'Hello', replyTo: 'visitor@example.com'});\n` +
         `const without = await sendMail({to: 'recipient@example.com', subject: 'No reply-to', text: 'Hello'});\n` +
-        `console.log('RESULT:' + JSON.stringify({calls, withReply, without}));\n`,
+        `const withHeaders = await sendMail({to: 'recipient@example.com', subject: 'With custom headers', text: 'Hello', headers: {\n` +
+        `  'X-DinoMail-Form-Tag': 'form-contact',\n` +
+        `  'X-DinoMail-Form': 'contact',\n` +
+        `  'X-DinoMail-Form-Group': 'forms',\n` +
+        `  'From': 'evil@example.com',\n` +
+        `  'Subject': 'hijacked',\n` +
+        `  'X-Folded': 'safe\\r\\nBcc: evil@example.com',\n` +
+        `  'Bad Header': 'nope',\n` +
+        `  'X-Empty': '   ',\n` +
+        `  'x-dinomail-form': 'duplicate-dropped',\n` +
+        `}});\n` +
+        `console.log('RESULT:' + JSON.stringify({calls, withReply, without, withHeaders}));\n`,
     );
     const resendEnv = {...process.env};
     for (const key of ['SMTP_URL', 'DKIM_DOMAIN', 'DKIM_SELECTOR', 'DKIM_PRIVATE_KEY', 'AUTH_DISABLED']) {
@@ -1692,7 +1794,7 @@ async function main() {
     requireCondition(resendExit === 0 && resultLine, `resend child failed (exit ${resendExit}): ${resendErr.slice(-1500)}`);
     const resendResult = JSON.parse(resultLine.slice('RESULT:'.length));
     samples.resendPayloads = resendResult.calls.map(call => call.body);
-    const [resendWith, resendWithout] = resendResult.calls;
+    const [resendWith, resendWithout, resendWithHeaders] = resendResult.calls;
     check(
       'Resend payload: `reply_to` sent when replyTo is set; omitted when absent',
       resendWith?.url.endsWith('/emails') &&
@@ -1704,6 +1806,25 @@ async function main() {
       JSON.stringify(resendResult.calls),
     );
     check(
+      'Resend payload: custom headers sent as `headers` (sanitised: reserved names dropped, CRLF flattened, duplicates dropped); absent when no headers',
+      resendWithHeaders?.body?.headers &&
+        resendWithHeaders.body.headers['X-DinoMail-Form-Tag'] === 'form-contact' &&
+        resendWithHeaders.body.headers['X-DinoMail-Form'] === 'contact' &&
+        resendWithHeaders.body.headers['X-DinoMail-Form-Group'] === 'forms' &&
+        resendWithHeaders.body.headers['X-Folded'] === 'safe Bcc: evil@example.com' &&
+        !('From' in resendWithHeaders.body.headers) &&
+        !('Subject' in resendWithHeaders.body.headers) &&
+        !('Bad Header' in resendWithHeaders.body.headers) &&
+        !('X-Empty' in resendWithHeaders.body.headers) &&
+        !('headers' in (resendWith?.body ?? {})) &&
+        !('headers' in (resendWithout?.body ?? {})),
+      JSON.stringify({
+        headers: resendWithHeaders?.body?.headers,
+        withReplyKeys: Object.keys(resendWith?.body ?? {}),
+        withoutKeys: Object.keys(resendWithout?.body ?? {}),
+      }),
+    );
+    check(
       'Resend sendMail returns the provider message id + Sent copy id',
       resendResult.withReply?.provider === 'resend' &&
         resendResult.withReply?.messageId === 're_test_123' &&
@@ -1713,10 +1834,11 @@ async function main() {
     const resendDbHandle = new DatabaseSync(resendDb);
     try {
       const rows = resendDbHandle
-        .prepare("SELECT subject, raw, from_name FROM messages WHERE subject IN ('With reply-to', 'No reply-to') ORDER BY rowid")
+        .prepare("SELECT subject, raw, from_name FROM messages WHERE subject IN ('With reply-to', 'No reply-to', 'With custom headers') ORDER BY rowid")
         .all();
       const withRow = rows.find(row => row.subject === 'With reply-to');
       const withoutRow = rows.find(row => row.subject === 'No reply-to');
+      const headersRow = rows.find(row => row.subject === 'With custom headers');
       check(
         'Resend Sent raw MIME: Reply-To written when set, absent when unset, display name kept',
         Boolean(withRow) &&
@@ -1725,6 +1847,22 @@ async function main() {
           rawHeader(withoutRow.raw, 'reply-to') === null &&
           rawHeader(withRow.raw, 'from') === `${ENV_FROM_NAME} <${OWNER_EMAIL}>`,
         JSON.stringify({withReplyTo: rawHeader(withRow?.raw ?? '', 'reply-to'), withoutReplyTo: rawHeader(withoutRow?.raw ?? '', 'reply-to')}),
+      );
+      check(
+        'Resend Sent raw MIME keeps custom headers (reserved From/Subject not overridden, CRLF flattened); no headers when unset',
+        Boolean(headersRow) &&
+          rawHeader(headersRow.raw, 'x-dinomail-form-tag') === 'form-contact' &&
+          rawHeader(headersRow.raw, 'x-dinomail-form') === 'contact' &&
+          rawHeader(headersRow.raw, 'x-dinomail-form-group') === 'forms' &&
+          rawHeader(headersRow.raw, 'x-folded') === 'safe Bcc: evil@example.com' &&
+          rawHeader(headersRow.raw, 'from') === `${ENV_FROM_NAME} <${OWNER_EMAIL}>` &&
+          rawHeader(headersRow.raw, 'subject') === 'With custom headers' &&
+          rawHeader(headersRow.raw, 'bad header') === null &&
+          rawHeader(withRow.raw, 'x-dinomail-form') === null &&
+          rawHeader(withoutRow.raw, 'x-folded') === null,
+        JSON.stringify({
+          headers: headersRow ? (headersRow.raw.split(/\r?\n\r?\n/)[0] ?? '').split(/\r?\n/).filter(line => /^(x-|from|subject)/i.test(line)) : null,
+        }),
       );
     } finally {
       resendDbHandle.close();
@@ -1760,6 +1898,7 @@ async function main() {
         `const load = rel => import(pathToFileURL(path.join(process.cwd(), rel)).href);\n` +
         `const rl = await load('src/server/forms/rate-limit.ts');\n` +
         `const mime = await load('src/server/mail/send/mime.ts');\n` +
+        `const inbox = await load('src/server/forms/inbox-tag.ts');\n` +
         `const t0 = 1_000_000_000_000;\n` +
         `// minute window: 5 allowed at the same instant, 6th denied with Retry-After 60s\n` +
         `const minute = [];\n` +
@@ -1776,11 +1915,30 @@ async function main() {
         `  nonAscii: mime.replyToHeader('Ștefan <stefan@example.com>'),\n` +
         `  injected: mime.replyToHeader('visitor@example.com\\r\\nBcc: evil@example.com'),\n` +
         `};\n` +
-        `console.log('RESULT:' + JSON.stringify({minute, deniedAgain, hour, other, headers, limits: {min: rl.FORM_RATE_LIMIT_PER_MINUTE, hour: rl.FORM_RATE_LIMIT_PER_HOUR}}));\n`,
+        `const customHeaders = mime.sanitizeCustomHeaders({\n` +
+        `  'X-DinoMail-Form-Tag': 'form-contact',\n` +
+        `  'From': 'evil@example.com',\n` +
+        `  'Subject': 'hijacked',\n` +
+        `  'X-Folded': 'a\\r\\nBcc: evil@example.com',\n` +
+        `  'Bad Name': 'x',\n` +
+        `  'X-Empty': '   ',\n` +
+        `  'X-Long': 'y'.repeat(1200),\n` +
+        `  'x-long': 'duplicate',\n` +
+        `});\n` +
+        `const inboxTags = {\n` +
+        `  contact: inbox.defaultInboxTag('contact'),\n` +
+        `  longToken: inbox.defaultInboxTag('A'.repeat(40)),\n` +
+        `  nullRow: inbox.effectiveInboxTag({public_token: 'contact', inbox_tag: null}),\n` +
+        `  emptyRow: inbox.effectiveInboxTag({public_token: 'contact', inbox_tag: ''}),\n` +
+        `  normalized: inbox.effectiveInboxTag({public_token: 'contact', inbox_tag: 'Form-Contact!'}),\n` +
+        `  headersOn: inbox.notificationFormHeaders({public_token: 'contact', inbox_tag: 'Form-Contact!'}),\n` +
+        `  headersOff: inbox.notificationFormHeaders({public_token: 'contact', inbox_tag: ''}),\n` +
+        `};\n` +
+        `console.log('RESULT:' + JSON.stringify({minute, deniedAgain, hour, other, headers, customHeaders, inboxTags, limits: {min: rl.FORM_RATE_LIMIT_PER_MINUTE, hour: rl.FORM_RATE_LIMIT_PER_HOUR}}));\n`,
     );
     const unitChild = spawn(process.execPath, ['--import', 'tsx', unitScript], {
       cwd: APP_DIR,
-      env: {...process.env, SESSION_SECRET},
+      env: {...process.env, SESSION_SECRET, MAIL_DB_PATH: path.join(unitDir, 'unit.db')},
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let unitOut = '';
@@ -1831,6 +1989,616 @@ async function main() {
         !unit.headers.injected.includes('\n'),
       JSON.stringify(unit.headers),
     );
+    check(
+      'sanitizeCustomHeaders: keeps X-* in order, drops reserved From/Subject + invalid names + empty, flattens CRLF, caps value at 1000, drops case-insensitive duplicates',
+      JSON.stringify(unit.customHeaders.map(header => header.name)) ===
+        JSON.stringify(['X-DinoMail-Form-Tag', 'X-Folded', 'X-Long']) &&
+        unit.customHeaders[0]?.value === 'form-contact' &&
+        unit.customHeaders[1]?.value === 'a Bcc: evil@example.com' &&
+        unit.customHeaders[2]?.value.length === 1000 &&
+        !unit.customHeaders[1]?.value.includes('\n') &&
+        !unit.customHeaders[1]?.value.includes('\r'),
+      JSON.stringify(unit.customHeaders),
+    );
+    check(
+      'inbox-tag helpers: default form-<token> (truncated to 32), NULL row -> default, "" -> disabled, normalised, header sets',
+      unit.inboxTags.contact === 'form-contact' &&
+        unit.inboxTags.longToken.length === 32 &&
+        unit.inboxTags.longToken.startsWith('form-') &&
+        unit.inboxTags.nullRow === 'form-contact' &&
+        unit.inboxTags.emptyRow === null &&
+        unit.inboxTags.normalized === 'form-contact' &&
+        unit.inboxTags.headersOn['X-DinoMail-Form-Tag'] === 'form-contact' &&
+        unit.inboxTags.headersOn['X-DinoMail-Form'] === 'contact' &&
+        unit.inboxTags.headersOn['X-DinoMail-Form-Group'] === 'forms' &&
+        !('X-DinoMail-Form-Tag' in unit.inboxTags.headersOff) &&
+        unit.inboxTags.headersOff['X-DinoMail-Form'] === 'contact' &&
+        unit.inboxTags.headersOff['X-DinoMail-Form-Group'] === 'forms',
+      JSON.stringify(unit.inboxTags),
+    );
+
+    // =======================================================================
+    // 20b. Legacy migration: an existing forms table without inbox_tag gets the
+    //      column lazily and existing rows are backfilled with form-<token>.
+    // =======================================================================
+    console.log('\n[20b] unit checks: lazy inbox_tag migration + backfill');
+    const migrationDir = path.join(DATA_DIR, 'migration-child');
+    mkdirSync(migrationDir, {recursive: true});
+    const migrationDb = path.join(migrationDir, 'mail.db');
+    const migrationScript = path.join(migrationDir, 'run.mjs');
+    writeFileSync(
+      migrationScript,
+      `import {DatabaseSync} from 'node:sqlite';\n` +
+        `import path from 'node:path';\n` +
+        `import {pathToFileURL} from 'node:url';\n` +
+        `const dbPath = process.env.MAIL_DB_PATH;\n` +
+        `const legacy = new DatabaseSync(dbPath);\n` +
+        `legacy.exec(\`CREATE TABLE forms (\n` +
+        `  id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL,\n` +
+        `  public_token TEXT NOT NULL UNIQUE, recipient_address TEXT NOT NULL,\n` +
+        `  allowed_origins TEXT NOT NULL DEFAULT '', success_redirect TEXT,\n` +
+        `  email_field TEXT NOT NULL DEFAULT 'email', active INTEGER NOT NULL DEFAULT 1,\n` +
+        `  store_submissions INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL\n` +
+        `)\`);\n` +
+        `const now = Date.now();\n` +
+        `legacy.prepare(\`INSERT INTO forms (id, account_id, name, public_token, recipient_address, allowed_origins, success_redirect, email_field, active, store_submissions, created_at, updated_at) VALUES ('legacy-contact', 'acc-1', 'Contact staticlabs.ro', 'contact', 'hello@staticlabs.ro', '', NULL, 'email', 1, 1, ?, ?)\`).run(now, now);\n` +
+        `legacy.close();\n` +
+        `const store = await import(pathToFileURL(path.join(process.cwd(), 'src/server/forms/store.ts')).href);\n` +
+        `const forms = store.listForms('acc-1', 'https://mail.staticlabs.ro');\n` +
+        `const view = forms.find(item => item.public_token === 'contact');\n` +
+        `const raw = new DatabaseSync(dbPath).prepare('SELECT inbox_tag FROM forms WHERE id = ?').get('legacy-contact');\n` +
+        `console.log('RESULT:' + JSON.stringify({view, raw}));\n`,
+    );
+    const migrationChild = spawn(process.execPath, ['--import', 'tsx', migrationScript], {
+      cwd: APP_DIR,
+      env: {...process.env, SESSION_SECRET, MAIL_DB_PATH: migrationDb},
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let migrationOut = '';
+    let migrationErr = '';
+    migrationChild.stdout.on('data', chunk => {
+      migrationOut += chunk.toString();
+    });
+    migrationChild.stderr.on('data', chunk => {
+      migrationErr += chunk.toString();
+    });
+    const migrationExit = await new Promise(resolve => migrationChild.once('exit', code => resolve(code)));
+    const migrationLine = migrationOut
+      .split('\n')
+      .map(line => line.trim())
+      .filter(line => line.startsWith('RESULT:'))
+      .pop();
+    requireCondition(
+      migrationExit === 0 && migrationLine,
+      `migration child failed (exit ${migrationExit}): ${migrationErr.slice(-1000)}`,
+    );
+    const migration = JSON.parse(migrationLine.slice('RESULT:'.length));
+    check(
+      'legacy forms table without inbox_tag: column added, existing "contact" row backfilled to form-contact, DTO exposes it',
+      migration.raw?.inbox_tag === 'form-contact' &&
+        migration.view?.inbox_tag === 'form-contact' &&
+        migration.view?.public_token === 'contact',
+      JSON.stringify(migration),
+    );
+
+    // =======================================================================
+    // 21. Form notification categories: headers -> loopback SMTP ingest ->
+    //     message_tags -> GET /api/mail/tags + filtered list (Mail → Categories)
+    // =======================================================================
+    console.log('\n[21] form notification categories (loopback ingest + Mail categories)');
+    const smtpClient = () =>
+      nodemailer.createTransport({host: '127.0.0.1', port: smtpPort, secure: false, ignoreTLS: true});
+    async function deliverRaw(raw, to, envelopeFrom = OWNER_EMAIL) {
+      const transport = smtpClient();
+      try {
+        await transport.sendMail({envelope: {from: envelopeFrom, to}, raw});
+      } finally {
+        transport.close();
+      }
+    }
+    async function waitForInboxMessage(accountId, messageId, label) {
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        const row = db
+          .prepare(
+            `SELECT m.id, m.mailbox_id, m.subject, m.from_email, m.raw, m.message_id
+               FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
+              WHERE m.account_id = ? AND mb.role = 'inbox' AND m.message_id = ?`,
+          )
+          .get(accountId, messageId);
+        if (row) return row;
+        await sleep(100);
+      }
+      throw new Error(`loopback message not delivered: ${label} (${messageId})`);
+    }
+    const tagsOf = messageId =>
+      db
+        .prepare('SELECT tag FROM message_tags WHERE message_id = ? ORDER BY tag')
+        .all(messageId)
+        .map(row => row.tag);
+    const rawMail = ({from, to, subject, messageId, headers = {}, body = 'loopback body'}) =>
+      [
+        `From: ${from}`,
+        `To: ${to}`,
+        `Subject: ${subject}`,
+        `Message-ID: ${messageId}`,
+        'Date: Wed, 16 Dec 2026 01:00:00 +0000',
+        'MIME-Version: 1.0',
+        'Content-Type: text/plain; charset=utf-8',
+        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+        '',
+        body,
+        '',
+      ].join('\r\n');
+
+    const tagsBefore = await api('/api/mail/tags', {cookie: ownerCookie});
+    check(
+      'GET /api/mail/tags starts empty for the owner account (no categories before loopback delivery)',
+      tagsBefore.status === 200 && tagsBefore.body?.items?.length === 0 && tagsBefore.body?.total === 0,
+      JSON.stringify(tagsBefore.body),
+    );
+
+    // The real notification, re-delivered through the local SMTP listener exactly
+    // as Resend/MX would loop it back: headers must survive the round trip.
+    const sentContact = db
+      .prepare(
+        `SELECT m.message_id, m.raw, m.subject FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
+          WHERE m.account_id = ? AND mb.role = 'sent'
+            AND m.subject LIKE 'New form submission: Contact staticlabs.ro — %'
+          ORDER BY m.uid DESC LIMIT 1`,
+      )
+      .get(owner.id);
+    requireCondition(sentContact, 'contact notification Sent copy missing');
+    await deliverRaw(sentContact.raw, OWNER_EMAIL);
+    const contactInbox = await waitForInboxMessage(owner.id, sentContact.message_id, 'contact notification');
+    check(
+      'loopback delivery keeps X-DinoMail-Form-Tag / X-DinoMail-Form / X-DinoMail-Form-Group in the stored Inbox raw MIME',
+      rawHeader(contactInbox.raw, 'x-dinomail-form-tag') === 'form-contact' &&
+        rawHeader(contactInbox.raw, 'x-dinomail-form') === 'contact' &&
+        rawHeader(contactInbox.raw, 'x-dinomail-form-group') === 'forms',
+      JSON.stringify({
+        tag: rawHeader(contactInbox.raw, 'x-dinomail-form-tag'),
+        form: rawHeader(contactInbox.raw, 'x-dinomail-form'),
+        group: rawHeader(contactInbox.raw, 'x-dinomail-form-group'),
+      }),
+    );
+    check(
+      'ingest tags the contact notification copy with forms + form-contact in message_tags',
+      JSON.stringify(tagsOf(contactInbox.id)) === JSON.stringify(['form-contact', 'forms']),
+      JSON.stringify(tagsOf(contactInbox.id)),
+    );
+
+    // Alias recipient: support@mail.staticlabs.ro resolves to the owner account.
+    const sentSupport = db
+      .prepare(
+        `SELECT m.message_id, m.raw, m.subject FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
+          WHERE m.account_id = ? AND mb.role = 'sent'
+            AND m.subject LIKE 'New form submission: Support — %'
+          ORDER BY m.uid DESC LIMIT 1`,
+      )
+      .get(owner.id);
+    requireCondition(sentSupport, 'support notification Sent copy missing');
+    await deliverRaw(sentSupport.raw, 'support@mail.staticlabs.ro');
+    const supportInbox = await waitForInboxMessage(owner.id, sentSupport.message_id, 'support notification');
+    check(
+      'alias-recipient notification (support@ -> owner) is tagged forms + form-support',
+      JSON.stringify(tagsOf(supportInbox.id)) === JSON.stringify(['form-support', 'forms']),
+      JSON.stringify(tagsOf(supportInbox.id)),
+    );
+
+    // Plain mail without form headers: nothing changes.
+    const plainMid = `<plain-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: 'friend@example.com',
+        to: OWNER_EMAIL,
+        subject: 'Plain loopback message',
+        messageId: plainMid,
+      }),
+      OWNER_EMAIL,
+    );
+    const plainInbox = await waitForInboxMessage(owner.id, plainMid, 'plain message');
+    check(
+      'plain message without form headers is not tagged',
+      tagsOf(plainInbox.id).length === 0,
+      JSON.stringify(tagsOf(plainInbox.id)),
+    );
+
+    // ---- forged / tampered headers: the guard rejects each of them ----------
+    const forgedFromMid = `<forged-from-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: 'attacker@evil.example',
+        to: OWNER_EMAIL,
+        subject: 'Forged form headers (wrong sender)',
+        messageId: forgedFromMid,
+        headers: {
+          'X-DinoMail-Form-Tag': 'form-contact',
+          'X-DinoMail-Form': 'contact',
+          'X-DinoMail-Form-Group': 'forms',
+        },
+      }),
+      OWNER_EMAIL,
+    );
+    const forgedFrom = await waitForInboxMessage(owner.id, forgedFromMid, 'forged sender message');
+    check(
+      'forged form headers from a non-owner sender are ignored (no tags)',
+      tagsOf(forgedFrom.id).length === 0,
+      JSON.stringify(tagsOf(forgedFrom.id)),
+    );
+
+    // Valid form token + owner From, but the tag header does not match the form
+    // configuration (rate -> form-rate): the tag is ignored.
+    const tamperedMid = `<tampered-tag-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: `Staticlabs <${OWNER_EMAIL}>`,
+        to: OWNER_EMAIL,
+        subject: 'Tampered tag header',
+        messageId: tamperedMid,
+        headers: {'X-DinoMail-Form-Tag': 'hacked', 'X-DinoMail-Form': 'rate'},
+      }),
+      OWNER_EMAIL,
+    );
+    const tampered = await waitForInboxMessage(owner.id, tamperedMid, 'tampered tag message');
+    check(
+      'tampered X-DinoMail-Form-Tag (hacked ≠ configured form-rate) is ignored (no tags)',
+      tagsOf(tampered.id).length === 0,
+      JSON.stringify(tagsOf(tampered.id)),
+    );
+
+    // Tag header without a form token: no form identity -> ignored.
+    const noTokenMid = `<no-token-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: `Staticlabs <${OWNER_EMAIL}>`,
+        to: OWNER_EMAIL,
+        subject: 'Tag without token',
+        messageId: noTokenMid,
+        headers: {'X-DinoMail-Form-Tag': 'form-contact'},
+      }),
+      OWNER_EMAIL,
+    );
+    const noToken = await waitForInboxMessage(owner.id, noTokenMid, 'no-token message');
+    check(
+      'X-DinoMail-Form-Tag without X-DinoMail-Form token is ignored (no tags)',
+      tagsOf(noToken.id).length === 0,
+      JSON.stringify(tagsOf(noToken.id)),
+    );
+
+    // Unknown form token with a matching-looking tag: ignored.
+    const unknownTokenMid = `<unknown-token-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: `Staticlabs <${OWNER_EMAIL}>`,
+        to: OWNER_EMAIL,
+        subject: 'Unknown form token',
+        messageId: unknownTokenMid,
+        headers: {'X-DinoMail-Form-Tag': 'form-contact', 'X-DinoMail-Form': 'no-such-form'},
+      }),
+      OWNER_EMAIL,
+    );
+    const unknownFormTokenMsg = await waitForInboxMessage(owner.id, unknownTokenMid, 'unknown-token message');
+    check(
+      'unknown X-DinoMail-Form token is ignored (no tags)',
+      tagsOf(unknownFormTokenMsg.id).length === 0,
+      JSON.stringify(tagsOf(unknownFormTokenMsg.id)),
+    );
+
+    // External-recipient form (capture -> external@example.com): even when the
+    // notification lands in a local inbox, the recipient does not resolve to the
+    // delivered account, so the guard rejects it.
+    const sentCapture = db
+      .prepare(
+        `SELECT m.message_id, m.raw, m.subject FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
+          WHERE m.account_id = ? AND mb.role = 'sent'
+            AND m.subject LIKE 'New form submission: Lead capture (no store) — %'
+          ORDER BY m.uid DESC LIMIT 1`,
+      )
+      .get(owner.id);
+    requireCondition(sentCapture, 'capture notification Sent copy missing');
+    check(
+      'external-recipient notification still carries X-DinoMail-Form-Tag=leads / X-DinoMail-Form=capture headers',
+      rawHeader(sentCapture.raw, 'x-dinomail-form-tag') === 'leads' &&
+        rawHeader(sentCapture.raw, 'x-dinomail-form') === 'capture',
+      JSON.stringify({
+        tag: rawHeader(sentCapture.raw, 'x-dinomail-form-tag'),
+        form: rawHeader(sentCapture.raw, 'x-dinomail-form'),
+      }),
+    );
+    await deliverRaw(sentCapture.raw, OWNER_EMAIL);
+    const captureInbox = await waitForInboxMessage(owner.id, sentCapture.message_id, 'capture notification');
+    check(
+      'notification for an external-recipient form is NOT tagged when delivered to a local inbox (recipient does not resolve to it)',
+      tagsOf(captureInbox.id).length === 0,
+      JSON.stringify(tagsOf(captureInbox.id)),
+    );
+
+    // Tagging disabled form ("random" form was PATCHed to inbox_tag: '').
+    const disabledMid = `<disabled-form-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: `Staticlabs <${OWNER_EMAIL}>`,
+        to: OWNER_EMAIL,
+        subject: 'Notification for a form with tagging disabled',
+        messageId: disabledMid,
+        headers: {'X-DinoMail-Form': randomForm.public_token, 'X-DinoMail-Form-Group': 'forms'},
+      }),
+      OWNER_EMAIL,
+    );
+    const disabled = await waitForInboxMessage(owner.id, disabledMid, 'disabled-form message');
+    check(
+      'form with inbox_tag disabled sends no X-DinoMail-Form-Tag and ingest adds no tag',
+      tagsOf(disabled.id).length === 0,
+      JSON.stringify(tagsOf(disabled.id)),
+    );
+    const disabledOldTagMid = `<disabled-old-tag-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: `Staticlabs <${OWNER_EMAIL}>`,
+        to: OWNER_EMAIL,
+        subject: 'Notification for a disabled form with a stale tag header',
+        messageId: disabledOldTagMid,
+        headers: {'X-DinoMail-Form-Tag': 'form-draft', 'X-DinoMail-Form': randomForm.public_token},
+      }),
+      OWNER_EMAIL,
+    );
+    const disabledOldTag = await waitForInboxMessage(owner.id, disabledOldTagMid, 'disabled-form stale-tag message');
+    check(
+      'disabled form ignores even a stale tag header that matches its old category (no tags)',
+      tagsOf(disabledOldTag.id).length === 0,
+      JSON.stringify(tagsOf(disabledOldTag.id)),
+    );
+
+    // Case-insensitive + folded header names/values read from raw MIME.
+    const foldedMid = `<folded-${RUN}@loopback.test>`;
+    const foldedRaw = [
+      `From: ${OWNER_EMAIL}`,
+      `To: ${OWNER_EMAIL}`,
+      'Subject: Folded form headers',
+      `Message-ID: ${foldedMid}`,
+      'x-dinomail-form-tag: form-',
+      ' contact',
+      'x-dinomail-form: contact',
+      'x-dinomail-form-group: forms',
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Folded header body',
+      '',
+    ].join('\r\n');
+    await deliverRaw(foldedRaw, OWNER_EMAIL);
+    const foldedInbox = await waitForInboxMessage(owner.id, foldedMid, 'folded-headers message');
+    check(
+      'lowercase + folded X-DinoMail-Form-Tag ("form-" / " contact") is unfolded and tagged forms + form-contact',
+      JSON.stringify(tagsOf(foldedInbox.id)) === JSON.stringify(['form-contact', 'forms']),
+      JSON.stringify(tagsOf(foldedInbox.id)),
+    );
+
+    // ---- Mail → Categories reads (the sidebar + filter the UI consumes) ------
+    const tagsNow = await api('/api/mail/tags', {cookie: ownerCookie});
+    const tagMap = new Map((tagsNow.body?.items ?? []).map(item => [item.tag, item]));
+    check(
+      'GET /api/mail/tags lists forms (3), form-contact (2), form-support (1) with counts/unread (Mail → Categories)',
+      tagsNow.status === 200 &&
+        tagMap.get('forms')?.count === 3 &&
+        tagMap.get('forms')?.unread === 3 &&
+        tagMap.get('form-contact')?.count === 2 &&
+        tagMap.get('form-contact')?.unread === 2 &&
+        tagMap.get('form-support')?.count === 1 &&
+        tagMap.get('form-support')?.unread === 1 &&
+        tagsNow.body?.total === 3,
+      JSON.stringify(tagsNow.body),
+    );
+    const contactList = await api('/api/mail/list?folder=inbox&tag=form-contact', {cookie: ownerCookie});
+    check(
+      'GET /api/mail/list?folder=inbox&tag=form-contact returns only the two contact notifications (with tags[])',
+      contactList.status === 200 &&
+        contactList.body?.items?.length === 2 &&
+        contactList.body.items.every(item => item.tags.includes('form-contact') && item.tags.includes('forms')) &&
+        contactList.body.items.some(item => item.id === contactInbox.id) &&
+        contactList.body.items.some(item => item.id === foldedInbox.id),
+      JSON.stringify(contactList.body?.items?.map(item => ({id: item.id, tags: item.tags}))),
+    );
+    const formsList = await api('/api/mail/list?folder=inbox&tag=forms', {cookie: ownerCookie});
+    check(
+      'GET /api/mail/list?folder=inbox&tag=forms returns all 3 form notifications (no plain/forged/capture mail)',
+      formsList.status === 200 &&
+        formsList.body?.items?.length === 3 &&
+        formsList.body.items.every(item => item.tags.includes('forms')) &&
+        formsList.body.items.some(item => item.id === supportInbox.id) &&
+        !formsList.body.items.some(item => item.id === plainInbox.id),
+      JSON.stringify(formsList.body?.items?.map(item => ({id: item.id, tags: item.tags}))),
+    );
+    const supportList = await api('/api/mail/list?folder=inbox&tag=form-support', {cookie: ownerCookie});
+    check(
+      'GET /api/mail/list?folder=inbox&tag=form-support returns only the support notification',
+      supportList.status === 200 &&
+        supportList.body?.items?.length === 1 &&
+        supportList.body.items[0]?.id === supportInbox.id &&
+        supportList.body.items[0]?.tags.includes('form-support'),
+      JSON.stringify(supportList.body?.items?.map(item => ({id: item.id, tags: item.tags}))),
+    );
+    check(
+      'non-notification mail (form reply Sent copy) carries no X-DinoMail-* headers',
+      rawHeader(samples.replyRaw ?? '', 'x-dinomail-form') === null &&
+        rawHeader(samples.replyRaw ?? '', 'x-dinomail-form-tag') === null &&
+        rawHeader(samples.replyRaw ?? '', 'x-dinomail-form-group') === null,
+      JSON.stringify({
+        form: rawHeader(samples.replyRaw ?? '', 'x-dinomail-form'),
+        tag: rawHeader(samples.replyRaw ?? '', 'x-dinomail-form-tag'),
+      }),
+    );
+
+    // =======================================================================
+    // 22. Tag existing notifications (POST /api/admin/forms/:id/tag-existing)
+    // =======================================================================
+    console.log('\n[22] tag existing notifications');
+    // Old-style notifications: From = form owner, matching subject, no
+    // X-DinoMail-* headers (what landed in the inbox before this feature).
+    const oldIds = [];
+    for (const [index, visitor] of ['old-one@example.com', 'old-two@example.com'].entries()) {
+      const mid = `<old-notification-${index}-${RUN}@loopback.test>`;
+      await deliverRaw(
+        rawMail({
+          from: `${ENV_FROM_NAME} <${OWNER_EMAIL}>`,
+          to: OWNER_EMAIL,
+          subject: `New form submission: Contact staticlabs.ro — ${visitor}`,
+          messageId: mid,
+          body: 'Old notification body',
+        }),
+        OWNER_EMAIL,
+      );
+      const row = await waitForInboxMessage(owner.id, mid, `old notification ${index}`);
+      oldIds.push(row.id);
+    }
+    check(
+      'old-style notifications start untagged',
+      oldIds.every(id => tagsOf(id).length === 0),
+      JSON.stringify(oldIds.map(id => tagsOf(id))),
+    );
+    // Decoy: same subject, different sender -> must not be tagged.
+    const wrongSenderMid = `<old-wrong-sender-${RUN}@loopback.test>`;
+    await deliverRaw(
+      rawMail({
+        from: 'notifications@elsewhere.example',
+        to: OWNER_EMAIL,
+        subject: 'New form submission: Contact staticlabs.ro — decoy@example.com',
+        messageId: wrongSenderMid,
+        body: 'Same subject, different sender',
+      }),
+      OWNER_EMAIL,
+    );
+    const wrongSender = await waitForInboxMessage(owner.id, wrongSenderMid, 'wrong-sender decoy');
+
+    const tagExisting = await api(`/api/admin/forms/${contactForm.id}/tag-existing`, {
+      method: 'POST',
+      cookie: ownerCookie,
+    });
+    check(
+      'POST /api/admin/forms/:id/tag-existing tags the 2 old notifications (matched 4 incl. the 2 already-tagged loopback copies)',
+      tagExisting.status === 200 &&
+        tagExisting.body?.ok === true &&
+        tagExisting.body?.tagged === 2 &&
+        tagExisting.body?.matched === 4 &&
+        JSON.stringify(tagExisting.body?.tags) === JSON.stringify(['forms', 'form-contact']) &&
+        tagExisting.body?.inbox_tag === 'form-contact' &&
+        tagExisting.body?.account === OWNER_EMAIL &&
+        tagExisting.body?.reason === null,
+      JSON.stringify(tagExisting.body),
+    );
+    check(
+      'old notifications now carry forms + form-contact; same-subject decoy with a different sender stays untagged',
+      oldIds.every(id => JSON.stringify(tagsOf(id)) === JSON.stringify(['form-contact', 'forms'])) &&
+        tagsOf(wrongSender.id).length === 0,
+      JSON.stringify({
+        old: oldIds.map(id => tagsOf(id)),
+        wrongSender: tagsOf(wrongSender.id),
+      }),
+    );
+    const tagExistingAgain = await api(`/api/admin/forms/${contactForm.id}/tag-existing`, {
+      method: 'POST',
+      cookie: ownerCookie,
+    });
+    check(
+      'tag-existing is idempotent: second call tagged 0, matched 4, no duplicate rows',
+      tagExistingAgain.status === 200 &&
+        tagExistingAgain.body?.tagged === 0 &&
+        tagExistingAgain.body?.matched === 4 &&
+        oldIds.every(id => tagsOf(id).length === 2),
+      JSON.stringify(tagExistingAgain.body),
+    );
+    const taggedSent = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM message_tags mt
+           JOIN messages m ON m.id = mt.message_id
+           JOIN mailboxes mb ON mb.id = m.mailbox_id
+          WHERE m.account_id = ? AND mb.role = 'sent' AND mt.tag IN ('forms', 'form-contact')`,
+      )
+      .get(owner.id);
+    check(
+      'tag-existing never tags Sent copies (only received notifications)',
+      taggedSent?.c === 0,
+      JSON.stringify(taggedSent),
+    );
+    const tagsAfterExisting = await api('/api/mail/tags', {cookie: ownerCookie});
+    const tagMapAfter = new Map((tagsAfterExisting.body?.items ?? []).map(item => [item.tag, item]));
+    check(
+      'categories after tag-existing: forms 5, form-contact 4, form-support 1; total 5',
+      tagsAfterExisting.status === 200 &&
+        tagMapAfter.get('forms')?.count === 5 &&
+        tagMapAfter.get('form-contact')?.count === 4 &&
+        tagMapAfter.get('form-support')?.count === 1 &&
+        tagsAfterExisting.body?.total === 5,
+      JSON.stringify(tagsAfterExisting.body),
+    );
+    const contactListAfter = await api('/api/mail/list?folder=inbox&tag=form-contact', {cookie: ownerCookie});
+    check(
+      'GET /api/mail/list?folder=inbox&tag=form-contact now returns the 4 contact notifications (old + new)',
+      contactListAfter.status === 200 &&
+        contactListAfter.body?.items?.length === 4 &&
+        oldIds.every(id => contactListAfter.body.items.some(item => item.id === id)),
+      JSON.stringify(contactListAfter.body?.items?.map(item => item.id)),
+    );
+
+    // Alias recipient: support@ resolves to the owner account; its loopback copy
+    // is already tagged, so tagging is a no-op that still reports the match.
+    const supportTagExisting = await api(`/api/admin/forms/${supportForm.id}/tag-existing`, {
+      method: 'POST',
+      cookie: ownerCookie,
+    });
+    check(
+      'tag-existing resolves an alias recipient to its owning account (support -> owner): matched 1, tagged 0',
+      supportTagExisting.status === 200 &&
+        supportTagExisting.body?.matched === 1 &&
+        supportTagExisting.body?.tagged === 0 &&
+        supportTagExisting.body?.account === OWNER_EMAIL &&
+        JSON.stringify(supportTagExisting.body?.tags) === JSON.stringify(['forms', 'form-support']),
+      JSON.stringify(supportTagExisting.body),
+    );
+
+    // External recipient: nothing local to tag.
+    const captureTagExisting = await api(`/api/admin/forms/${captureForm.id}/tag-existing`, {
+      method: 'POST',
+      cookie: ownerCookie,
+    });
+    check(
+      'tag-existing for an external-recipient form is a no-op: tagged 0, matched 0, reason external_recipient, account null',
+      captureTagExisting.status === 200 &&
+        captureTagExisting.body?.ok === true &&
+        captureTagExisting.body?.tagged === 0 &&
+        captureTagExisting.body?.matched === 0 &&
+        captureTagExisting.body?.reason === 'external_recipient' &&
+        captureTagExisting.body?.account === null &&
+        JSON.stringify(captureTagExisting.body?.tags) === '[]',
+      JSON.stringify(captureTagExisting.body),
+    );
+    // Disabled tagging (random form was PATCHed to inbox_tag: '').
+    const disabledTagExisting = await api(`/api/admin/forms/${randomForm.id}/tag-existing`, {
+      method: 'POST',
+      cookie: ownerCookie,
+    });
+    check(
+      'tag-existing for a form with tagging disabled is a no-op: reason inbox_tag_disabled, inbox_tag "", tags []',
+      disabledTagExisting.status === 200 &&
+        disabledTagExisting.body?.tagged === 0 &&
+        disabledTagExisting.body?.matched === 0 &&
+        disabledTagExisting.body?.reason === 'inbox_tag_disabled' &&
+        disabledTagExisting.body?.inbox_tag === '' &&
+        JSON.stringify(disabledTagExisting.body?.tags) === '[]',
+      JSON.stringify(disabledTagExisting.body),
+    );
+    const anonTagExisting = await api(`/api/admin/forms/${contactForm.id}/tag-existing`, {method: 'POST'});
+    check('tag-existing without a session -> 401', anonTagExisting.status === 401, `${anonTagExisting.status} ${JSON.stringify(anonTagExisting.body)}`);
+    const salesTagExisting = await api(`/api/admin/forms/${contactForm.id}/tag-existing`, {
+      method: 'POST',
+      cookie: salesCookie,
+    });
+    check('tag-existing for a foreign form -> 404', salesTagExisting.status === 404, `${salesTagExisting.status} ${JSON.stringify(salesTagExisting.body)}`);
+    const unknownTagExisting = await api('/api/admin/forms/00000000-0000-0000-0000-000000000000/tag-existing', {
+      method: 'POST',
+      cookie: ownerCookie,
+    });
+    check('tag-existing for an unknown form -> 404', unknownTagExisting.status === 404, `${unknownTagExisting.status} ${JSON.stringify(unknownTagExisting.body)}`);
 
     // =======================================================================
     // Summary
@@ -1846,6 +2614,7 @@ async function main() {
     console.log(`reply text tail:\n${(samples.replyText ?? '').slice(-420)}`);
     console.log(`SMTP wire Reply-To: ${samples.smtpWireReplyTo}`);
     console.log(`Resend payloads: ${JSON.stringify(samples.resendPayloads)}`);
+    console.log(`form categories: ${JSON.stringify(tagsAfterExisting.body)}`);
   } finally {
     try {
       db?.close();
