@@ -1,0 +1,139 @@
+# Deploying Morrow on controlpanel (mail.staticlabs.ro)
+
+This is the Swarm stack for the production mail host. It follows the
+`core-infra` Swarm conventions (pin to the manager, named volume, docker
+secrets, json-file logging), with one deliberate exception: the hostname is
+**not** behind the Cloudflare Tunnel.
+
+## Why not the tunnel
+
+`mail.staticlabs.ro` has to answer on 25/143/993/587/465 for Apple Mail and for
+incoming mail. Cloudflare's proxy and Tunnel only carry HTTP(S), and a proxied
+record would resolve IMAP/SMTP clients to Cloudflare's edge. The hostname is
+therefore a **DNS-only A record** to the manager's public IP, and Caddy serves
+the web UI with the same Let's Encrypt certificate the mail listeners use.
+
+The trade-off: the web login is reachable directly on the internet (the app has
+its own auth; no Cloudflare Access), and ports 25/143/993/587/465/80/443 are
+open on the manager. That is a change from the "no public ports" default of
+the other stacks — documented here on purpose.
+
+## What exists on the server
+
+| Item | Path / name |
+| --- | --- |
+| Source checkout (for the image build) | `/opt/morrow-src` |
+| Image | `morrow:0.1.0` (built from `/opt/morrow-src/app`) |
+| Stack file | `/root/swarm/stacks/morrow.yml` (copied from this directory) |
+| Caddyfile | `/etc/morrow/Caddyfile` |
+| Let's Encrypt cert | `/etc/morrow/letsencrypt/live/mail.staticlabs.ro/{fullchain,privkey}.pem` |
+| Certbot DNS-01 credentials | `/etc/morrow/cloudflare.ini` (mode 600, not in git) |
+| Data volume | `morrow_morrow-data` (SQLite + attachment chunks) |
+| Secrets | `morrow_session_secret`, `morrow_resend_api_key` |
+
+## First deploy
+
+1. **DNS**: A `mail.staticlabs.ro` → `185.185.83.154`, **proxied off**.
+   (The Resend records for `staticlabs.ro` — DKIM + `send`/`rsend` CNAME already
+   exist; outbound through Resend works with a send-only key.)
+
+2. **Image**:
+
+   ```bash
+   ssh controlpanel
+   git clone --depth 1 https://github.com/AdrianTuci1/morrow-mail /opt/morrow-src
+   cd /opt/morrow-src/app && docker build -t morrow:0.1.0 .
+   ```
+
+3. **Secrets** (once):
+
+   ```bash
+   openssl rand -hex 32 | ssh controlpanel 'docker secret create morrow_session_secret -'
+   printf '%s' "$RESEND_API_KEY" | ssh controlpanel 'docker secret create morrow_resend_api_key -'
+   ```
+
+4. **Certificate** (Let's Encrypt DNS-01 via Cloudflare; the token needs
+   `Zone → DNS → Edit` on `staticlabs.ro`):
+
+   ```bash
+   # /etc/morrow/cloudflare.ini: dns_cloudflare_api_token = <token>
+   docker run --rm \
+     -v /etc/morrow/letsencrypt:/etc/letsencrypt \
+     -v /etc/morrow/cloudflare.ini:/cloudflare.ini:ro \
+     certbot/dns-cloudflare certonly --dns-cloudflare \
+       --dns-cloudflare-credentials /cloudflare.ini \
+       -d mail.staticlabs.ro --agree-tos -m adrian@tuci.dev --non-interactive
+   ```
+
+5. **Files and stack**:
+
+   ```bash
+   scp deploy/controlpanel/Caddyfile controlpanel:/etc/morrow/Caddyfile
+   scp deploy/controlpanel/morrow.yml controlpanel:/root/swarm/stacks/morrow.yml
+   ssh controlpanel 'cd /root/swarm/stacks && docker stack deploy -c morrow.yml morrow'
+   ```
+
+   First start seeds the account `hello@staticlabs.ro`; open
+   `https://mail.staticlabs.ro` and complete the setup screen, or call
+   `POST /api/setup` with `{email, password}`.
+
+6. **MX** — inbound mail for `@staticlabs.ro` requires replacing the current
+   Google Workspace MX with `mail.staticlabs.ro`. Do this only when you accept
+   that existing `@staticlabs.ro` mail stops going to Google:
+
+   ```
+   staticlabs.ro  MX 10 mail.staticlabs.ro.
+   ```
+
+   Without the MX change the web UI, IMAP and outbound (Resend) work, but
+   incoming mail to `@staticlabs.ro` still lands at Google.
+
+## Apple Mail
+
+Create an app password in **Settings → App passwords**, then add the account:
+
+| Field | Value |
+| --- | --- |
+| Email | `you@staticlabs.ro` |
+| IMAP server | `mail.staticlabs.ro`, port 993, TLS/SSL |
+| SMTP server | `mail.staticlabs.ro`, port 465, TLS/SSL (or 587 + STARTTLS) |
+| Username | full address |
+| Password | the app password |
+
+Outbound from Apple Mail goes to the submission listener, which relays through
+Resend using the authenticated account's address as From — the account must be
+on a domain verified in Resend (`staticlabs.ro` is).
+
+## Testing
+
+```bash
+curl -s https://mail.staticlabs.ro/api/health
+# {"ok":true,"service":"morrow","runtime":"node"}
+
+# IMAP/SMTP from the outside:
+openssl s_client -connect mail.staticlabs.ro:993 -servername mail.staticlabs.ro -quiet </dev/null
+openssl s_client -connect mail.staticlabs.ro:465 -servername mail.staticlabs.ro -quiet </dev/null
+```
+
+A real send test through the app: sign in, **Admin → Sending → Send test**, or
+`POST /api/agent/send` with a scoped token.
+
+## Certificate renewal
+
+Let's Encrypt certificates last 90 days. Use a cron entry on the manager that
+renews with DNS-01 and restarts both services (the app reads the PEM files at
+startup; Caddy also loads them at startup):
+
+```cron
+17 4 * * * docker run --rm -v /etc/morrow/letsencrypt:/etc/letsencrypt -v /etc/morrow/cloudflare.ini:/cloudflare.ini:ro certbot/dns-cloudflare renew --quiet && docker service update --force morrow_app >/dev/null && docker service update --force morrow_caddy >/dev/null
+```
+
+## Operational notes
+
+- Logs: `docker service logs morrow_app`, `docker service logs morrow_caddy`.
+- Data: named volume `morrow_morrow-data`; back up with `cd app && pnpm backup`
+  or the admin NDJSON export (`GET /api/admin/backup`).
+- The stack uses host-mode published ports pinned to the manager; worker2 never
+  runs a Morrow task and opens no mail ports.
+- The `app` service runs with `start-first` updates so a one-task stack keeps
+  serving during `docker service update`.

@@ -1,0 +1,16 @@
+# Caddy in front of the Morrow app (mail.staticlabs.ro).
+#
+# TLS is terminated with the Let's Encrypt certificate issued by certbot via
+# DNS-01 (the same PEM pair the IMAP/SMTP listeners use), because the hostname
+# also has to answer on 25/143/993/587/465 — ports Cloudflare's proxy/tunnel
+# cannot carry. The hostname is therefore an unproxied A record.
+
+mail.staticlabs.ro {
+	tls /letsencrypt/live/mail.staticlabs.ro/fullchain.pem /letsencrypt/live/mail.staticlabs.ro/privkey.pem
+	encode zstd gzip
+	reverse_proxy app:3000
+}
+
+http://mail.staticlabs.ro {
+	redir https://mail.staticlabs.ro{uri} permanent
+}

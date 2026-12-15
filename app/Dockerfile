@@ -4,6 +4,9 @@
 FROM node:22-alpine AS build
 WORKDIR /app
 
+# pnpm 11 exits non-zero when a dependency's build script is not approved; the
+# Astryx/Workerd scripts are optional for the build, so keep installs going.
+ENV PNPM_CONFIG_STRICT_DEP_BUILDS=false
 RUN corepack enable
 
 # TODO(astryx): after `pnpm install`, run `npx @astryxdesign/cli init` once if
@@ -22,6 +25,7 @@ WORKDIR /app
 # Corepack reads packageManager from package.json (pinned to pnpm 11, matching
 # pnpm-lock.yaml and the onlyBuiltDependencies settings in pnpm-workspace.yaml).
 ENV NODE_ENV=production
+ENV PNPM_CONFIG_STRICT_DEP_BUILDS=false
 RUN corepack enable
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
