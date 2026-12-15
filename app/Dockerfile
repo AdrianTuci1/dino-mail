@@ -19,11 +19,13 @@ RUN pnpm build
 FROM node:22-alpine AS runtime
 WORKDIR /app
 
+# Corepack reads packageManager from package.json (pinned to pnpm 11, matching
+# pnpm-lock.yaml and the onlyBuiltDependencies settings in pnpm-workspace.yaml).
 ENV NODE_ENV=production
 RUN corepack enable
 
-COPY package.json ./
-RUN pnpm install --prod
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --prod --frozen-lockfile
 
 # dist/client (static) + dist/server (Node ESM) from the build stage.
 COPY --from=build /app/dist ./dist
