@@ -89,8 +89,8 @@ const STORE_NAME = 'store';
 /** Internal path the Worker uses to hand mail to the Durable Object. */
 const INGEST_PATH = '/__internal/ingest';
 
-/** Header carrying the internal ingest secret. */
-const INGEST_SECRET_HEADER = 'x-morrow-ingest';
+/** Header carrying the internal ingest secret (both sides ship in one Worker). */
+const INGEST_SECRET_HEADER = 'x-dino-mail-ingest';
 
 /** The shared Hono app type (imported lazily inside the Durable Object). */
 type SharedApp = (typeof import('./app.js'))['app'];

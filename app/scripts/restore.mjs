@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Restore / import for Morrow backups — the counterpart of `scripts/backup.mjs`.
+ * Restore / import for Dino-Mail backups — the counterpart of `scripts/backup.mjs`.
  *
  * Inputs:
  *
@@ -36,8 +36,8 @@
  * Examples:
  *
  *   # VPS: restore an NDJSON export into the local store, verifying everything
- *   node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….ndjson.gz --dry-run
- *   node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….ndjson.gz
+ *   node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….ndjson.gz --dry-run
+ *   node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….ndjson.gz
  *   node scripts/restore.mjs --file …ndjson.gz --mode replace --yes
  *
  *   # Workers / remote: POST the bytes to the admin endpoint
@@ -45,8 +45,8 @@
  *     --cookie "morrow_session=<owner/admin cookie>"
  *
  *   # VPS snapshot archive (stop the app first!)
- *   node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….tar.gz --dry-run
- *   node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….tar.gz --yes
+ *   node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….tar.gz --dry-run
+ *   node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….tar.gz --yes
  *
  * Exit code 0 = restored (or dry run verified); 1 = rejected, nothing written
  * (except a best-effort replace on a no-transaction runtime, documented).
@@ -78,6 +78,8 @@ import {createInterface} from 'node:readline';
 import {createGunzip} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 
+// Legacy format identifiers, kept so backups written before the Dino-Mail
+// rename still validate and restore (see docs/storage.md).
 const BACKUP_FORMAT = 'morrow-backup';
 const BACKUP_FORMAT_VPS = 'morrow-backup-vps';
 const BACKUP_VERSION = 1;
@@ -1130,7 +1132,7 @@ async function restoreOverHttp(args, filePath) {
   const headers = {
     'content-type': 'application/x-ndjson',
     accept: 'application/json',
-    'user-agent': 'morrow-restore-script/1',
+    'user-agent': 'dino-mail-restore-script/1',
   };
   if (layers <= 1) headers['content-length'] = String(size);
   if (gzipped) headers['content-encoding'] = 'gzip';
@@ -1188,7 +1190,7 @@ function countsText(counts) {
 
 /** Stages a .tar.gz and returns the staging directory (removed by the caller). */
 function extractArchive(filePath) {
-  const stage = mkdtempSync(path.join(tmpdir(), 'morrow-restore-'));
+  const stage = mkdtempSync(path.join(tmpdir(), 'dino-mail-restore-'));
   run('tar', ['-xzf', filePath, '-C', stage]);
   return stage;
 }

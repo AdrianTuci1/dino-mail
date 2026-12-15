@@ -1,6 +1,6 @@
 # Outbound mail
 
-Morrow sends mail through one of three providers, chosen in **Admin → Sending**
+Dino-Mail sends mail through one of three providers, chosen in **Admin → Sending**
 (or, as a fallback, through environment variables):
 
 | Provider | What it does | Needs |
@@ -151,7 +151,7 @@ When the message already has an HTML part, the HTML body gets a branded block �
 inserted before `</body>` for a full HTML document, appended for a fragment:
 
 ```html
-<div data-morrow-signature style="margin-top:24px;padding-top:14px;border-top:1px solid #E7E7E9;color:#5C5C5E;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;">
+<div data-dino-mail-signature style="margin-top:24px;padding-top:14px;border-top:1px solid #E7E7E9;color:#5C5C5E;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;">
   <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
     <tr>
       <td style="vertical-align:top;padding:0 12px 0 0;">

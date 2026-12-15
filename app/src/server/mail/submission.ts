@@ -261,7 +261,7 @@ export function startSubmissionServer({
 
   const createServer = (opts: {port: number; implicit: boolean; tls: ListenerTlsConfig | null}): SMTPServer => {
     const server = new SMTPServer({
-      name: 'morrow-submission',
+      name: 'dino-mail-submission',
       // Implicit TLS is secure from the first byte; the plain listener starts in
       // clear text and upgrades with STARTTLS when a certificate is configured.
       secure: opts.implicit,

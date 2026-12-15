@@ -1,10 +1,10 @@
-![Morrow — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
+![Dino-Mail — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
 
-![Morrow in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
+![Dino-Mail in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
 
-# Morrow
+# Dino-Mail
 
 Self-hosted mail, calendar, booking and admin in one product. Mail is ours end to
 end: our SMTP/IMAP server, our SQLite store, our API — no external mail server.
@@ -56,8 +56,8 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 Requires Node 22+ and Docker. The ship script creates `.env` on first run.
 
 ```bash
-git clone https://github.com/AdrianTuci1/morrow-mail
-cd morrow-mail
+git clone https://github.com/AdrianTuci1/dino-mail
+cd dino-mail
 
 pnpm ship vps        # build UI + typecheck + docker compose up -d --build
 ```
@@ -94,25 +94,25 @@ Health check after publishing (no auth):
 
 ```bash
 curl -s https://mail.example.com/api/health
-# {"ok":true,"service":"morrow","runtime":"node"}
+# {"ok":true,"service":"dino-mail","runtime":"node"}
 ```
 
 Agent access (create a token in **Settings → Agent access**, scope `read`/`send`):
 
 ```bash
-export MORROW=https://mail.example.com
+export DINO_MAIL=https://mail.example.com
 export TOKEN=mm_...
 
-curl -s -H "Authorization: Bearer $TOKEN" "$MORROW/api/agent/me"
-curl -s -H "Authorization: Bearer $TOKEN" "$MORROW/api/agent/messages?folder=inbox&limit=5"
+curl -s -H "Authorization: Bearer $TOKEN" "$DINO_MAIL/api/agent/me"
+curl -s -H "Authorization: Bearer $TOKEN" "$DINO_MAIL/api/agent/messages?folder=inbox&limit=5"
 
 # send a message
-curl -s -X POST "$MORROW/api/agent/send" \
+curl -s -X POST "$DINO_MAIL/api/agent/send" \
   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"to":"ana@example.com","subject":"Hello from curl","text":"It works."}'
 
 # reply in-thread
-curl -s -X POST "$MORROW/api/agent/reply" \
+curl -s -X POST "$DINO_MAIL/api/agent/reply" \
   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"messageId":"<id>","text":"Thanks, noted."}'
 ```
@@ -120,7 +120,7 @@ curl -s -X POST "$MORROW/api/agent/reply" \
 Sending with an attachment (base64, 10 files / 5 MB total):
 
 ```bash
-curl -s -X POST "$MORROW/api/agent/send" \
+curl -s -X POST "$DINO_MAIL/api/agent/send" \
   -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d "{\"to\":\"ana@example.com\",\"subject\":\"Report\",\"text\":\"See attached\",
        \"attachments\":[{\"filename\":\"report.txt\",\"mimeType\":\"text/plain\",
@@ -184,11 +184,38 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - Full-install restore only (merge/replace), not point-in-time/partial.
 - IMAP: LOGIN only (no AUTHENTICATE mechanisms), no SEARCH MODSEQ.
 - Sender avatars in Gmail/Apple Mail for unknown senders are client-controlled
-  (a brand logo there needs BIMI + a Verified Mark Certificate); our logo
-  appears in the HTML signature and as the web app's profile image.
+  (a brand logo there needs BIMI + a Verified Mark Certificate); the Dino-Mail
+  mark appears in the HTML signature and as the web app's profile image.
 - Forms: no CAPTCHA/Turnstile and no hosted public form page yet; the form is
   embedded on the site. Rate limiting is in-memory and notification failure
   after storage is not retried — see [`docs/forms.md`](docs/forms.md#gaps-and-limitations).
+
+## Naming and compatibility
+
+The product was renamed from **Morrow** to **Dino-Mail** and the repository moved
+to [`AdrianTuci1/dino-mail`](https://github.com/AdrianTuci1/dino-mail). Some
+identifiers keep their pre-rename names so existing data, sessions, backups and
+deployments keep working:
+
+- cookies `morrow_session` / `morrow_account` and the `MORROW_*` MCP env vars
+  (`MORROW_URL`, `MORROW_TOKEN`, `MORROW_TIMEOUT_MS`);
+- database tables/columns, the `morrow-backup` backup format and
+  `morrow-backup-<iso>` file names;
+- calendar UID suffix `@morrow` and the `X-MORROW-SERIES` ICS property;
+- Docker stack/service/secret/volume/image names (`morrow`, `morrow_app`,
+  `morrow_session_secret`, `morrow_morrow-data`, `morrow:0.1.0`), the production
+  host `mail.staticlabs.ro`, the `Staticlabs` sender identity and the
+  `/opt/morrow-src`, `/etc/morrow` paths on the production host, plus the
+  `~/morrow` directory used by `pnpm ship vps` on an existing VPS;
+- existing domains keep the DKIM selector stored with them; new domains default
+  to `dinomail` (the pre-rename default was `morrow`).
+
+The Cloudflare Worker is now named `dino-mail` in `app/wrangler.jsonc` (the
+previous name was `morrow`, so the first Worker deploy creates the new Worker
+rather than updating the old one), and the internal Email Routing → Durable
+Object header is `x-dino-mail-ingest` (both sides ship in the same Worker
+version). The R2 example bucket is `dino-mail-attachments`; an existing R2
+deployment keeps whatever bucket it already configured.
 
 ## License
 

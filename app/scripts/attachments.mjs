@@ -91,7 +91,7 @@ Examples:
   pnpm attachments stats
   pnpm attachments gc --dry-run
   pnpm attachments gc --grace 0
-  pnpm attachments migrate --to fs --to-dir /srv/morrow/data/attachments
+  pnpm attachments migrate --to fs --to-dir /srv/dino-mail/data/attachments
   pnpm attachments migrate --to fs --dry-run
 
 Notes:

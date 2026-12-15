@@ -16,7 +16,7 @@
  *     the UTF-8 name so Resend/nodemailer encode it themselves.
  *   - text/plain gets `\n\n-- \n<signatureText>` appended when signatureText is
  *     set (skipped when the body already ends with that block).
- *   - text/html gets the branded `<div data-morrow-signature …>` block — avatar
+ *   - text/html gets the branded `<div data-dino-mail-signature …>` block — avatar
  *     `<img>` when an image exists, bold display name first line, remaining
  *     lines escaped with `<br>`, muted colour and a border-top separator, inline
  *     styles only. Only when the message already has an HTML part.
@@ -174,7 +174,7 @@ export function appendTextSignature(text: string, signatureText: string): string
  * Builds the branded HTML signature block (inline styles only, no external CSS,
  * safe for Gmail / Apple Mail / Outlook):
  *
- *   <div data-morrow-signature style="border-top:…;color:#5C5C5E;…">
+ *   <div data-dino-mail-signature style="border-top:…;color:#5C5C5E;…">
  *     [<table> avatar 44×44 + ] <div><b>Display Name</b></div>
  *                              <div>signature line 1<br>signature line 2</div>
  *   </div>
@@ -219,7 +219,7 @@ export function buildHtmlSignature(
   }
 
   return (
-    `<div data-morrow-signature style="margin-top:24px;padding-top:14px;border-top:1px solid #E7E7E9;` +
+    `<div data-dino-mail-signature style="margin-top:24px;padding-top:14px;border-top:1px solid #E7E7E9;` +
     `color:#5C5C5E;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;` +
     `font-size:13px;line-height:1.5;">${inner}</div>`
   );

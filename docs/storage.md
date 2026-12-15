@@ -1,6 +1,6 @@
 # Attachments, export and backup (operations)
 
-Morrow keeps the raw MIME of every message canonical in SQLite, and stores the
+Dino-Mail keeps the raw MIME of every message canonical in SQLite, and stores the
 decoded attachments in a separate **content-addressed** store (deduplicated by
 SHA-256). The backend is switchable, and a full-install export/backup is
 available both over HTTP and as a CLI script for the VPS.
@@ -52,20 +52,20 @@ can also pass `--var ATTACHMENTS_STORE:sqlite`.
 
 ```bash
 cd app
-wrangler r2 bucket create morrow-attachments
+wrangler r2 bucket create dino-mail-attachments
 ```
 
 Uncomment in `app/wrangler.jsonc`:
 
 ```jsonc
-"r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "morrow-attachments" }]
+"r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "dino-mail-attachments" }]
 ```
 
 and set `"ATTACHMENTS_STORE": "r2"` in `vars`, then:
 
 ```bash
 wrangler deploy
-wrangler r2 object list morrow-attachments   # after one message with an attachment
+wrangler r2 object list dino-mail-attachments   # after one message with an attachment
 ```
 
 There is no extra secret: the binding reaches the Durable Object through its
@@ -96,6 +96,8 @@ GET /api/admin/backup
 - Owner/admin session (`admin.access`), i.e. the same login as the app.
 - Streams NDJSON, gzip when `Accept-Encoding: gzip`.
 - `Content-Disposition: attachment; filename="morrow-backup-<iso>.ndjson.gz"`.
+  The `morrow-backup-` prefix and the `morrow-backup` manifest `format` are legacy
+  names kept across the Dino-Mail rename so existing backups still restore.
 - Format: manifest line, one line per table row, attachment metadata line +
   1 MiB base64 chunk lines per stored payload, `end` totals line. Full spec:
   [`app/docs/storage.md`](../app/docs/storage.md#ndjson-format-version-1).
@@ -107,8 +109,8 @@ re-hashing every attachment):
 cd app
 node scripts/backup.mjs --http https://mail.example.com \
   --cookie "morrow_session=<owner/admin cookie>" \
-  --out /var/backups/morrow
-# → /var/backups/morrow/morrow-backup-<iso>.ndjson.gz
+  --out /var/backups/dino-mail
+# → /var/backups/dino-mail/morrow-backup-<iso>.ndjson.gz
 ```
 
 On a dev/`AUTH_DISABLED=1` instance no cookie is needed. Productive instances
@@ -127,10 +129,10 @@ cd app
 # sqlite store (default): attachments are inside mail.db
 node scripts/backup.mjs        # or: pnpm backup
 node scripts/backup.mjs
-node scripts/backup.mjs --db /srv/morrow/data/mail.db --out /var/backups/morrow
+node scripts/backup.mjs --db /srv/dino-mail/data/mail.db --out /var/backups/dino-mail
 
 # fs store: also packs the attachment directory
-node scripts/backup.mjs --store fs --attachments-dir /srv/morrow/data/attachments
+node scripts/backup.mjs --store fs --attachments-dir /srv/dino-mail/data/attachments
 
 # default docker deployment: data volume is inside the container
 node scripts/backup.mjs --docker app --compose-dir .. --store sqlite
@@ -142,7 +144,7 @@ mode) `attachments/`. `--keep N` prunes older archives (default 14).
 Daily cron:
 
 ```cron
-17 3 * * * cd /srv/morrow/app && node scripts/backup.mjs --docker app --compose-dir .. --store sqlite >> /var/log/morrow-backup.log 2>&1
+17 3 * * * cd /srv/dino-mail/app && node scripts/backup.mjs --docker app --compose-dir .. --store sqlite >> /var/log/dino-mail-backup.log 2>&1
 ```
 
 ### Restore / import
@@ -174,7 +176,7 @@ version:
 cd app
 
 # Always validate first: writes nothing, verifies every attachment hash
-node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….ndjson.gz --dry-run
+node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….ndjson.gz --dry-run
 
 # 1) Incremental / merge recovery (app can stay up; it holds the DB write lock
 #    for the duration, so prefer a quiet moment)
@@ -189,7 +191,7 @@ docker compose start app
 #    verifies PRAGMA integrity_check + manifest counts, copies mail.db (and
 #    attachments/ for fs store) into place
 docker compose stop app
-node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….tar.gz --yes
+node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….tar.gz --yes
 docker compose start app
 ```
 
@@ -212,7 +214,7 @@ Notes:
 
 ```bash
 cd app
-node scripts/restore.mjs --http https://mail.example.com   --file /var/backups/morrow/morrow-backup-….ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --dry-run
+node scripts/restore.mjs --http https://mail.example.com   --file /var/backups/dino-mail/morrow-backup-….ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --dry-run
 
 # then the real thing: merge (safe, additive) or replace --yes (exact)
 node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --mode replace --yes
@@ -324,7 +326,7 @@ pnpm attachments gc --grace 0   # ignore the grace period after a bulk delete
   backs. Deletion goes through the configured backend, so sqlite chunks, the fs
   file or the R2 object disappear with the row.
 - Works on sqlite/fs/r2; `--dry-run` never opens the backend. Run it from cron,
-  e.g. `17 4 * * * cd /srv/morrow/app && pnpm attachments gc >> /var/log/morrow-gc.log`.
+  e.g. `17 4 * * * cd /srv/dino-mail/app && pnpm attachments gc >> /var/log/dino-mail-gc.log`.
 - `messages.raw` is never touched, so mail stays canonical and readable.
 
 ## Postgres roadmap

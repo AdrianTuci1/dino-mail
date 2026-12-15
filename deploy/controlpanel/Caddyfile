@@ -1,4 +1,4 @@
-# Caddy in front of the Morrow app (mail.staticlabs.ro).
+# Caddy in front of the Dino-Mail app (mail.staticlabs.ro).
 #
 # TLS is terminated with the Let's Encrypt certificate issued by certbot via
 # DNS-01 (the same PEM pair the IMAP/SMTP listeners use), because the hostname

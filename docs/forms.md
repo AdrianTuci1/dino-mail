@@ -1,9 +1,9 @@
 # Forms
 
-Public form endpoints, stored submissions and **Reply via email** in Morrow.
+Public form endpoints, stored submissions and **Reply via email** in Dino-Mail.
 
 A static site (e.g. `staticlabs.ro/contact`) posts to a public endpoint such as
-`https://mail.staticlabs.ro/api/forms/contact`. Morrow:
+`https://mail.staticlabs.ro/api/forms/contact`. Dino-Mail:
 
 1. accepts the post **without a session** (the token in the URL is the credential),
 2. enforces per-form CORS, a `_gotcha` honeypot and an IP-based rate limit,
@@ -342,7 +342,7 @@ Field labels are humanized keys (`full_name` → `Full name`, `company` →
 `Company`, `source` → `Source`); values are listed in submission order. The HTML
 part is an inline-styled summary table (values HTML-escaped, newlines → `<br>`)
 followed by the metadata line and reply hint; `sendMail` appends the branded
-`<div data-morrow-signature>` footer.
+`<div data-dino-mail-signature>` footer.
 
 ## Reply-To in the send pipeline
 

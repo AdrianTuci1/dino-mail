@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Morrow MCP server (stdio).
+ * Dino-Mail MCP server (stdio).
  *
- * Exposes the account-level Morrow Agent API (`/api/agent/*`, bearer `mm_…`) as
+ * Exposes the account-level Dino-Mail Agent API (`/api/agent/*`, bearer `mm_…`) as
  * Model Context Protocol tools so an LLM client (Claude Desktop, Cursor, DSH,
  * any MCP host) can read mail and attachments, reply/send with attachments,
  * flag/move/delete messages, and read and write the calendar.
  *
  * Configuration is environment-only:
- *   MORROW_URL    base URL of the Morrow app      (default http://127.0.0.1:3000)
+ *   MORROW_URL    base URL of the Dino-Mail app   (default http://127.0.0.1:3000)
  *   MORROW_TOKEN  agent token from Settings → Agent access (required)
  *
  * This process talks JSON-RPC over stdio: stdout is the protocol channel, so
@@ -30,27 +30,27 @@ const MAX_ATTACHMENT_TOTAL_BYTES = 5 * 1024 * 1024;
 /** Agent API JSON download cap (decoded bytes of one attachment). */
 const MAX_ATTACHMENT_DOWNLOAD_BYTES = 8 * 1024 * 1024;
 
-const HELP = `morrow-mcp ${VERSION} — MCP server for Morrow mail and calendar (stdio)
+const HELP = `dino-mail-mcp ${VERSION} — MCP server for Dino-Mail mail and calendar (stdio)
 
 Usage:
   MORROW_URL=https://mail.example.com MORROW_TOKEN=mm_… node index.mjs
 
 Environment:
-  MORROW_URL    Base URL of the Morrow app (default: ${DEFAULT_URL})
+  MORROW_URL    Base URL of the Dino-Mail app (default: ${DEFAULT_URL})
   MORROW_TOKEN  Agent token created in Settings → Agent access (required)
 
 The server speaks JSON-RPC 2.0 over stdin/stdout; logs go to stderr.`;
 
 /** Tools are the only output channel the client sees: stdout must stay clean. */
 function log(message) {
-  console.error(`[morrow-mcp] ${message}`);
+  console.error(`[dino-mail-mcp] ${message}`);
 }
 
 /** A non-2xx answer from the Agent API, carrying its stable error contract. */
-class MorrowApiError extends Error {
+class DinoMailApiError extends Error {
   constructor(status, code, message, body) {
     super(message || code || `HTTP ${status}`);
-    this.name = 'MorrowApiError';
+    this.name = 'DinoMailApiError';
     this.status = status;
     this.code = code || 'unknown_error';
     this.required = typeof body?.required === 'string' ? body.required : undefined;
@@ -71,14 +71,14 @@ function readConfig() {
     throw new Error(
       [
         'MORROW_TOKEN is not set.',
-        'Create a token in the Morrow app under Settings → Agent access, then expose it to this server:',
+        'Create a token in the Dino-Mail app under Settings → Agent access, then expose it to this server:',
         '  MORROW_TOKEN=mm_… node index.mjs',
         'Set MORROW_URL too when the app is not on http://127.0.0.1:3000.',
       ].join('\n'),
     );
   }
   if (!token.startsWith('mm_')) {
-    log('warning: MORROW_TOKEN does not start with "mm_"; Morrow agent tokens do.');
+    log('warning: MORROW_TOKEN does not start with "mm_"; Dino-Mail agent tokens do.');
   }
 
   const timeoutMs = Number(process.env.MORROW_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS);
@@ -103,7 +103,7 @@ let config;
 try {
   config = readConfig();
 } catch (error) {
-  console.error(`[morrow-mcp] ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`[dino-mail-mcp] ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }
 
@@ -132,7 +132,7 @@ async function api(method, path, {query, body} = {}) {
     });
   } catch (error) {
     const reason = error?.name === 'TimeoutError' ? `timed out after ${config.timeoutMs} ms` : error.message;
-    throw new Error(`Could not reach Morrow at ${config.baseUrl}: ${reason}`);
+    throw new Error(`Could not reach Dino-Mail at ${config.baseUrl}: ${reason}`);
   }
 
   const text = await response.text();
@@ -141,12 +141,12 @@ async function api(method, path, {query, body} = {}) {
     parsed = text.length > 0 ? JSON.parse(text) : null;
   } catch {
     throw new Error(
-      `Morrow returned non-JSON (HTTP ${response.status}) from ${method} ${path}: ${text.slice(0, 200)}`,
+      `Dino-Mail returned non-JSON (HTTP ${response.status}) from ${method} ${path}: ${text.slice(0, 200)}`,
     );
   }
 
   if (!response.ok) {
-    throw new MorrowApiError(
+    throw new DinoMailApiError(
       response.status,
       parsed?.error,
       parsed?.message,
@@ -164,14 +164,14 @@ function ok(value) {
 /** Maps Agent API and transport failures onto visible MCP tool errors. */
 function fail(error) {
   let text;
-  if (error instanceof MorrowApiError) {
-    text = `Morrow API error (HTTP ${error.status}, ${error.code}): ${error.message}`;
+  if (error instanceof DinoMailApiError) {
+    text = `Dino-Mail API error (HTTP ${error.status}, ${error.code}): ${error.message}`;
     if (error.required) text += ` (this token is missing the "${error.required}" scope)`;
     if (error.status === 429) {
       text += ' — the token rate limit was hit; wait and retry (the Agent API sends Retry-After).';
     }
   } else {
-    text = `Morrow MCP error: ${error instanceof Error ? error.message : String(error)}`;
+    text = `Dino-Mail MCP error: ${error instanceof Error ? error.message : String(error)}`;
   }
   log(text);
   return {content: [{type: 'text', text}], isError: true};
@@ -275,10 +275,10 @@ const dateList = z
   .describe('Dates as "YYYY-MM-DD" or zoned ISO-8601 instants, e.g. ["2026-12-24"].');
 
 const server = new McpServer(
-  {name: 'morrow', version: VERSION},
+  {name: 'dino-mail', version: VERSION},
   {
     instructions:
-      'Morrow is a self-hosted mail and calendar app. These tools act as the signed-in account behind MORROW_TOKEN, limited by that token\'s scopes. ' +
+      'Dino-Mail is a self-hosted mail and calendar app. These tools act as the signed-in account behind MORROW_TOKEN, limited by that token\'s scopes. ' +
       'Scopes: "read" (mail/folder/attachment reads), "send" (reply, send, flags, move, trash), "calendar" (calendar reads), "calendar.write" (create/update/delete calendar events) and "delete" (permanent message delete). ' +
       'Call whoami first to see which account the token belongs to and which scopes it has; a missing scope surfaces as an MCP tool error (HTTP 403 insufficient_scope). ' +
       'Message ids are UUIDs from search_messages/get_thread, not RFC Message-IDs; thread ids may be a Message-ID like <a@b>. ' +
@@ -298,7 +298,7 @@ server.registerTool(
   {
     title: 'Who am I',
     description:
-      'Return the Morrow account this token acts as (id, email, name) and the token scopes (read, send, calendar, calendar.write, delete). ' +
+      'Return the Dino-Mail account this token acts as (id, email, name) and the token scopes (read, send, calendar, calendar.write, delete). ' +
       'Call this first to confirm the connection works and to see which operations the token is allowed to perform.',
     inputSchema: {},
   },
@@ -688,6 +688,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`[morrow-mcp] fatal: ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`[dino-mail-mcp] fatal: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 });

@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "morrow",
+  "name": "dino-mail",
   "main": "src/server/worker.ts",
   // The Worker serves the built SPA and forwards /api/* to the MailStore
   // Durable Object, which runs the shared Hono app over its SQLite storage.
@@ -49,19 +49,19 @@
   "vars": {
     "APP_URL": "http://localhost:8787",
     "SEND_PROVIDER": "resend",
-    "MAIL_FROM": "morrow@example.com"
+    "MAIL_FROM": "hello@example.com"
     // "ATTACHMENTS_STORE": "sqlite"
   },
 
   // Optional: R2 backend for attachment bytes on the Workers target.
-  //   1. wrangler r2 bucket create morrow-attachments
+  //   1. wrangler r2 bucket create dino-mail-attachments
   //   2. uncomment this binding and set "ATTACHMENTS_STORE": "r2" in vars above
   //   3. wrangler deploy
   // The durable object receives the binding through its constructor env; the
   // SQLite catalog (attachment_blobs/message_attachments) keeps dedupe and the
   // reader fast path identical to the sqlite backend. docs/storage.md.
   // "r2_buckets": [
-  //   { "binding": "ATTACHMENTS", "bucket_name": "morrow-attachments" }
+  //   { "binding": "ATTACHMENTS", "bucket_name": "dino-mail-attachments" }
   // ],
 
   "observability": {

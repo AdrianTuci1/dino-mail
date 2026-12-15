@@ -191,7 +191,7 @@ async function emailPasswordLink(email: string, kind: 'invite' | 'reset', url: s
   try {
     await sendMail({
       to: email,
-      subject: kind === 'invite' ? 'You are invited to Morrow' : 'Reset your Morrow password',
+      subject: kind === 'invite' ? 'You are invited to Dino-Mail' : 'Reset your Dino-Mail password',
       text: `Open this link to ${kind === 'invite' ? 'set your password' : 'reset your password'}:\n\n${url}\n\nThe link expires in 24 hours and can be used once.`,
     });
     return true;

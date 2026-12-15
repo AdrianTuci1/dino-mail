@@ -964,7 +964,7 @@ calendarRoutes.get('/feed.ics', c => {
   const body = buildCalendarFeed(feed);
   return c.body(body, 200, {
     'content-type': 'text/calendar; charset=utf-8',
-    'content-disposition': 'inline; filename="morrow-calendar.ics"',
+    'content-disposition': 'inline; filename="dino-mail-calendar.ics"',
     'cache-control': 'no-store',
   });
 });

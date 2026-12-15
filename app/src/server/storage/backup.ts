@@ -31,7 +31,10 @@ import {getAttachmentStore, type AttachmentStore} from './attachments.js';
 import {listBlobMetadata} from './catalog.js';
 import {ATTACHMENT_CHUNK_SIZE, toBase64, toBytes} from './content.js';
 
-/** Identifies the file format to importers. */
+/**
+ * Identifies the file format to importers. Kept as `morrow-backup` across the
+ * Dino-Mail rename so backups written before the rename still restore.
+ */
 export const BACKUP_FORMAT = 'morrow-backup';
 
 /** Bump when a line shape changes incompatibly. */

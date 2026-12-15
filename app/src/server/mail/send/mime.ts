@@ -57,7 +57,7 @@ export interface RawMessageInput {
 }
 
 function makeBoundary(kind: string): string {
-  return `----=_Morrow_${kind}_${randomUUID().replace(/-/g, '')}`;
+  return `----=_DinoMail_${kind}_${randomUUID().replace(/-/g, '')}`;
 }
 
 /** One header value: newlines are flattened so a subject cannot inject headers. */

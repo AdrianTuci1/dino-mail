@@ -391,7 +391,7 @@ async function main() {
     server.once('exit', (code, signal) => resolve({code, signal})),
   );
 
-  const chromeProfile = mkdtempSync(path.join(tmpdir(), 'morrow-cal-ui-'));
+  const chromeProfile = mkdtempSync(path.join(tmpdir(), 'dino-mail-cal-ui-'));
   let chrome = null;
   let cdp = null;
   let db = null;

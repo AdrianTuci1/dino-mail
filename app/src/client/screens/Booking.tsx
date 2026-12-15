@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react';
 import {ArrowLeft, CalendarCheck, Check, Clock, Download} from 'lucide-react';
 import {APP_TIMEZONE, addDays, parseDateKey, todayKey} from '../../server/calendar/time';
+import {BrandMark} from '../BrandMark';
 
 /**
  * Public booking page (no topbar, no session needed).
@@ -301,8 +302,8 @@ export function BookingScreen({onBack}: {onBack: () => void}) {
       <div className="bwrap">
         <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
           <div className="brand">
-            <span className="logo" />
-            <span>Morrow</span>
+            <BrandMark size={26} />
+            <span>Dino-Mail</span>
           </div>
           <div className="spacer" />
           <button className="btn ghost sm" onClick={onBack}>

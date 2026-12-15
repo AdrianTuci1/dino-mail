@@ -139,14 +139,16 @@ inbound mail is rejected until `INGEST_SECRET` is set.)
 
 - API: <http://127.0.0.1:8787/api/health> → `{"ok":true,...,"runtime":"workers"}`
 - SPA: <http://127.0.0.1:8787> (port from `dev` in `wrangler.jsonc`).
-- State: `.wrangler/state/v3/do/morrow-MailStore/*.sqlite`. Delete
-  `.wrangler/state` for a completely fresh install (it re-runs setup).
+- State: `.wrangler/state/v3/do/dino-mail-MailStore/*.sqlite` (the Worker is
+  named `dino-mail`; a local state dir from the previous `morrow` worker name is
+  not picked up). Delete `.wrangler/state` for a completely fresh install (it
+  re-runs setup).
 - Email Routing is not simulated by `wrangler dev`; exercise the exact code path
   behind `email()` through the internal hook (same code the handler calls):
 
 ```bash
 curl -X POST \
-  -H "x-morrow-ingest: $INGEST_SECRET" \
+  -H "x-dino-mail-ingest: $INGEST_SECRET" \
   -H 'content-type: message/rfc822' \
   --data-binary @message.eml \
   "http://127.0.0.1:8787/__internal/ingest?to=owner@example.com"

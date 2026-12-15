@@ -1,4 +1,13 @@
-# Deploying Morrow on controlpanel (mail.staticlabs.ro)
+# Deploying Dino-Mail on controlpanel (mail.staticlabs.ro)
+
+> **Naming:** the product is now **Dino-Mail**, but the live production
+> identifiers keep their pre-rename names so the running deployment, cron jobs
+> and secrets stay valid: stack `morrow`, services `morrow_app`/`morrow_caddy`,
+> image `morrow:0.1.0`, volume `morrow_morrow-data`, secrets
+> `morrow_session_secret`/`morrow_resend_api_key`/`morrow_cloudflare_api_token`,
+> checkout `/opt/morrow-src`, config dir `/etc/morrow`, and the hostname
+> `mail.staticlabs.ro`. The repo URL is now
+> `https://github.com/AdrianTuci1/dino-mail`.
 
 > **Live since 2026-12-15.** The stack runs on `controlpanel` at
 > **https://mail.staticlabs.ro** (web, IMAP 993/143, submission 465/587,
@@ -88,7 +97,7 @@ the other stacks — documented here on purpose.
 
    ```bash
    ssh controlpanel
-   git clone --depth 1 https://github.com/AdrianTuci1/morrow-mail /opt/morrow-src
+   git clone --depth 1 https://github.com/AdrianTuci1/dino-mail /opt/morrow-src
    cd /opt/morrow-src/app && docker build -t morrow:0.1.0 .
    ```
 
@@ -155,7 +164,7 @@ on a domain verified in Resend (`staticlabs.ro` is).
 
 ```bash
 curl -s https://mail.staticlabs.ro/api/health
-# {"ok":true,"service":"morrow","runtime":"node"}
+# {"ok":true,"service":"dino-mail","runtime":"node"}
 
 # IMAP/SMTP from the outside:
 openssl s_client -connect mail.staticlabs.ro:993 -servername mail.staticlabs.ro -quiet </dev/null
@@ -181,6 +190,6 @@ startup; Caddy also loads them at startup):
 - Data: named volume `morrow_morrow-data`; back up with `cd app && pnpm backup`
   or the admin NDJSON export (`GET /api/admin/backup`).
 - The stack uses host-mode published ports pinned to the manager; worker2 never
-  runs a Morrow task and opens no mail ports.
+  runs a Dino-Mail task and opens no mail ports.
 - The `app` service runs with `start-first` updates so a one-task stack keeps
   serving during `docker service update`.

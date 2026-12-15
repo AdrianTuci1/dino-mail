@@ -1,13 +1,13 @@
 {
-  "name": "morrow-mcp",
+  "name": "dino-mail-mcp",
   "version": "0.3.0",
   "private": true,
   "license": "MIT",
-  "description": "MCP server for Morrow mail and calendar over the Agent API (stdio).",
+  "description": "MCP server for Dino-Mail mail and calendar over the Agent API (stdio).",
   "type": "module",
   "main": "index.mjs",
   "bin": {
-    "morrow-mcp": "index.mjs"
+    "dino-mail-mcp": "index.mjs"
   },
   "files": [
     "index.mjs",

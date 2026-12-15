@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Full-install backup for Morrow.
+ * Full-install backup for Dino-Mail.
  *
  * Two targets, one script:
  *
@@ -75,7 +75,7 @@ Common:
 
 Examples:
   node scripts/backup.mjs
-  node scripts/backup.mjs --http https://mail.example.com --cookie "morrow_session=…" --out /var/backups/morrow
+  node scripts/backup.mjs --http https://mail.example.com --cookie "morrow_session=…" --out /var/backups/dino-mail
 `;
 
 /** Timestamp safe for file names: 2026-12-14T01-46-01-000Z. */
@@ -411,7 +411,7 @@ function downloadBackup(args) {
     const headers = {
       accept: 'application/x-ndjson',
       'accept-encoding': 'gzip',
-      'user-agent': 'morrow-backup-script/1',
+      'user-agent': 'dino-mail-backup-script/1',
     };
     if (args.cookie) headers.cookie = args.cookie;
     log(`downloading ${url}`);

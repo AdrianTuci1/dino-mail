@@ -612,7 +612,7 @@ async function main() {
     );
     check(
       'env fallback: HTML footer is the branded block with bold display name, <br> lines and the avatar <img>',
-      envCopy.parsed.html.includes('<div data-morrow-signature') &&
+      envCopy.parsed.html.includes('<div data-dino-mail-signature') &&
         envCopy.parsed.html.includes('>Staticlabs</div>') &&
         envCopy.parsed.html.includes(`Staticlabs — software that ships.<br>https://staticlabs.ro`) &&
         envCopy.parsed.html.includes(
@@ -622,7 +622,7 @@ async function main() {
     );
     check(
       'env fallback: decoded raw MIME carries the HTML brand block + avatar URL',
-      envRawDecoded.includes('<div data-morrow-signature') &&
+      envRawDecoded.includes('<div data-dino-mail-signature') &&
         envRawDecoded.includes(`src="${appUrl}/api/branding/avatar?v=${avatarVersion1}"`),
     );
     check(
@@ -675,7 +675,7 @@ async function main() {
     const dbRawDecoded = decodeQuotedPrintable(dbCopy.row.raw);
     samples.dbFrom = rawHeader(dbCopy.row.raw, 'from');
     samples.dbText = dbCopy.parsed.text;
-    samples.dbHtmlSignature = dbCopy.parsed.html.slice(dbCopy.parsed.html.indexOf('<div data-morrow-signature'));
+    samples.dbHtmlSignature = dbCopy.parsed.html.slice(dbCopy.parsed.html.indexOf('<div data-dino-mail-signature'));
     check(
       'DB identity: raw From is `From: Staticlabs <address>` (literal header)',
       dbCopy.row.raw.includes(`From: Staticlabs <${OWNER_EMAIL}>\r\n`),
@@ -776,7 +776,7 @@ async function main() {
     );
     check(
       'SMTP relay wire: HTML signature has the avatar <img> and bold display name',
-      wireParsed.html.includes('<div data-morrow-signature') &&
+      wireParsed.html.includes('<div data-dino-mail-signature') &&
         wireParsed.html.includes(
           `<img src="${appUrl}/api/branding/avatar?v=${avatarVersion2}" width="44" height="44"`,
         ) &&
@@ -837,7 +837,7 @@ async function main() {
     check(
       'web composer: text-only message has no HTML signature and no avatar URL',
       !composerCopy.parsed.html &&
-        !composerCopy.row.raw.includes('data-morrow-signature') &&
+        !composerCopy.row.raw.includes('data-dino-mail-signature') &&
         !composerCopy.row.raw.includes('/api/branding/avatar'),
     );
 
@@ -923,12 +923,12 @@ async function main() {
     );
     check(
       'agent reply: HTML footer with avatar <img> + bold name',
-      replyCopy.parsed.html.includes('<div data-morrow-signature') &&
+      replyCopy.parsed.html.includes('<div data-dino-mail-signature') &&
         replyCopy.parsed.html.includes(
           `<img src="${appUrl}/api/branding/avatar?v=${avatarVersion2}" width="44" height="44"`,
         ) &&
         replyCopy.parsed.html.includes('>Staticlabs</div>') &&
-        replyRawDecoded.includes('<div data-morrow-signature'),
+        replyRawDecoded.includes('<div data-dino-mail-signature'),
       replyCopy.parsed.html.slice(-600),
     );
     check(
@@ -971,7 +971,7 @@ async function main() {
     );
     check(
       'submission: HTML carries the branded block + versioned avatar URL',
-      submissionCopy.parsed.html.includes('<div data-morrow-signature') &&
+      submissionCopy.parsed.html.includes('<div data-dino-mail-signature') &&
         submissionCopy.parsed.html.includes(
           `<img src="${appUrl}/api/branding/avatar?v=${avatarVersion2}" width="44" height="44"`,
         ) &&
@@ -1043,7 +1043,7 @@ async function main() {
     );
     check(
       'calendar invite: text-only message gets no HTML brand block',
-      !inviteCopy.parsed.html && !inviteCopy.row.raw.includes('data-morrow-signature'),
+      !inviteCopy.parsed.html && !inviteCopy.row.raw.includes('data-dino-mail-signature'),
     );
 
     // ---- 7. Escaping: signature / display name are never HTML markup --------
@@ -1067,7 +1067,7 @@ async function main() {
     });
     check('agent send (escaping) -> 200', sendEscape.status === 200, JSON.stringify(sendEscape.body));
     const escapeCopy = await nextSentCopy('escaping send');
-    samples.escapeHtml = escapeCopy.parsed.html.slice(escapeCopy.parsed.html.indexOf('<div data-morrow-signature'));
+    samples.escapeHtml = escapeCopy.parsed.html.slice(escapeCopy.parsed.html.indexOf('<div data-dino-mail-signature'));
     check(
       'HTML footer escapes &, <, > and quotes from the signature and display name',
       escapeCopy.parsed.html.includes('>Staticlabs &amp; Co</div>') &&
@@ -1123,7 +1123,7 @@ async function main() {
     check('agent send after avatar removal -> 200', sendNoAvatar.status === 200);
     check(
       'no avatar: HTML block is rendered without <img> or /api/branding/avatar',
-      noAvatarCopy.parsed.html.includes('<div data-morrow-signature') &&
+      noAvatarCopy.parsed.html.includes('<div data-dino-mail-signature') &&
         noAvatarCopy.parsed.html.includes('>Staticlabs</div>') &&
         noAvatarCopy.parsed.html.includes('Staticlabs<br>https://staticlabs.ro<br>hello@staticlabs.ro') &&
         !noAvatarCopy.parsed.html.includes('<img') &&
@@ -1182,7 +1182,7 @@ async function main() {
     check(
       'cleared identity: HTML body is unchanged byte-for-byte (no signature block)',
       clearCopy.parsed.html.replace(/\n$/, '') === clearHtml &&
-        !clearCopy.parsed.html.includes('data-morrow-signature'),
+        !clearCopy.parsed.html.includes('data-dino-mail-signature'),
       JSON.stringify(clearCopy.parsed.html),
     );
     check(
@@ -1190,7 +1190,7 @@ async function main() {
       clearCopy.row.from_name === 'Me' &&
         clearCopy.row.body_text === clearBody &&
         !clearCopy.row.raw.includes('--=20') &&
-        !clearCopy.row.raw.includes('data-morrow-signature'),
+        !clearCopy.row.raw.includes('data-dino-mail-signature'),
       `${clearCopy.row.from_name} / ${JSON.stringify(clearCopy.row.body_text)}`,
     );
 

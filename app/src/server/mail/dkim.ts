@@ -3,7 +3,7 @@
  *
  * Configuration comes from three environment variables:
  *   DKIM_DOMAIN       signing domain (d=), e.g. example.com
- *   DKIM_SELECTOR     key selector (s=), e.g. morrow
+ *   DKIM_SELECTOR     key selector (s=), e.g. dinomail
  *   DKIM_PRIVATE_KEY  PEM, either inline ("-----BEGIN RSA PRIVATE KEY-----...")
  *                     or a path to a .pem/.key file. Values containing
  *                     "-----BEGIN" are treated as inline PEM.

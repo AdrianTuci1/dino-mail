@@ -456,7 +456,7 @@ async function main() {
   server.stderr.on('data', collect);
   const serverExited = new Promise(resolve => server.once('exit', (code, signal) => resolve({code, signal})));
 
-  const chromeProfile = mkdtempSync(path.join(tmpdir(), 'morrow-branding-ui-'));
+  const chromeProfile = mkdtempSync(path.join(tmpdir(), 'dino-mail-branding-ui-'));
   let chrome = null;
   let cdp = null;
   let db = null;

@@ -1,6 +1,6 @@
 # IMAP
 
-Morrow ships a self-contained IMAP4rev1 server so Apple Mail, iPhone and any
+Dino-Mail ships a self-contained IMAP4rev1 server so Apple Mail, iPhone and any
 other IMAP client can read the local mail store directly — no external IMAP
 provider involved. It runs in the Node runtime only (it uses `node:sqlite`),
 over the same SQLite file as the web UI and inbound SMTP.
@@ -181,7 +181,7 @@ without changing the login.
    | Field | Value |
    | --- | --- |
    | Account type | IMAP |
-   | Mail Server | the host running Morrow (e.g. `mail.example.com`) |
+   | Mail Server | the host running Dino-Mail (e.g. `mail.example.com`) |
    | User Name | the full address, e.g. `you@example.com` (or `you` — the local part is accepted) |
    | Password | app password (or the web password) |
    | Port | `993` with **Use TLS/SSL** checked (implicit TLS) — or `143` with STARTTLS |

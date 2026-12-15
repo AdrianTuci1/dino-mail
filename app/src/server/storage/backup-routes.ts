@@ -4,7 +4,8 @@
  *
  * Owner/admin only (`admin.access`), same session guard as the rest of
  * `/api/admin/*`. The response is a download: `Content-Disposition` names the
- * file `morrow-backup-<iso>.ndjson.gz` (or `.ndjson` when the client does not
+ * file `morrow-backup-<iso>.ndjson.gz` (legacy name kept for restore-script
+ * compatibility; `.ndjson` when the client does not
  * accept gzip), and the body is produced by `storage/backup.ts` as a stream, so
  * a multi-hundred-MB store is never buffered in memory.
  *
@@ -23,7 +24,11 @@ type BackupEnv = {Bindings: AppEnv; Variables: AppVariables};
 
 export const backupRoutes = new Hono<BackupEnv>();
 
-/** `Content-Disposition` file name: ISO timestamp safe for filesystems. */
+/**
+ * `Content-Disposition` file name: ISO timestamp safe for filesystems. The
+ * `morrow-backup-` prefix is kept across the Dino-Mail rename so the restore
+ * script's file matching and existing backup archives keep working.
+ */
 export function backupFilename(createdAt: Date, gzipped: boolean): string {
   const stamp = createdAt.toISOString().replace(/[:.]/g, '-');
   return `morrow-backup-${stamp}.ndjson${gzipped ? '.gz' : ''}`;

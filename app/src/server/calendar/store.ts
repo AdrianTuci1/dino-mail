@@ -36,7 +36,10 @@ import {
 export interface ApiEvent {
   /** Master event id; PATCH/DELETE use this. */
   id: string;
-  /** Stable per-occurrence UID (`<id>@morrow` or `<id>-<originalStartISO>@morrow`). */
+  /**
+   * Stable per-occurrence UID (`<id>@morrow` or `<id>-<originalStartISO>@morrow`);
+   * the `@morrow` suffix is a legacy identifier kept across the Dino-Mail rename.
+   */
   uid: string;
   title: string;
   description: string | null;

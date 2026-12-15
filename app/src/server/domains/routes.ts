@@ -156,7 +156,7 @@ domainsRoutes.post('/api/domains', requireRole('domains.write'), async c => {
       return badRequest(
         c,
         'invalid_selector',
-        'The DKIM selector may only contain a-z, 0-9 and inner dashes (e.g. "morrow").',
+        'The DKIM selector may only contain a-z, 0-9 and inner dashes (e.g. "dinomail").',
       );
     }
     dkimSelector = selector;

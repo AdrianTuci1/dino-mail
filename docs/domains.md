@@ -1,6 +1,6 @@
 # Domains
 
-How to make Morrow receive mail for a domain: add the domain, publish four DNS
+How to make Dino-Mail receive mail for a domain: add the domain, publish four DNS
 records, verify them, then create mailboxes.
 
 The screen lives at **Admin → Domains** (`/admin/domains`) and the API at
@@ -30,7 +30,7 @@ The API enforces this with the matrix in `app/src/server/roles.ts`
 - For Resend-managed outbound, a Resend API key with domain access (not
   send-only) is needed for Verify / Create DNS records; see `docs/send.md`.
 - The domain's DNS zone must already exist at your DNS host (Cloudflare or
-  otherwise). Morrow never creates zones.
+  otherwise). Dino-Mail never creates zones.
 
 ## 2. Add the domain
 
@@ -76,19 +76,25 @@ the Sending screen links to **Open Resend ↗** / the individual Resend domains.
 
 ## 3. Publish the DNS records
 
-The domain row expands to the generated records. For `example.com` with the
-default selector `morrow`:
+The domain row expands to the generated records. For a NEW `example.com` with
+the default selector `dinomail`:
 
 | Purpose | Type | Name | Content | TTL |
 | --- | --- | --- | --- | --- |
 | MX | MX | `@` | `mail.example.com` (priority 10) | 3600 |
 | SPF | TXT | `@` | `v=spf1 mx ~all` | 3600 |
-| DKIM | TXT | `morrow._domainkey` | `v=DKIM1; k=rsa; p=<RSA-2048 public key>` | 3600 |
+| DKIM | TXT | `dinomail._domainkey` | `v=DKIM1; k=rsa; p=<RSA-2048 public key>` | 3600 |
 | DMARC | TXT | `_dmarc` | `v=DMARC1; p=none; rua=mailto:dmarc@example.com` | 3600 |
 
 Names in the UI are relative to the zone; the API also returns the fully
 qualified name in each record's `fqdn` field. Every row has a copy button, and
 **Copy all** copies the whole set as `type<TAB>name<TAB>content`.
+
+The selector is stored per domain (`domains.dkim_selector`) when the domain is
+added. Domains created before the Dino-Mail rename keep their stored selector
+(usually the old default `morrow`) and its published DNS record; only new
+domains default to `dinomail`. Pass `dkim_selector` explicitly to choose another
+valid selector.
 
 ### Option A — automatic (Cloudflare)
 

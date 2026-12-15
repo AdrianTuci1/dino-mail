@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Morrow — design sandbox</title>
+<title>Dino-Mail — design sandbox</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -30,8 +30,7 @@ input{font:inherit}
 .app{height:100%;display:flex;flex-direction:column;background:var(--surface)}
 .topbar{height:56px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--surface)}
 .brand{display:flex;align-items:center;gap:9px;font-weight:750;letter-spacing:-.02em;font-size:15px}
-.logo{width:24px;height:24px;border-radius:8px;background:var(--accent);position:relative;flex:none}
-.logo::after{content:"";position:absolute;inset:7px 6px;border:1.5px solid var(--on-accent);border-radius:2px;border-top-width:4px}
+.brand .mark{flex:none;display:block}
 .mb-switch{display:flex;align-items:center;gap:6px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-size:12px;color:var(--ink2);background:var(--surface)}
 .mb-switch b{color:var(--ink);font-weight:600}
 .search{flex:1;max-width:420px;display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--muted);color:var(--ink3)}
@@ -216,10 +215,11 @@ input{font:inherit}
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><symbol id="dino-mark" viewBox="0 0 808 808"><path d="M192.749 101C309.42 101 404 204.422 404 332C404 204.422 498.58 101 615.251 101H672C718.944 101 757 139.056 757 186V623C757 669.944 718.944 708 672 708H446.59C446.324 707.266 446.057 706.537 445.787 705.816C441.988 695.673 441.979 682.139 442.938 671.088C443.416 665.573 444.134 660.696 444.732 657.197C445.032 655.449 445.3 654.044 445.494 653.078C445.591 652.596 445.67 652.223 445.724 651.971C445.751 651.845 445.772 651.749 445.786 651.685C445.793 651.653 445.798 651.628 445.802 651.612C445.803 651.605 445.805 651.599 445.806 651.595C445.806 651.593 445.806 651.591 445.807 651.59V651.589L445.809 651.583C446.753 647.15 449.356 640.796 454.073 636.156C458.765 631.542 465.561 628.604 474.997 630.959C486.982 633.95 537.672 649.74 585.362 643.41C609.222 640.243 632.382 631.535 649.575 612.879C666.772 594.218 677.937 565.67 677.938 522.948V522.448H658.091L658.118 522.974C658.809 536.193 654.452 555.832 639.123 571.713C623.809 587.577 597.482 599.757 554.11 597.968C552.509 597.725 549.361 596.439 544.391 593.575C539.421 590.712 532.683 586.303 523.942 579.884C506.468 567.05 481.008 546.192 445.695 513.612C439.901 505.229 428.479 492.488 412.962 481.382C397.412 470.253 377.722 460.744 355.439 458.935C341.562 457.807 327.565 458.37 314.021 458.269C300.455 458.167 287.314 457.401 275.036 453.641C262.771 449.885 251.355 443.138 241.243 431.051C231.134 418.967 222.313 401.524 215.271 376.35C216.009 352.5 240.51 314.828 319.473 290.871C326.322 288.793 332.77 283.626 337.831 276.714C342.895 269.797 346.596 261.098 347.935 251.898C349.273 242.696 348.25 232.978 343.845 224.04C339.438 215.099 331.662 206.969 319.551 200.924C295.319 188.829 267.044 192.765 241.757 202.67C216.461 212.578 194.057 228.494 181.487 240.519C180.022 241.921 178.472 244.217 176.891 247.47C175.306 250.729 173.675 254.977 172.059 260.31C168.826 270.975 165.643 286.01 163.01 306.21C157.744 346.613 154.671 407.721 157.809 495.959V495.963C158.596 513.876 164.997 540.072 181.669 560.448C198.291 580.764 225.088 595.249 266.548 590.029V705.492H226.826C229.06 684.168 225.171 648.15 214.22 622.539C208.7 609.631 201.343 599.262 191.972 594.819C182.539 590.348 171.224 591.948 157.994 602.61C157.314 603.159 156.765 604.066 156.31 605.208C155.85 606.36 155.466 607.804 155.145 609.485C154.502 612.849 154.1 617.222 153.882 622.235C153.445 632.265 153.735 644.923 154.317 657.332C154.899 669.744 155.774 681.922 156.501 690.994C156.865 695.531 157.191 699.292 157.428 701.919C157.546 703.232 157.642 704.263 157.708 704.965C157.741 705.315 157.767 705.585 157.784 705.766L157.808 706.012V708H136C89.0558 708 51 669.944 51 623V186C51 139.056 89.0558 101 136 101H192.749ZM354.181 590.294C361.419 588.172 370.776 591.108 381.562 606.129V708H338.647V606.075C341.428 599.808 346.868 592.438 354.181 590.294Z" fill="#161414"/><path d="M295 239.5C295 251.374 285.598 261 274 261C262.402 261 253 251.374 253 239.5C253 227.626 262.402 218 274 218C285.598 218 295 227.626 295 239.5Z" fill="#161414"/></symbol></defs></svg>
 <div class="app" id="app">
   <header class="topbar">
-    <div class="brand"><span class="logo"></span><span id="brandName">Morrow</span></div>
-    <button class="mb-switch" id="mbSwitch"><span id="mbAddr">support@morrow.app</span> <span style="color:var(--ink3)">▾</span></button>
+    <div class="brand"><svg class="mark" width="26" height="26" aria-hidden="true"><use href="#dino-mark"/></svg><span id="brandName">Dino-Mail</span></div>
+    <button class="mb-switch" id="mbSwitch"><span id="mbAddr">support@dino-mail.app</span> <span style="color:var(--ink3)">▾</span></button>
     <div class="search">⌕ <input id="search" placeholder="Search mail, people, events"/><span class="kbd">/</span></div>
     <div class="spacer"></div>
     <button class="btn ghost sm">⌘K</button>
@@ -294,7 +294,7 @@ input{font:inherit}
     <!-- ================= BOOKING ================= -->
     <div id="screenBooking" style="display:none;flex:1;min-width:0" class="booking">
       <div class="bwrap">
-        <div class="brand"><span class="logo"></span><span id="brandName2">Morrow</span></div>
+        <div class="brand"><svg class="mark" width="26" height="26" aria-hidden="true"><use href="#dino-mark"/></svg><span id="brandName2">Dino-Mail</span></div>
         <div class="brow">
           <div>
             <div class="btitle">Book a call with Adrian</div>
@@ -336,7 +336,7 @@ input{font:inherit}
           <div class="mlist" id="mboxList"></div>
           <aside class="drawer">
             <div class="avatar" style="border-radius:10px">S</div>
-            <h3 style="margin-top:8px">support@morrow.app</h3>
+            <h3 style="margin-top:8px">support@dino-mail.app</h3>
             <div style="font-size:11.5px;color:var(--ink3)">Shared mailbox</div>
             <div style="display:flex;gap:6px;margin:10px 0"><span class="badge ok">Active</span><span class="badge">DKIM ok</span></div>
             <div class="rowline"><span>Access</span><span>2 people</span></div>
@@ -405,13 +405,13 @@ input{font:inherit}
 </aside>
 
 <script>
-const ACCOUNTS = ['support@morrow.app','hello@morrow.app','ana@morrow.app'];
-const NAMES = ['Morrow','Cairn','Plume','Tessera'];
+const ACCOUNTS = ['support@dino-mail.app','hello@dino-mail.app','ana@dino-mail.app'];
+const NAMES = ['Dino-Mail','Cairn','Plume','Tessera'];
 
 const MAIL = [
   {id:1, ini:'AC', cls:'#E9EEF7', who:'Acme Studio', subj:'Contract renewal — Q1', prev:'Ana sent the signed copy and asks…', tm:'10:24', unread:true, tags:['Clients']},
   {id:2, ini:'MK', cls:'#EFEAE3', who:'Maya Kern', subj:'Re: booking link for Thursday', prev:'Thursday 14:30 works. I moved the…', tm:'09:58', unread:false, tags:['Booking']},
-  {id:3, ini:'GH', cls:'#E7F0E9', who:'GitHub', subj:'[morrow] PR #42 merged', prev:'feat: role-gated admin routes', tm:'09:12', unread:true, tags:['Dev']},
+  {id:3, ini:'GH', cls:'#E7F0E9', who:'GitHub', subj:'[dino-mail] PR #42 merged', prev:'feat: role-gated admin routes', tm:'09:12', unread:true, tags:['Dev']},
   {id:4, ini:'ST', cls:'#F1E9EF', who:'Stripe', subj:'Payment received', prev:'€49.00 from Acme Studio', tm:'Yesterday', unread:false, tags:['Billing']},
   {id:5, ini:'NL', cls:'#E9EEF7', who:'Notion', subj:'What changed in your workspace', prev:'3 pages edited · 2 comments', tm:'Yesterday', unread:false, tags:[]},
   {id:6, ini:'AN', cls:'#EFEAE3', who:'Ana Pop', subj:'Invoice #2026-018', prev:'Attached the PDF, due in 14 days.', tm:'Mon', unread:false, tags:[]},
@@ -483,11 +483,11 @@ function renderBooking(){
 /* admin */
 function renderAdmin(){
   const boxes = [
-    ['S','#E9EEF7','support@morrow.app','Support','admin','Active','ok'],
-    ['H','#EFEAE3','hello@morrow.app','Hello','member','Active','ok'],
+    ['S','#E9EEF7','support@dino-mail.app','Support','admin','Active','ok'],
+    ['H','#EFEAE3','hello@dino-mail.app','Hello','member','Active','ok'],
     ['A','#E7F0E9','ana@acme.studio','Acme','member','Pending','warn'],
-    ['B','#F1E9EF','billing@morrow.app','Billing','viewer','Active','ok'],
-    ['T','#E9EEF7','team@morrow.app','Team','member','Active','ok']
+    ['B','#F1E9EF','billing@dino-mail.app','Billing','viewer','Active','ok'],
+    ['T','#E9EEF7','team@dino-mail.app','Team','member','Active','ok']
   ];
   document.getElementById('mboxList').innerHTML = boxes.map(([i,c,addr,owner,role,status,badge])=>`
     <div class="mitem">

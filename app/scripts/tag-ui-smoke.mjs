@@ -289,7 +289,7 @@ async function main() {
   server.stderr.on('data', collect);
   const serverExited = new Promise(resolve => server.once('exit', (code, signal) => resolve({code, signal})));
 
-  const chromeProfile = mkdtempSync(path.join(tmpdir(), 'morrow-tag-ui-'));
+  const chromeProfile = mkdtempSync(path.join(tmpdir(), 'dino-mail-tag-ui-'));
   let chrome = null;
   let cdp = null;
   let db = null;
@@ -502,7 +502,7 @@ async function main() {
     await cdp.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))`);
     await cdp.waitForJs('palette closed', `!document.querySelector('.palette')`, 10000);
 
-    await cdp.screenshot(path.join(tmpdir(), `morrow-tag-ui-added-${RUN}.png`));
+    await cdp.screenshot(path.join(tmpdir(), `dino-mail-tag-ui-added-${RUN}.png`));
 
     // ---- remove the manual category with the chip × ----------------------
     await cdp.evaluate(
@@ -570,7 +570,7 @@ async function main() {
       finalSidebar.length === 1 && finalSidebar[0]?.tag === 'news' && finalSidebar[0]?.count === '1',
       JSON.stringify(finalSidebar),
     );
-    await cdp.screenshot(path.join(tmpdir(), `morrow-tag-ui-final-${RUN}.png`));
+    await cdp.screenshot(path.join(tmpdir(), `dino-mail-tag-ui-final-${RUN}.png`));
 
     // ---- the server agrees with what the UI shows ------------------------
     const tagsApi = await fetch(`${base}/api/mail/tags`, {headers: {cookie: `${SESSION_COOKIE}=${sessionCookie}`}});
@@ -591,7 +591,7 @@ async function main() {
     console.log(`  palette categories after add -> ${JSON.stringify(paletteAfterAdd)} (hint ${paletteProjectsHint})`);
     console.log(`  sidebar after re-adding "News!" -> ${JSON.stringify(finalSidebar)}`);
     console.log(`  GET /api/mail/tags -> ${JSON.stringify(tagsBody)}`);
-    console.log(`  screenshots -> ${path.join(tmpdir(), `morrow-tag-ui-added-${RUN}.png`)}, ${path.join(tmpdir(), `morrow-tag-ui-final-${RUN}.png`)}`);
+    console.log(`  screenshots -> ${path.join(tmpdir(), `dino-mail-tag-ui-added-${RUN}.png`)}, ${path.join(tmpdir(), `dino-mail-tag-ui-final-${RUN}.png`)}`);
   } catch (error) {
     failures.push(`aborted: ${error?.stack ?? error}`);
     console.error(error);

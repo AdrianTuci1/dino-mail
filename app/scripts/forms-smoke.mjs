@@ -837,7 +837,7 @@ async function main() {
         notificationHtml.includes('ACME SRL') &&
         notificationHtml.includes('staticlabs.ro/contact') &&
         notificationHtml.includes('Reply to this email to answer') &&
-        notificationHtml.includes('<div data-morrow-signature') &&
+        notificationHtml.includes('<div data-dino-mail-signature') &&
         notificationHtml.includes('Staticlabs — software that ships.'),
       notificationHtml.slice(-500),
     );
@@ -1408,7 +1408,7 @@ async function main() {
       htmlOut.includes('<p>HTML reply <b>text</b></p>') &&
         htmlOut.includes('Original form submission — Contact staticlabs.ro') &&
         htmlOut.includes('From: Ana Popescu &lt;ana@example.com&gt;') &&
-        htmlOut.includes('data-morrow-signature') &&
+        htmlOut.includes('data-dino-mail-signature') &&
         (replyHtmlCopy.parsed.text ?? '').includes('HTML reply text') &&
         (replyHtmlCopy.parsed.text ?? '').includes('Original form submission — Contact staticlabs.ro'),
       JSON.stringify(htmlOut.slice(0, 500)),

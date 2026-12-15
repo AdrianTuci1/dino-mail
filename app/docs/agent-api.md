@@ -726,7 +726,9 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 }
 ```
 
-Instants are ISO-8601 UTC strings; `uid` is stable per occurrence. An invalid
+Instants are ISO-8601 UTC strings; `uid` is stable per occurrence. The `@morrow`
+suffix is a legacy identifier kept across the Dino-Mail rename so existing
+events and clients keep matching. An invalid
 window answers `400 invalid_range`.
 
 The write endpoints below **reuse the web calendar's store and validation**:

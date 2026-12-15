@@ -25,6 +25,7 @@ import {
   type AuthErrorCode,
   type Me,
 } from './auth-api';
+import {BrandMark} from './BrandMark';
 
 /** Login screen states. 'change' is entered after a temporary-password login. */
 export type LoginMode = 'login' | 'setup' | 'change';
@@ -49,7 +50,7 @@ const ERROR_COPY: Record<LoginErrorCode, string> = {
   invalid_request: 'Cererea nu este validă. Verifică datele și încearcă din nou.',
   invalid_email: 'Adresa de email nu este validă.',
   weak_password: 'Parola trebuie să aibă cel puțin 8 caractere.',
-  setup_complete: 'Morrow este deja configurat. Autentifică-te cu contul existent.',
+  setup_complete: 'Dino-Mail este deja configurat. Autentifică-te cu contul existent.',
   email_taken: 'Există deja un cont cu această adresă de email.',
   invalid_credentials: 'Email sau parolă greșită.',
   account_disabled: 'Contul este dezactivat.',
@@ -348,7 +349,7 @@ export function LoginScreen(props: {
   }
 
   const title = isSetup
-    ? 'Configurează Morrow'
+    ? 'Configurează Dino-Mail'
     : isChange
       ? 'Schimbă parola'
       : mode === 'invite'
@@ -391,8 +392,8 @@ export function LoginScreen(props: {
         onSubmit={onSubmit}
         style={{width: '100%', maxWidth: 340, display: 'flex', flexDirection: 'column', gap: 14}}>
         <div className="brand" style={{marginBottom: 10}}>
-          <span className="logo" />
-          <span>Morrow</span>
+          <BrandMark size={26} />
+          <span>Dino-Mail</span>
         </div>
 
         <div>

@@ -32,6 +32,7 @@ import {
 import type {ComposePrefill} from './mail-extra';
 import type {ComposeDraftPrefill} from './compose-api';
 import {LoginScreen, type LoginMode} from './Login';
+import {BrandMark} from './BrandMark';
 import {fetchMe, fetchSetupStatus, logout, type Me} from './auth-api';
 import {fetchSenderIdentity, IDENTITY_CHANGED_EVENT} from './settings-api';
 import {
@@ -172,8 +173,8 @@ export function App() {
     return (
       <div style={{minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--surface)'}}>
         <div className="brand">
-          <span className="logo" />
-          <span>Morrow</span>
+          <BrandMark size={26} />
+          <span>Dino-Mail</span>
         </div>
       </div>
     );
@@ -732,8 +733,8 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
       {screen !== 'booking' && (
         <header className="topbar">
           <button className="brand" onClick={() => navigate('/mail')}>
-            <span className="logo" />
-            <span>Morrow</span>
+            <BrandMark size={26} />
+            <span>Dino-Mail</span>
           </button>
           <div style={{position: 'relative'}}>
             <button

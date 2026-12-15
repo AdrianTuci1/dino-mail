@@ -56,7 +56,11 @@ export interface Occurrence {
   /** Effective UTC epoch milliseconds of this occurrence (after an override). */
   startsAt: number;
   endsAt: number;
-  /** Stable per-occurrence ICS/list UID (`<id>-<originalStartISO>@morrow`). */
+  /**
+   * Stable per-occurrence ICS/list UID (`<id>-<originalStartISO>@morrow`).
+   * The `@morrow` suffix is a legacy identifier kept across the Dino-Mail
+   * rename so existing calendar entries and feed subscribers keep matching.
+   */
   uid: string;
   /** True when the occurrence was generated from an RRULE or an RDATE. */
   recurring: boolean;
@@ -363,7 +367,8 @@ export function parseOccurrenceKey(raw: string): number | null {
 }
 
 /**
- * Stable occurrence UID: single events keep `<id>@morrow`; generated occurrences
+ * Stable occurrence UID: single events keep `<id>@morrow` (a legacy identifier
+ * kept across the Dino-Mail rename); generated occurrences
  * append the **original** (pre-override) occurrence start instant, so an
  * occurrence keeps its identity when an override retimes it.
  */

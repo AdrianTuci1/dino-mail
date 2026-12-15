@@ -1,6 +1,6 @@
 # Architecture
 
-Morrow is self-contained: mail data, the SMTP listener and the API live in this
+Dino-Mail is self-contained: mail data, the SMTP listener and the API live in this
 repository. There is no external mail server and no protocol proxy.
 
 ## Request flow
@@ -121,7 +121,7 @@ signatures embed (`ETag`/`Last-Modified`, long `Cache-Control`).
 `mail/send/identity.ts` resolves the sending account's identity and applies it
 at send time: the From display name (RFC 2047-safe in raw MIME; UTF-8 in
 Resend/nodemailer payloads), the plain-text signature (`\n\n-- \n…`) and the
-inline-styled HTML `<div data-morrow-signature>` (44×44 avatar + bold display
+inline-styled HTML `<div data-dino-mail-signature>` (44×44 avatar + bold display
 name + escaped signature lines). `sendMail()` applies it for every path that
 funnels through it (composer, Agent API send, SMTP submission, calendar
 invites, test sends), and the Agent API reply — which builds its own provider

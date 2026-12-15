@@ -235,6 +235,12 @@ Stable UIDs:
 | single event | `<eventId>@morrow` | `<eventId>@morrow` |
 | occurrence generated from an RRULE | `<eventId>-<originalOccurrenceStartISO>@morrow` | series master and detached overrides share `<eventId>@morrow` + `RECURRENCE-ID` |
 
+The `@morrow` suffix (and the `X-MORROW-SERIES` header below) is a **stable
+legacy identifier** kept across the Dino-Mail rename: existing events, stored
+list/API UIDs and subscribers' calendar entries keep matching. Product-facing
+strings in the documents (PRODID, calendar names, download filename) use
+Dino-Mail.
+
 The list UID is based on the **generated** start, so a retimed occurrence keeps
 its identity (`occurrenceStart`). In the feed, a series is one master `VEVENT`
 with `UID: <eventId>@morrow` (RRULE/EXDATE/RDATE) plus one detached `VEVENT` with
@@ -381,7 +387,7 @@ CRLF with 75-octet folding):
 ```
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Morrow//Calendar//EN
+PRODID:-//Dino-Mail//Calendar//EN
 CALSCALE:GREGORIAN
 METHOD:REQUEST
 BEGIN:VEVENT
@@ -412,7 +418,7 @@ REQUEST to `adrian@tuci.dev` + `bogdan@example.com` and this CANCEL
 ```
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Morrow//Calendar//EN
+PRODID:-//Dino-Mail//Calendar//EN
 CALSCALE:GREGORIAN
 METHOD:CANCEL
 BEGIN:VEVENT
@@ -536,7 +542,7 @@ url   = GET /api/calendar/feed.ics?token=<token>
   occurrence in the window; it is then exported as an RRULE master (plus its
   detached overrides), so a client can expand it past the window itself.
 - Response headers: `Content-Type: text/calendar; charset=utf-8`,
-  `Content-Disposition: inline; filename="morrow-calendar.ics"`,
+  `Content-Disposition: inline; filename="dino-mail-calendar.ics"`,
   `Cache-Control: no-store`.
 
 ### Booking — public
@@ -629,7 +635,8 @@ no extra endpoint and no storage of the document.
   an ISO-8601 instant is emitted as `YYYYMMDDTHHMMSSZ`),
 - escaped TEXT values (`,` `;` `\` and newlines),
 - `SUMMARY`, optional `DESCRIPTION`/`LOCATION`, `DTSTAMP`, `CREATED`,
-  `LAST-MODIFIED`, `STATUS:CONFIRMED`, and `X-MORROW-SERIES:<master id>` on
+  `LAST-MODIFIED`, `STATUS:CONFIRMED`, and `X-MORROW-SERIES:<master id>` (legacy
+  header name kept alongside the `@morrow` UID suffix) on
   series rather than per-occurrence lines,
 - all-day events as `DTSTART;VALUE=DATE`/`DTEND;VALUE=DATE` in the event
   timezone, never as midnight-UTC stamps that would land on the wrong day,
@@ -654,10 +661,10 @@ CRLF shown as `\r\n`):
 ```
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Morrow//Calendar//EN
+PRODID:-//Dino-Mail//Calendar//EN
 CALSCALE:GREGORIAN
 METHOD:PUBLISH
-X-WR-CALNAME:Morrow calendar
+X-WR-CALNAME:Dino-Mail calendar
 X-WR-TIMEZONE:Europe/Bucharest
 BEGIN:VEVENT
 UID:0e6f524e-bfa8-4ad6-a2ca-f5309cd1914d@morrow

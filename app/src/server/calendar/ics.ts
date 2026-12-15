@@ -192,7 +192,11 @@ interface VeventOptions {
   rrule?: string | null;
   exdates?: IcsDateValue[];
   rdates?: IcsDateValue[];
-  /** Master id, exported as X-MORROW-SERIES on expanded/detached VEVENTs. */
+  /**
+   * Master id, exported as X-MORROW-SERIES on expanded/detached VEVENTs.
+   * Kept under its pre-rename name: the extension property is a stable wire
+   * identifier consumed alongside the stable `<id>@morrow` UIDs.
+   */
   seriesId?: string | null;
   /** iTIP ORGANIZER for invitation mail (absent in the feed/booking exports). */
   organizer?: {name: string | null; email: string};
@@ -282,7 +286,7 @@ function calendarLines(
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Morrow//Calendar//EN',
+    'PRODID:-//Dino-Mail//Calendar//EN',
     'CALSCALE:GREGORIAN',
     `METHOD:${method}`,
   ];
@@ -423,7 +427,7 @@ function occurrenceOfRow(row: EventRow): Occurrence {
 }
 
 /** A one-event calendar, used for the booking confirmation download. */
-export function buildEventIcs(row: EventRow, calendarName = 'Morrow booking'): string {
+export function buildEventIcs(row: EventRow, calendarName = 'Dino-Mail booking'): string {
   return render(calendarLines(calendarName, [occurrenceLines(occurrenceOfRow(row))]));
 }
 
@@ -510,7 +514,7 @@ export function buildInviteIcs(options: InviteIcsOptions): string {
  */
 export function buildCalendarFeed(
   feed: FeedData,
-  calendarName = 'Morrow calendar',
+  calendarName = 'Dino-Mail calendar',
 ): string {
   const eventLinesList: string[][] = [];
   for (const occurrence of feed.singles) eventLinesList.push(occurrenceLines(occurrence));

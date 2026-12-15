@@ -112,14 +112,14 @@ in `attachment_blobs`; per-message names/dispositions live in
 
 ```bash
 cd app
-wrangler r2 bucket create morrow-attachments
+wrangler r2 bucket create dino-mail-attachments
 
 # wrangler.jsonc: add under "vars": "ATTACHMENTS_STORE": "r2"
 # and uncomment the r2_buckets block:
-#   "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "morrow-attachments" }]
+#   "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "dino-mail-attachments" }]
 
 wrangler deploy
-wrangler r2 object list morrow-attachments   # after a test message with an attachment
+wrangler r2 object list dino-mail-attachments   # after a test message with an attachment
 ```
 
 No extra secret is needed: the binding is injected into the Durable Object's
@@ -195,6 +195,10 @@ Cache-Control: private, no-store
 Vary: Accept-Encoding
 ```
 
+The `morrow-backup-<iso>` file name and the `morrow-backup` manifest `format`
+are legacy identifiers kept across the Dino-Mail rename so backups written
+before the rename still validate and restore.
+
 ### NDJSON format (`version: 1`)
 
 ```jsonc
@@ -235,17 +239,17 @@ No dependencies (Node 22+, uses `node:sqlite` + system `tar`).
 # VPS / local, sqlite store: consistent snapshot of mail.db → tar.gz
 node scripts/backup.mjs        # or: pnpm backup
 node scripts/backup.mjs
-node scripts/backup.mjs --db /srv/morrow/data/mail.db --out /var/backups/morrow
+node scripts/backup.mjs --db /srv/dino-mail/data/mail.db --out /var/backups/dino-mail
 
 # fs store: also copies the sharded attachment directory into the archive
-node scripts/backup.mjs --store fs --attachments-dir /srv/morrow/data/attachments
+node scripts/backup.mjs --store fs --attachments-dir /srv/dino-mail/data/attachments
 
 # data volume lives inside docker compose (default VPS deployment)
 node scripts/backup.mjs --docker app --compose-dir .. --store sqlite
 
 # Workers / remote: download the same NDJSON.gz the admin endpoint streams
 node scripts/backup.mjs --http https://mail.example.com \
-  --cookie "morrow_session=<owner/admin session cookie>" --out /var/backups/morrow
+  --cookie "morrow_session=<owner/admin session cookie>" --out /var/backups/dino-mail
 ```
 
 Outputs:
@@ -262,7 +266,7 @@ Outputs:
 Cron example (daily 03:17):
 
 ```cron
-17 3 * * * cd /srv/morrow/app && node scripts/backup.mjs --docker app --compose-dir .. >> /var/log/morrow-backup.log 2>&1
+17 3 * * * cd /srv/dino-mail/app && node scripts/backup.mjs --docker app --compose-dir .. >> /var/log/dino-mail-backup.log 2>&1
 ```
 
 ### Restore / import
@@ -368,11 +372,11 @@ No dependencies (Node 22+, `node:sqlite` + system `tar`), the mirror image of
 cd app
 
 # Validate a backup against a target database without writing (always do this first)
-node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….ndjson.gz --dry-run
+node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….ndjson.gz --dry-run
 
 # Incremental recovery into a live install (INSERT OR IGNORE, never overwrites)
 node scripts/restore.mjs --file …ndjson.gz
-node scripts/restore.mjs --file …ndjson.gz --db /srv/morrow/data/mail.db   --store fs --attachments-dir /srv/morrow/data/attachments
+node scripts/restore.mjs --file …ndjson.gz --db /srv/dino-mail/data/mail.db   --store fs --attachments-dir /srv/dino-mail/data/attachments
 
 # Exact restore into a fresh install (deletes the backup's tables first)
 node scripts/restore.mjs --file …ndjson.gz --mode replace --yes
@@ -383,7 +387,7 @@ node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   -
 
 # A .tar.gz from backup.mjs is a full SQLite snapshot: extract it over --db
 # (stop the app first; --yes is required, there is no merge for snapshots)
-node scripts/restore.mjs --file /var/backups/morrow/morrow-backup-….tar.gz --yes
+node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….tar.gz --yes
 ```
 
 Behavior:

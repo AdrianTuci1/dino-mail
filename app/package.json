@@ -1,11 +1,11 @@
 {
-  "name": "morrow",
+  "name": "dino-mail",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
   "packageManager": "pnpm@11.28.5",
   "type": "module",
-  "description": "Morrow: self-contained mail, calendar, booking and admin.",
+  "description": "Dino-Mail: self-contained mail, calendar, booking and admin.",
   "scripts": {
     "dev": "vite & tsx watch src/server/node.ts",
     "dev:worker": "wrangler dev",

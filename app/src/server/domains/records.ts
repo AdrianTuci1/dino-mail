@@ -16,8 +16,12 @@
 
 import {generateKeyPairSync} from 'node:crypto';
 
-/** Selector used when the caller does not pick one. Stored per domain. */
-export const DEFAULT_DKIM_SELECTOR = 'morrow';
+/**
+ * Selector used when the caller does not pick one, for NEW domains only.
+ * Stored per domain in `domains.dkim_selector`, so domains added before the
+ * Dino-Mail rename keep their existing selector and published DNS records.
+ */
+export const DEFAULT_DKIM_SELECTOR = 'dinomail';
 
 /** TTL for every record we create. Cloudflare accepts 3600 for all types. */
 export const DEFAULT_TTL = 3600;

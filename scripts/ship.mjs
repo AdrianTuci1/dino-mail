@@ -103,6 +103,8 @@ function shipVps({dryRun}) {
   }
 
   // Remote VPS: copy the app without build output/data, then rebuild there.
+  // The remote directory keeps its pre-rename name (`~/morrow`) so an existing
+  // VPS install is updated in place instead of starting a second, empty copy.
   const staging = path.join(root, '.ship');
   rmSync(staging, {recursive: true, force: true});
   mkdirSync(staging, {recursive: true});
@@ -143,7 +145,7 @@ function main() {
     run('pnpm', ['install'], {cwd: appDir});
   }
 
-  console.log(`\nMorrow — deploy target: ${target}${dryRun ? ' (dry run)' : ''}`);
+  console.log(`\nDino-Mail — deploy target: ${target}${dryRun ? ' (dry run)' : ''}`);
   if (target === 'worker') {
     buildClient();
     shipWorker({dryRun});

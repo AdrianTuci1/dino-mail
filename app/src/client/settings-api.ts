@@ -165,7 +165,7 @@ export interface SenderIdentity {
  * Window event fired after the sender identity is saved, so the app shell can
  * refresh the topbar avatar without a reload (same-origin, same tab).
  */
-export const IDENTITY_CHANGED_EVENT = 'morrow:identity-changed';
+export const IDENTITY_CHANGED_EVENT = 'dino-mail:identity-changed';
 
 export function notifyIdentityChanged(): void {
   if (typeof window === 'undefined') return;
