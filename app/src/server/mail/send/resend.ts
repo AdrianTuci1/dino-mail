@@ -132,6 +132,8 @@ export function findResendDomain(domains: ResendDomain[], name: string): ResendD
 export interface ResendAttachment {
   filename: string;
   content: string;
+  /** Explicit MIME type (`content_type`); Resend otherwise derives it from the filename. */
+  content_type?: string;
 }
 
 export interface ResendSendPayload {

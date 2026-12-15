@@ -1,5 +1,6 @@
 /**
- * iCalendar (RFC 5545) output for the calendar feed and booking confirmations.
+ * iCalendar (RFC 5545) output for the calendar feed, booking confirmations and
+ * iTIP invitation/cancellation mail (`buildInviteIcs`).
  *
  * Rules that matter to mail clients and tests:
  *   - CRLF line endings, lines folded at 75 octets,
@@ -13,11 +14,15 @@
  *   - timed events as UTC (`DTSTART:...Z`); all-day events as RFC 5545 DATE
  *     values, because a midnight-UTC stamp would render on the wrong day. The
  *     event's own IANA timezone decides which calendar date "all day" means.
+ *   - invitations add the iTIP pieces on top of the same VEVENT: `METHOD:REQUEST`
+ *     or `METHOD:CANCEL`, `ORGANIZER;CN=…`, one `ATTENDEE;…;RSVP=TRUE` per
+ *     recipient, `SEQUENCE`, and `STATUS:CANCELLED` on a cancellation. Feed and
+ *     booking exports stay `METHOD:PUBLISH` and emit none of those.
  *
  * Text is escaped per RFC 5545 (backslash, semicolon, comma, newline).
  */
 
-import type {FeedData, FeedSeries} from './store.js';
+import {readAttendees, type FeedData, type FeedSeries} from './store.js';
 import type {EventRow} from './schema.js';
 import {
   baseOccurrenceSpan,
@@ -189,6 +194,40 @@ interface VeventOptions {
   rdates?: IcsDateValue[];
   /** Master id, exported as X-MORROW-SERIES on expanded/detached VEVENTs. */
   seriesId?: string | null;
+  /** iTIP ORGANIZER for invitation mail (absent in the feed/booking exports). */
+  organizer?: {name: string | null; email: string};
+  /** iTIP ATTENDEE mailto addresses for invitation mail. */
+  attendees?: readonly string[];
+  /** iTIP SEQUENCE; emitted only when set (invitations), so feed output is unchanged. */
+  sequence?: number;
+  /** RFC 5545 STATUS; defaults to CONFIRMED (feed) so existing exports stay identical. */
+  status?: 'CONFIRMED' | 'CANCELLED';
+}
+
+/**
+ * One iCalendar parameter value: unquoted when it is safe `paramtext`, quoted
+ * (with DQUOTE folded to `'`, which is never valid inside a quoted-string) when
+ * it contains `,`, `;`, `:` or leading/trailing space.
+ */
+function icsParamValue(value: string): string {
+  const clean = value.replace(/[\r\n]+/g, ' ').replace(/"/g, "'");
+  return /[,;:]/.test(clean) || clean !== clean.trim() || clean.length === 0
+    ? `"${clean}"`
+    : clean;
+}
+
+/** `ORGANIZER;CN=<name>:mailto:<email>` — CN is omitted when the account has no name. */
+function organizerLine(organizer: {name: string | null; email: string}): string {
+  const email = organizer.email.trim().toLowerCase();
+  const name = (organizer.name ?? '').trim();
+  const cn = name.length > 0 ? `;CN=${icsParamValue(name)}` : '';
+  return `ORGANIZER${cn}:mailto:${email}`;
+}
+
+/** `ATTENDEE;CN=<email>;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:<email>`. */
+function attendeeLine(email: string): string {
+  const address = email.trim().toLowerCase();
+  return `ATTENDEE;CN=${icsParamValue(address)};ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:${address}`;
 }
 
 function veventLines(fields: VeventFields, options: VeventOptions): string[] {
@@ -211,12 +250,15 @@ function veventLines(fields: VeventFields, options: VeventOptions): string[] {
   lines.push(`SUMMARY:${escapeIcsText(fields.title)}`);
   if (fields.description) lines.push(`DESCRIPTION:${escapeIcsText(fields.description)}`);
   if (fields.location) lines.push(`LOCATION:${escapeIcsText(fields.location)}`);
+  if (options.organizer) lines.push(organizerLine(options.organizer));
+  for (const attendee of options.attendees ?? []) lines.push(attendeeLine(attendee));
   if (options.rrule) lines.push(`RRULE:${options.rrule}`);
   for (const value of options.exdates ?? []) lines.push(dateProperty('EXDATE', value));
   for (const value of options.rdates ?? []) lines.push(dateProperty('RDATE', value));
   lines.push(`CREATED:${icsUtc(options.createdAt)}`);
   lines.push(`LAST-MODIFIED:${icsUtc(options.lastModified)}`);
-  lines.push('STATUS:CONFIRMED');
+  if (options.sequence !== undefined) lines.push(`SEQUENCE:${options.sequence}`);
+  lines.push(`STATUS:${options.status ?? 'CONFIRMED'}`);
   if (options.seriesId) lines.push(`X-MORROW-SERIES:${options.seriesId}`);
   lines.push('END:VEVENT');
   return lines;
@@ -232,18 +274,26 @@ function occurrenceLines(occurrence: Occurrence): string[] {
   });
 }
 
-function calendarLines(name: string, eventLinesList: string[][]): string[] {
-  return [
+function calendarLines(
+  name: string,
+  eventLinesList: string[][],
+  method: 'PUBLISH' | 'REQUEST' | 'CANCEL' = 'PUBLISH',
+): string[] {
+  const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Morrow//Calendar//EN',
     'CALSCALE:GREGORIAN',
-    'METHOD:PUBLISH',
-    `X-WR-CALNAME:${escapeIcsText(name)}`,
-    `X-WR-TIMEZONE:${APP_TIMEZONE}`,
-    ...eventLinesList.flat(),
-    'END:VCALENDAR',
+    `METHOD:${method}`,
   ];
+  // Subscription feeds name the calendar and its display timezone; a single
+  // iTIP invitation/cancellation message does not need either.
+  if (method === 'PUBLISH') {
+    lines.push(`X-WR-CALNAME:${escapeIcsText(name)}`);
+    lines.push(`X-WR-TIMEZONE:${APP_TIMEZONE}`);
+  }
+  lines.push(...eventLinesList.flat(), 'END:VCALENDAR');
+  return lines;
 }
 
 /** Renders a complete iCalendar document with CRLF endings and folded lines. */
@@ -375,6 +425,82 @@ function occurrenceOfRow(row: EventRow): Occurrence {
 /** A one-event calendar, used for the booking confirmation download. */
 export function buildEventIcs(row: EventRow, calendarName = 'Morrow booking'): string {
   return render(calendarLines(calendarName, [occurrenceLines(occurrenceOfRow(row))]));
+}
+
+/** Everything the invitation builder needs from the acting account. */
+export interface InviteOrganizer {
+  /** Account display name for ORGANIZER;CN (omitted when null/empty). */
+  name: string | null;
+  /** Account email: ORGANIZER mailto address and the From of the email. */
+  email: string;
+}
+
+export interface InviteIcsOptions {
+  /** The event row as stored (UID/DTSTART/SUMMARY/.../SEQUENCE come from it). */
+  row: EventRow;
+  organizer: InviteOrganizer;
+  /**
+   * ATTENDEE addresses to publish. Defaults to the row's attendees; a CANCEL for
+   * a removed attendee passes just that recipient so the message is theirs.
+   */
+  attendees?: readonly string[];
+  /** iTIP method: REQUEST for an invite/update, CANCEL for a cancellation. */
+  method: 'REQUEST' | 'CANCEL';
+  /**
+   * SEQUENCE to publish. Defaults to the row's stored sequence; a delete has no
+   * new row to bump, so the route passes the last sequence + 1.
+   */
+  sequence?: number;
+}
+
+/**
+ * An iTIP invitation or cancellation document (RFC 5546):
+ *
+ * - `METHOD:REQUEST` on create/update, `METHOD:CANCEL` + `STATUS:CANCELLED` on
+ *   delete and for attendees removed by an edit;
+ * - the event's stable UID (the series/master UID, so a client updates the same
+ *   calendar entry instead of duplicating it) and its SEQUENCE;
+ * - UTC DTSTART/DTEND (all-day events as RFC 5545 DATE values), SUMMARY,
+ *   optional DESCRIPTION/LOCATION, RRULE/EXDATE/RDATE for a recurring series;
+ * - `ORGANIZER;CN=<account name>:mailto:<account email>` and one
+ *   `ATTENDEE;CN=<email>;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:<email>`
+ *   per recipient.
+ *
+ * Per-occurrence overrides/cancellations are not included in the invitation
+ * (the series master and its RRULE/EXDATE/RDATE are); see docs/calendar.md.
+ */
+export function buildInviteIcs(options: InviteIcsOptions): string {
+  const {row, organizer, method} = options;
+  const attendees = (options.attendees ?? readAttendees(row.attendees))
+    .map(email => email.trim().toLowerCase())
+    .filter(email => email.length > 0);
+  const masterAllDay = row.all_day === 1;
+  const parsedRrule = row.rrule ? parseRrule(row.rrule) : null;
+  const rrule = parsedRrule?.ok ? icsRrule(parsedRrule.rule) : null;
+  const exdates: IcsDateValue[] = [];
+  for (const key of readDateKeys(row.exdates)) {
+    const value = dateValueForKey(row, key, masterAllDay);
+    if (value) exdates.push(value);
+  }
+  const rdates: IcsDateValue[] = [];
+  for (const key of readDateKeys(row.rdates)) {
+    const value = dateValueForKey(row, key, masterAllDay);
+    if (value) rdates.push(value);
+  }
+  const now = Date.now();
+  const eventLines = veventLines(fieldsFromRow(row), {
+    uid: eventUid(row),
+    createdAt: row.created_at,
+    lastModified: now,
+    rrule,
+    exdates,
+    rdates,
+    organizer,
+    attendees,
+    sequence: options.sequence ?? row.sequence ?? 0,
+    status: method === 'CANCEL' ? 'CANCELLED' : 'CONFIRMED',
+  });
+  return render(calendarLines('', [eventLines], method));
 }
 
 /**

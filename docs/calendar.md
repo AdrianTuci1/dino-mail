@@ -3,7 +3,9 @@
 Real calendar events, recurrence and a public booking page, backed by the same
 SQLite file as mail and auth (`app/data/mail.db`, or `MAIL_DB_PATH`). The two
 client screens (`/calendar`, `/booking`) no longer render demo data. Everything
-is Node-only because it reads the local store (`node:sqlite`).
+is Node-only because it reads the local store (`node:sqlite`). Events can carry
+invitees and email real iTIP invitations (REQUEST/CANCEL with an `.ics`
+attachment) through the existing `sendMail` pipeline.
 
 ```
 server/calendar/
@@ -12,6 +14,7 @@ server/calendar/
   recurrence.ts   RRULE subset: parse/validate + occurrence expansion + overrides
   time.ts         IANA-zone helpers (UTC <-> wall clock, shared with the client)
   ics.ts          RFC 5545 output (CRLF, folding, occurrence UIDs, escaping)
+  invites.ts      iTIP REQUEST/CANCEL email through the mail send pipeline
   settings.ts     per-account booking timezone/slug (calendar_settings table)
   feed-token.ts   HMAC feed tokens for unauthenticated calendar subscriptions
   routes.ts       /api/calendar (session-guarded, token exception on the feed)
@@ -41,6 +44,8 @@ connection owner):
 | `rrule` | TEXT NULL | recurrence master; `NULL` for a single event |
 | `exdates` | TEXT NULL | JSON array of `YYYY-MM-DD` EXDATE keys removed from the series |
 | `rdates` | TEXT NULL | JSON array of `YYYY-MM-DD` RDATE keys added to the series |
+| `attendees` | TEXT NULL | JSON array of lower-case invitee emails; `NULL` = plain event |
+| `sequence` | INTEGER | iTIP SEQUENCE published with invitations; 0 on creation, +1 per invited edit |
 
 Index: `events(account_id, starts_at)`.
 
@@ -84,10 +89,12 @@ taking the booking routes down. The owner edits it from `/calendar` (see
 **Migrations are idempotent.** `schema.ts` creates the tables, then reads
 `PRAGMA table_info(events)` and runs `ALTER TABLE events ADD COLUMN …` only for
 columns an older build could be missing (`timezone`, then `rrule`, then
-`exdates`/`rdates`). `event_overrides` needs no column migration: it is a new
+`exdates`/`rdates`, then `attendees` and `sequence`). `event_overrides` needs no column migration: it is a new
 table, created with `CREATE TABLE IF NOT EXISTS` on the first start after the
 upgrade. An install created by the previous release keeps every row, gains the
-empty overrides table, and its existing events expand exactly as before.
+empty overrides table, and its existing events expand exactly as before: a
+legacy row reads as `attendees: []`, `sequence: 0` and never sends mail until an
+attendee is added.
 
 The instant is stored in UTC; `timezone` is the event's own IANA zone and is
 used for display, recurrence expansion and all-day date math, so an event never
@@ -249,9 +256,9 @@ gets `403`. `AUTH_DISABLED=1` resolves every request as owner.
 | Method | Path | Body / query | Result |
 | --- | --- | --- | --- |
 | GET | `/api/calendar/events?from&to` | optional ISO instants (default: now−365d … now+730d) | `{items: Occurrence[]}` |
-| POST | `/api/calendar/events` | `{title, startsAt, endsAt, description?, location?, timezone?, allDay?, rrule?, exdates?, rdates?}` | `201` + `Event` (the master, single-occurrence shape) |
-| PATCH | `/api/calendar/events/:id` | any subset of the POST body (`rrule: null` clears recurrence + exceptions) | `200` + `Event`, `404` unknown |
-| DELETE | `/api/calendar/events/:id` | — | `{ok: true}`, `404` unknown; deletes the series and its overrides |
+| POST | `/api/calendar/events` | `{title, startsAt, endsAt, description?, location?, timezone?, allDay?, rrule?, exdates?, rdates?, attendees?}` | `201` + `Event` (the master, single-occurrence shape) + `invites` when attendees were emailed |
+| PATCH | `/api/calendar/events/:id` | any subset of the POST body (`rrule: null` clears recurrence + exceptions; `attendees` replaces the list) | `200` + `Event` (+ `invites` when invitations were emailed), `404` unknown |
+| DELETE | `/api/calendar/events/:id` | — | `{ok: true}` (+ `invites` when a cancellation was emailed), `404` unknown; deletes the series and its overrides |
 | PUT | `/api/calendar/events/:id/occurrences/:occurrenceStart` | `{title?, description?, startsAt?, endsAt?, allDay?, timezone?, cancelled?}` (partial; `description: null` inherits, `''` clears) | `201` new / `200` updated + `Override`; `400 invalid_occurrence`/`invalid_occurrence_start`/`invalid_override_time`/`invalid_range`; `404` unknown event |
 | DELETE | `/api/calendar/events/:id/occurrences/:occurrenceStart` | — | `{ok: true, occurrenceStart}`, `404` unknown event or no override |
 | GET | `/api/calendar/settings` | — | `{accountId, bookingTimezone, bookingSlug, updatedAt}` |
@@ -290,6 +297,143 @@ path drops the whole override row, reverting title, time and cancellation
 together. The generated start of the occurrence and the 366-day move/duration
 bounds are described in the recurrence section.
 
+**Attendees and iTIP invitations.** An event can carry an invitee list; when it
+does, the server emails real iTIP invitations through the existing `sendMail`
+pipeline (Resend in production, `SEND_PROVIDER=local` Sent copies in dev; see
+`server/calendar/invites.ts`). `sendMail` is called with the acting account's
+identity (`{accountId, fromAddress: account.email}`), so the `From` and
+`ORGANIZER` are the signed-in account.
+
+- **Input / DTO.** `attendees` is an array of email strings (a single
+  comma/semicolon-separated string is also accepted). Addresses are trimmed,
+  lower-cased and deduped; malformed values are `400 invalid_attendees`, more
+  than **25** unique addresses is `400 invalid_attendees`, and `null`/`[]`
+  clears the list. `PATCH` replaces the whole list (it does not merge). Every
+  `Event`/`Occurrence` DTO returns `attendees: string[]` and `sequence: number`.
+- **Create with attendees.** One email to all invitees (To list): subject
+  `Invitation: <title>`, a short text body with
+  `When: <weekday, date, time–time (IANA zone)>`, organizer and
+  location/description/repeats when present, plus `invite.ics`
+  (`text/calendar`) with `METHOD:REQUEST` and `SEQUENCE:0`.
+- **Update (`PATCH`).** When an invitation field changes — title, description,
+  start/end, all-day, timezone, location, RRULE/EXDATE/RDATE or attendees — the
+  event's `sequence` is bumped by 1 and the server emails:
+  - a REQUEST (`invite.ics`, the new SEQUENCE) to the **current** invitee list
+    (remaining old invitees + newly added ones), and
+  - for every attendee **dropped** by the edit, a CANCEL (`cancel.ics`, same new
+    SEQUENCE, `METHOD:CANCEL`, `STATUS:CANCELLED`) addressed only to the removed
+    address.
+
+  Adding the first attendees to an existing event is an update (REQUEST,
+  `sequence` 0→1); clearing the list to `[]` sends only the CANCEL(s). A `PATCH`
+  that changes nothing emails nobody and leaves `sequence` alone.
+- **Delete (`DELETE /events/:id`).** One CANCEL to every current attendee
+  (`cancel.ics`, `METHOD:CANCEL`, `STATUS:CANCELLED`). The row is already gone,
+  so the published SEQUENCE is the last stored one + 1 — a client that saw the
+  final REQUEST would otherwise ignore the cancellation as stale. Deleting a
+  series master cancels the whole series.
+- **Plain events / booking.** No attendees means no email, no `invites` field on
+  the response, no SEQUENCE bump and the pre-invitation response shapes. Booking
+  still creates a plain event and returns its downloadable `.ics`; it emails
+  nothing.
+- **Best-effort.** The event write commits **before** any send and every delivery
+  is wrapped (`invites.ts`), so a provider failure never fails the write: it is
+  reported in the logs and as `invites: {sent, failed}` on the create/patch/delete
+  response. `sent`/`failed` count invitation/cancellation **emails** (one email
+  to three invitees is `sent: 1`). There is no retry queue/outbox.
+- **ICS document.** Same CRLF/folding/escaping helpers as the feed: the event's
+  stable UID (`<id>@morrow`), `SEQUENCE`, `DTSTART`/`DTEND` (UTC instants;
+  all-day events as `DTSTART;VALUE=DATE`/`DTEND;VALUE=DATE`), `SUMMARY`, optional
+  `DESCRIPTION`/`LOCATION`, `RRULE`/`EXDATE`/`RDATE` for a recurring series,
+  `ORGANIZER;CN=<account name>:mailto:<account email>` and one
+  `ATTENDEE;CN=<email>;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:<email>`
+  per recipient, `STATUS:CONFIRMED` (REQUEST) or `STATUS:CANCELLED` (CANCEL).
+  CANCEL keeps the event's UID/SUMMARY/DTSTART so clients match it. Email
+  subjects: `Invitation: <title>` (REQUEST) and `Cancelled: <title>` (CANCEL);
+  attachment names: `invite.ics` and `cancel.ics`, both `text/calendar`.
+- **Resend.** In production the account email is the `From` (it must be on a
+  Resend-verified domain); attachments are sent with an explicit `content_type`
+  (`text/calendar`) instead of relying on filename inference.
+
+Create request and response:
+
+```bash
+curl -s -X POST "$B/api/calendar/events" -H 'content-type: application/json' \
+  -d '{"title":"Intro call","description":"Discuss the Q1 plan","location":"Zoom","startsAt":"2026-12-25T09:00:00.000Z","endsAt":"2026-12-25T09:30:00.000Z","timezone":"Europe/Bucharest","attendees":["Adrian@Tuci.dev ","ana@acme.studio"]}'
+```
+
+```json
+{
+  "id": "24d38c52-1c7a-4cfa-9695-a0fa89367f05",
+  "uid": "24d38c52-1c7a-4cfa-9695-a0fa89367f05@morrow",
+  "title": "Intro call",
+  "description": "Discuss the Q1 plan",
+  "location": "Zoom",
+  "attendees": ["adrian@tuci.dev", "ana@acme.studio"],
+  "sequence": 0,
+  "invites": {"sent": 1, "failed": 0}
+}
+```
+
+The `invite.ics` attachment (unfolded here for readability; the wire document is
+CRLF with 75-octet folding):
+
+```
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Morrow//Calendar//EN
+CALSCALE:GREGORIAN
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:24d38c52-1c7a-4cfa-9695-a0fa89367f05@morrow
+DTSTAMP:20261215T190000Z
+DTSTART:20261225T090000Z
+DTEND:20261225T093000Z
+SUMMARY:Intro call
+DESCRIPTION:Discuss the Q1 plan
+LOCATION:Zoom
+ORGANIZER;CN=Adrian:mailto:adrian@tuci.dev
+ATTENDEE;CN=adrian@tuci.dev;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:adrian@tuci.dev
+ATTENDEE;CN=ana@acme.studio;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ana@acme.studio
+CREATED:20261215T190000Z
+LAST-MODIFIED:20261215T190000Z
+SEQUENCE:0
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR
+```
+
+A time/title `PATCH` resends the same shape as `Invitation: Intro call (moved)`
+with `SEQUENCE:1` and the new `DTSTART`/`SUMMARY`. `PATCH
+{"attendees":["adrian@tuci.dev","bogdan@example.com"]}` (SEQUENCE 2) emails a
+REQUEST to `adrian@tuci.dev` + `bogdan@example.com` and this CANCEL
+(`cancel.ics`, To: `ana@acme.studio` only):
+
+```
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Morrow//Calendar//EN
+CALSCALE:GREGORIAN
+METHOD:CANCEL
+BEGIN:VEVENT
+UID:24d38c52-1c7a-4cfa-9695-a0fa89367f05@morrow
+DTSTAMP:20261215T190100Z
+DTSTART:20261225T100000Z
+DTEND:20261225T103000Z
+SUMMARY:Intro call (moved)
+ORGANIZER;CN=Adrian:mailto:adrian@tuci.dev
+ATTENDEE;CN=ana@acme.studio;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ana@acme.studio
+CREATED:20261215T190000Z
+LAST-MODIFIED:20261215T190100Z
+SEQUENCE:2
+STATUS:CANCELLED
+END:VEVENT
+END:VCALENDAR
+```
+
+`DELETE /events/:id` then emails `Cancelled: Intro call (moved)` to the current
+invitees with `SEQUENCE:3` (last stored 2 + 1) and `cancel.ics`.
+
 **Settings.** `GET/PATCH /api/calendar/settings` read/write the account's public
 booking row (see the data model). `bookingTimezone` must be a valid IANA zone;
 `bookingSlug` is normalized to lower case and must match
@@ -314,6 +458,8 @@ the row, so moving the booking page to another zone/slug needs no redeploy.
   "rrule": "FREQ=WEEKLY;COUNT=4",
   "exdates": ["2026-12-17"],
   "rdates": [],
+  "attendees": ["team@example.com"],
+  "sequence": 1,
   "recurring": true,
   "occurrenceStart": "2026-12-17T09:00:00.000Z",
   "modified": false
@@ -359,7 +505,8 @@ effective (overridden) fields and `"modified": true`:
 `POST` response is the master row with `recurring: false` and the single-event
 UID — refresh the list to see the expanded series. `exdates`/`rdates` are the
 master's exception lists, repeated on every occurrence of that master so a
-client can render "skips" without another request.
+client can render "skips" without another request. `attendees`/`sequence` are
+likewise the master's values repeated on every occurrence.
 
 ### Feed — token or session
 
@@ -493,6 +640,12 @@ no extra endpoint and no storage of the document.
   matches the (possibly edited) master is skipped, so the feed never contains a
   `RECURRENCE-ID` the recurrence set does not have.
 
+The feed and booking exports are `METHOD:PUBLISH` and never carry
+`ORGANIZER`/`ATTENDEE`/`SEQUENCE` — those belong to the separate iTIP invitation
+documents (`buildInviteIcs`, `METHOD:REQUEST`/`CANCEL`; see **Attendees and iTIP
+invitations** above). Both share the same escaping/folding/all-day helpers in
+`ics.ts`.
+
 Sample for a `FREQ=WEEKLY;COUNT=4` series where occurrence 2 (2026-12-17) was
 retitled `Weekly sync (moved)` and moved +1h, and occurrence 3 (2026-12-24) was
 cancelled (`GET /api/calendar/feed.ics?from=2026-12-01T00:00:00Z&to=2027-01-10T00:00:00Z`,
@@ -557,10 +710,13 @@ SUMMARY:Quarterly planning workshop with the extended product\, design and
   returns **occurrences**, so a weekly event shows on every occurrence day,
 - places each occurrence on the day its own `timezone` says it happens on and
   shows its start time in that zone (a `↻` marker means it belongs to a series,
-  a `✎` marker means this instance carries a RECURRENCE-ID override),
+  a `✎` marker means this instance carries a RECURRENCE-ID override, and a
+  people marker means it has invitees — the tooltip adds `· N invitees`),
 - renders up to two occurrences per day plus `+N more` (deterministic colour
   tone per master id), marks today,
-- clicking a day (or **+ Event**) opens an inline form: title, **All day**
+- clicking a day (or **+ Event**) opens an inline form: title, an **Invitați**
+  input (comma-separated emails for the `attendees` field; validated client-side
+  with the same shape/cap as the API and sent only when non-empty), **All day**
   toggle (date-only inputs instead of `datetime-local`), start/end interpreted
   in the selected event timezone, a full **Repeats** editor — frequency
   (none/daily/weekly/monthly), **Every N** interval, a Monday-first **weekday
@@ -568,17 +724,24 @@ SUMMARY:Quarterly planning workshop with the extended product\, design and
   (`COUNT`) or *On a date* (`UNTIL=YYYYMMDD`) — plus a **Timezone** select and a
   live rule summary. The form POSTs UTC ISO (plus `allDay: true` when toggled)
   and the built `FREQ/INTERVAL/COUNT/UNTIL/BYDAY` rule; API errors show inline,
+  and a successful create shows a notice (`Event created. Invitation emailed to
+  N invitees.`), turning into a warning if the invitation email failed,
 - **clicking an event occurrence** opens a small occurrence editor (clicking the
-  day cell still opens the create form): title, start/end (`datetime-local`, or
-  date-only inputs for all-day), **Save occurrence**, **Reset occurrence** (only
-  when the instance is modified — sends `DELETE` to drop the override) and
-  **Cancel occurrence**. A series instance is saved with
+  day cell still opens the create form): title, **Invitați** (editable for a
+  single event — pre-filled from `attendees`, saving emails the update and a
+  cancellation for removed invitees; a read-only list for a series occurrence,
+  whose invitees live on the master), start/end (`datetime-local`, or date-only
+  inputs for all-day), **Save occurrence**, **Reset occurrence** (only when the
+  instance is modified — sends `DELETE` to drop the override) and **Cancel
+  occurrence**. A series instance is saved with
   `PUT /api/calendar/events/:id/occurrences/:occurrenceStart` (the stable
   `occurrenceStart` from the list, so a retimed instance keeps its identity) and
   the editor is marked **Modified** when the instance already has an override;
   a single (non-recurring) event is edited/deleted through
   `PATCH/DELETE /api/calendar/events/:id` instead. After a save/cancel the grid
-  and Upcoming refresh and a short confirmation line appears,
+  and Upcoming refresh and a short confirmation line appears, including what
+  was emailed (`Invitation update emailed…`, `Cancellation emailed…`) or that
+  the email failed,
 - **Subscribe** copies the tokenized feed URL from `/api/calendar/feed-token`
   (absolute when `APP_URL` is set, otherwise built from the current origin) with
   a short confirmation line,
@@ -588,11 +751,18 @@ SUMMARY:Quarterly planning workshop with the extended product\, design and
 - the **Upcoming** rail lists the next occurrences from `now` to `+90 days`,
   keyed by occurrence UID so repeated events do not collide, with a rule summary
   (`Week · every 2 weeks · TU TH · until 2027-03-31`) and a `✎ modified` marker
-  for overridden occurrences,
+  for overridden occurrences; events with invitees show an `Invitați: …` line
+  (first two addresses plus `+N`, full list in the tooltip),
 - a **Booking page → Owner settings** card below Upcoming reads
   `GET /api/calendar/settings` and PATCHes `bookingTimezone` + `bookingSlug`, so
   the owner changes the public page zone/slug from `/calendar`,
 - `‹ Today ›` move the visible month; Week/Day are still visual placeholders.
+
+Screenshots of the invitation UI (1440×900, headless Chrome, generated by
+`node scripts/calendar-ui-smoke.mjs`):
+[`calendar-invites.png`](screens/calendar-invites.png) — create form with the
+Invitați field filled; [`calendar-invites-sent.png`](screens/calendar-invites-sent.png)
+— the confirmation notice and the invitees in the Upcoming rail.
 
 `app/src/client/screens/Booking.tsx` — public page at `/booking`:
 
@@ -708,6 +878,49 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$B/api/calendar/events/$ID/occu
 curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$B/api/calendar/events/$ID/occurrences/2026-12-17T09:00:00.000Z"
 ```
 
+Attendees + invitation email. The two automated scripts start their own disposable
+server on free ports with `SEND_PROVIDER=local` (real sessions, no
+`AUTH_DISABLED`), parse the Sent raw MIME with postal-mime, and clean up their
+data directory. `calendar-invites-smoke.mjs` also pre-creates an old-schema
+`events` table before boot to exercise the `attendees`/`sequence` migrations, and
+drives a dead-SMTP provider to prove the write survives a failed send.
+`calendar-ui-smoke.mjs` needs a built client (`pnpm build`) and writes the two
+screenshots above.
+
+```bash
+cd app
+node scripts/calendar-invites-smoke.mjs   # API + Sent MIME + migration + failure + booking
+node scripts/calendar-ui-smoke.mjs        # headless Chrome: form, notices, editor, screenshots
+```
+
+Manual cURL against the disposable server above (with `ADMIN_EMAIL=adrian@tuci.dev`
+and `SEND_PROVIDER=local`; `AUTH_DISABLED=1` also resolves the default account for
+the organizer/From):
+
+```bash
+B=http://127.0.0.1:3403
+# create with invitees -> 201 {… attendees, sequence:0, invites:{sent:1,failed:0}}
+ID=$(curl -s -X POST "$B/api/calendar/events" -H 'content-type: application/json' \
+  -d '{"title":"Intro call","location":"Zoom","startsAt":"2026-12-25T09:00:00.000Z","endsAt":"2026-12-25T09:30:00.000Z","timezone":"Europe/Bucharest","attendees":["adrian@tuci.dev","ana@acme.studio"]}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+# Sent copy: subject "Invitation: Intro call", attachment invite.ics (text/calendar, METHOD:REQUEST)
+curl -s "$B/api/mail/list?folder=sent"
+# update time/title -> REQUEST with SEQUENCE 1
+curl -s -X PATCH "$B/api/calendar/events/$ID" -H 'content-type: application/json' \
+  -d '{"title":"Intro call (moved)","startsAt":"2026-12-25T10:00:00.000Z","endsAt":"2026-12-25T10:30:00.000Z"}'
+# remove ana, add bogdan -> REQUEST (SEQUENCE 2) to adrian+bogdan + CANCEL to ana only
+curl -s -X PATCH "$B/api/calendar/events/$ID" -H 'content-type: application/json' \
+  -d '{"attendees":["adrian@tuci.dev","bogdan@example.com"]}'
+# invalid / too many invitees -> 400 invalid_attendees (nothing stored, no mail)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B/api/calendar/events" -H 'content-type: application/json' \
+  -d '{"title":"Bad","startsAt":"2026-12-25T09:00:00.000Z","endsAt":"2026-12-25T09:30:00.000Z","attendees":["not-an-email"]}'
+# delete -> CANCEL to current invitees (SEQUENCE last+1)
+curl -s -X DELETE "$B/api/calendar/events/$ID"
+# plain event: no email, no invites field, sequence stays 0
+curl -s -X POST "$B/api/calendar/events" -H 'content-type: application/json' \
+  -d '{"title":"Plain","startsAt":"2026-12-25T09:00:00.000Z","endsAt":"2026-12-25T09:30:00.000Z"}'
+```
+
 To prove the token works **without any session**, run a real-auth instance
 (`AUTH_DISABLED` unset, fresh DB): `POST /api/setup`, create an event with the
 session cookie, `GET /api/calendar/feed-token`, then `GET
@@ -752,7 +965,8 @@ Clean up: kill the disposable servers and delete `data/test-rec*.db*` when done.
 - **Cancellations are exported as EXDATE, not METHOD:CANCEL**: the feed is one
   `METHOD:PUBLISH` calendar, so a cancelled instance is a line in the master's
   `EXDATE` rather than a separate iTIP cancel message (both are allowed by the
-  task; EXDATE has the widest client support). Overrides are also exported for
+  task; EXDATE has the widest client support). Invitation mail for a deleted
+  event/removed attendee does send `METHOD:CANCEL` (see above). Overrides are also exported for
   the whole series whenever the series appears in the feed window, not filtered
   to the window (needed so a client never renders a master-generated instance in
   place of an edited one).
@@ -772,9 +986,38 @@ Clean up: kill the disposable servers and delete `data/test-rec*.db*` when done.
   `X-WR-TIMEZONE` remains the app default (`Europe/Bucharest`) even when the
   booking timezone differs; timed VEVENTs are UTC instants, so clients render
   correctly regardless.
-- **No attendee mail**: booking stores the guest in the description and returns
-  a downloadable .ics, but nothing is emailed (no SMTP send wired, no
-  `ORGANIZER`/`ATTENDEE`/`METHOD:REQUEST`).
+- **Invitations are iTIP email only**: the subscribed feed and booking `.ics`
+  stay `METHOD:PUBLISH` without `ORGANIZER`/`ATTENDEE`, and booking still emails
+  the guest nothing. There is no iTIP `REPLY`/RSVP handling (`PARTSTAT` is always
+  `NEEDS-ACTION`; no accept/decline or counter-proposal), no per-recipient
+  delivery/bounce tracking (`invites` counts emails accepted by the send
+  pipeline), and no retry queue/outbox for a failed send.
+- **Series occurrences are not invited individually**: a series invitation
+  carries the master VEVENT with `RRULE`/`EXDATE`/`RDATE`, but per-occurrence
+  RECURRENCE-ID overrides and cancelled occurrences are not included in the
+  invite (the feed exports them; the invite does not). Editing/cancelling one
+  occurrence never emails invitees. Attendees are master-level: the occurrence
+  editor shows a series' invitees read-only and edits them only for single
+  events; series attendees are changed through `PATCH /api/calendar/events/:id`.
+  There are no per-occurrence attendees.
+- **One To list, no display names**: all invitees of one delivery share a single
+  `To` header (invitees see each other; there is no Bcc/individual-copy option)
+  and `CN` is the email address; the organizer `CN` is the account display name.
+- **Best-effort can lose a revision**: the write commits first and `sequence` is
+  bumped before the send, so a provider outage leaves the event saved and the
+  failed email un-retried; `invites.failed` (and the UI warning notice) is the
+  only signal. Removed attendees get a CANCEL only (no REQUEST); remaining and
+  newly added invitees get the REQUEST. Production delivery requires the acting
+  account's `From` address to be on a Resend-verified domain.
+- **Agent API writes do not invite**: `/api/agent/calendar/**`
+  (`server/agent/calendar.ts` + `server/agent/routes.ts`, outside this change's
+  write scope) still calls the store directly. It does not accept `attendees`,
+  does not bump `sequence`, and sends no REQUEST/CANCEL when an agent creates,
+  edits or deletes an event — so an agent edit of an attended event leaves
+  invitees un-notified, and an agent delete leaves their calendars stale (its
+  DTOs do include `attendees`/`sequence`). Wiring `invites.ts` into those routes
+  and accepting `attendees` in `parseEventCreate`/`parseEventPatch` is a
+  follow-up.
 - **Single tenant**: public bookings are written to the install's default
   account; there is no per-staff/round-robin booking.
 - **Partial edit UI**: the client can edit/create single events and

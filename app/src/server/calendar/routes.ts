@@ -29,6 +29,16 @@
  * when an override retimes it; overrides are stored in `event_overrides`. All-day events are
  * stored as date-only ranges (midnight to midnight in the event timezone) and
  * exported as RFC 5545 DATE values. Node-only (node:sqlite via the store).
+ *
+ * Invitations: `POST`/`PATCH` accept `attendees: string[]` (validated, lower-case,
+ * deduped, max 25). When an event has attendees, the server emails iTIP
+ * invitations through the existing `sendMail` pipeline (see invites.ts): a
+ * REQUEST with an `invite.ics` attachment on create and on every
+ * invitation-relevant edit (which also bumps `sequence`), a CANCEL with
+ * `cancel.ics` to attendees dropped by an edit and to all attendees on delete.
+ * Sending is best-effort: the write has already succeeded and errors only show
+ * up as `invites: {sent, failed}` on the response; a plain event (empty
+ * `attendees`) sends nothing and keeps the old response shape.
  */
 
 import {Hono} from 'hono';
@@ -40,6 +50,12 @@ import {can, isRole, requireRole, type AppVariables} from '../roles.js';
 import {calendarAccountId} from './account.js';
 import {feedPath, feedToken, resolveFeedToken} from './feed-token.js';
 import {buildCalendarFeed} from './ics.js';
+import {
+  sendCreateInvites,
+  sendDeleteInvites,
+  sendUpdateInvites,
+  type InviteSummary,
+} from './invites.js';
 import {
   MAX_EXCEPTION_DATES,
   allDayRange,
@@ -63,6 +79,7 @@ import {
   getEvent,
   getOverride,
   listOccurrences,
+  readAttendees,
   readCalendarFeed,
   toApiEvent,
   toApiOccurrence,
@@ -75,6 +92,7 @@ import {
   type EventPatch,
   type OccurrenceOverrideInput,
 } from './store.js';
+import type {EventRow} from './schema.js';
 import {
   APP_TIMEZONE,
   addDays,
@@ -93,6 +111,12 @@ const MAX_TITLE = 200;
 const MAX_DESCRIPTION = 4000;
 const MAX_LOCATION = 500;
 const MAX_TIMEZONE = 64;
+/** Most invitees one event may carry. */
+const MAX_ATTENDEES = 25;
+/** Raw input tokens accepted before validation (protects against huge payloads). */
+const MAX_ATTENDEE_TOKENS = 200;
+/** Practical address shape: one `@`, a dotted domain, no spaces or list separators. */
+const ATTENDEE_EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Default read window when the caller omits from/to: a year back, two ahead. */
@@ -185,6 +209,84 @@ function timezoneField(value: unknown): Field<string> {
 function allDayField(value: unknown): Field<boolean> {
   if (typeof value !== 'boolean') return fail('invalid_all_day', 'allDay must be a boolean.');
   return {ok: true, value};
+}
+
+/**
+ * Attendees input: an array of email strings, or one comma/semicolon separated
+ * string (the convenience form the create/edit UI sends after splitting). Every
+ * address is trimmed, lower-cased and deduped; malformed values are
+ * `400 invalid_attendees`, and more than 25 unique addresses is rejected too.
+ * `null` clears the list. An empty string / empty array / trailing comma (string
+ * form only) means "no attendees".
+ */
+function attendeesField(value: unknown): Field<string[]> {
+  if (value === null) return {ok: true, value: []};
+  let tokens: string[];
+  let strict = false;
+  if (typeof value === 'string') {
+    tokens = value.split(/[,;\n]/);
+  } else if (Array.isArray(value)) {
+    strict = true;
+    tokens = [];
+    for (const entry of value) {
+      if (typeof entry !== 'string') {
+        return fail('invalid_attendees', 'attendees must be a list of email addresses.');
+      }
+      tokens.push(entry);
+    }
+  } else {
+    return fail('invalid_attendees', 'attendees must be a list of email addresses.');
+  }
+  if (tokens.length > MAX_ATTENDEE_TOKENS) {
+    return fail('invalid_attendees', `attendees accepts at most ${MAX_ATTENDEES} email addresses.`);
+  }
+
+  const emails: string[] = [];
+  for (const token of tokens) {
+    const email = token.trim().toLowerCase();
+    if (email.length === 0) {
+      if (strict) {
+        return fail('invalid_attendees', 'attendees must not contain empty email addresses.');
+      }
+      continue; // tolerate a trailing comma / blank line in the string form
+    }
+    if (email.length > 320 || !ATTENDEE_EMAIL.test(email)) {
+      return fail('invalid_attendees', `"${token.trim()}" is not a valid email address.`);
+    }
+    if (!emails.includes(email)) emails.push(email);
+  }
+  if (emails.length > MAX_ATTENDEES) {
+    return fail('invalid_attendees', `attendees accepts at most ${MAX_ATTENDEES} email addresses.`);
+  }
+  return {ok: true, value: emails};
+}
+
+/** True when two stored attendee lists hold the same addresses (order-insensitive). */
+function sameAttendees(before: string | null, after: string | null): boolean {
+  const left = readAttendees(before).sort();
+  const right = readAttendees(after).sort();
+  return left.length === right.length && left.every((email, index) => email === right[index]);
+}
+
+/**
+ * True when an edit changed anything an invitation describes (or who is invited).
+ * The iTIP SEQUENCE is bumped and a REQUEST/CANCEL is sent only in that case, so
+ * a no-op PATCH never emails anyone. Attendee order alone is not a change.
+ */
+function inviteRelevantChanged(before: EventRow, after: EventRow): boolean {
+  return (
+    before.title !== after.title ||
+    before.description !== after.description ||
+    before.starts_at !== after.starts_at ||
+    before.ends_at !== after.ends_at ||
+    before.all_day !== after.all_day ||
+    before.timezone !== after.timezone ||
+    before.location !== after.location ||
+    before.rrule !== after.rrule ||
+    before.exdates !== after.exdates ||
+    before.rdates !== after.rdates ||
+    !sameAttendees(before.attendees, after.attendees)
+  );
 }
 
 /**
@@ -345,6 +447,7 @@ calendarRoutes.get('/events', requireRole('mailboxes.read'), c => {
 
 /** POST /api/calendar/events — create an event (or a recurring series). */
 calendarRoutes.post('/events', requireRole('mailboxes.write'), async c => {
+  const accountId = calendarAccountId(c);
   const body = await readJsonBody(c);
   if (!body) return c.json({error: 'invalid_json', message: 'Expected a JSON object.'}, 400);
 
@@ -405,9 +508,21 @@ calendarRoutes.post('/events', requireRole('mailboxes.write'), async c => {
     if (!rdates.ok) return bad(c, rdates);
     input.rdates = rdates.value;
   }
+  if (body.attendees !== undefined) {
+    const attendees = attendeesField(body.attendees);
+    if (!attendees.ok) return bad(c, attendees);
+    input.attendees = attendees.value;
+  }
 
-  const row = createEvent(calendarAccountId(c), input);
-  return c.json(toApiEvent(row), 201);
+  const row = createEvent(accountId, input);
+  // Best-effort: the event is already stored; invite failures only show in
+  // `invites` and the logs (see invites.ts).
+  const attendees = readAttendees(row.attendees);
+  let invites: InviteSummary | undefined;
+  if (attendees.length > 0) {
+    invites = await sendCreateInvites(accountId, row);
+  }
+  return c.json(invites ? {...toApiEvent(row), invites} : toApiEvent(row), 201);
 });
 
 /** PATCH /api/calendar/events/:id — change any subset of fields. */
@@ -455,6 +570,11 @@ calendarRoutes.patch('/events/:id', requireRole('mailboxes.write'), async c => {
     const allDay = allDayField(body.allDay);
     if (!allDay.ok) return bad(c, allDay);
     patch.allDay = allDay.value;
+  }
+  if (body.attendees !== undefined) {
+    const attendees = attendeesField(body.attendees);
+    if (!attendees.ok) return bad(c, attendees);
+    patch.attendees = attendees.value;
   }
   if (body.rrule !== undefined) {
     const rrule = rruleField(body.rrule);
@@ -510,7 +630,23 @@ calendarRoutes.patch('/events/:id', requireRole('mailboxes.write'), async c => {
   if (patch.rrule !== undefined) {
     clearOverrides(id);
   }
-  return c.json(toApiEvent(updated));
+
+  // Invitations: only an invitation-relevant change on an event that has (or
+  // gains) attendees bumps SEQUENCE and emails anyone. The second write is the
+  // post-edit row carrying the new sequence; `previousAttendees` decides who is
+  // still invited (REQUEST) and who was dropped (CANCEL).
+  const previousAttendees = readAttendees(existing.attendees);
+  let row = updated;
+  let invites: InviteSummary | undefined;
+  if (
+    inviteRelevantChanged(existing, updated) &&
+    (previousAttendees.length > 0 || readAttendees(updated.attendees).length > 0)
+  ) {
+    const bumped = updateEvent(accountId, id, {sequence: existing.sequence + 1});
+    if (bumped) row = bumped;
+    invites = await sendUpdateInvites(accountId, row, previousAttendees);
+  }
+  return c.json(invites ? {...toApiEvent(row), invites} : toApiEvent(row));
 });
 
 /**
@@ -754,10 +890,21 @@ calendarRoutes.delete(
 );
 
 /** DELETE /api/calendar/events/:id — deletes the event (and its series). */
-calendarRoutes.delete('/events/:id', requireRole('mailboxes.write'), c => {
-  const deleted = deleteEvent(calendarAccountId(c), c.req.param('id'));
+calendarRoutes.delete('/events/:id', requireRole('mailboxes.write'), async c => {
+  const accountId = calendarAccountId(c);
+  const id = c.req.param('id');
+  // Read the row first: after the delete its attendees/fields are needed for the
+  // best-effort CANCEL email (invites.ts).
+  const existing = getEvent(accountId, id);
+  if (!existing) return c.json({error: 'not_found'}, 404);
+  const deleted = deleteEvent(accountId, id);
   if (!deleted) return c.json({error: 'not_found'}, 404);
-  return c.json({ok: true});
+  const attendees = readAttendees(existing.attendees);
+  let invites: InviteSummary | undefined;
+  if (attendees.length > 0) {
+    invites = await sendDeleteInvites(accountId, existing);
+  }
+  return c.json(invites ? {ok: true, invites} : {ok: true});
 });
 
 /**

@@ -54,6 +54,10 @@ export interface ApiEvent {
   exdates: string[];
   /** RDATE dates (`YYYY-MM-DD` in the event timezone) added to the series. */
   rdates: string[];
+  /** Invitee emails (lower-case, deduped); empty for a plain event. */
+  attendees: string[];
+  /** iTIP SEQUENCE published with invitations; 0 until the first invited edit. */
+  sequence: number;
   /** True when this item came from expanding an RRULE (or an RDATE). */
   recurring: boolean;
   /**
@@ -95,6 +99,14 @@ export interface EventInput {
   /** Already validated `YYYY-MM-DD` keys (see recurrence.parseExceptionDate). */
   exdates?: string[] | null;
   rdates?: string[] | null;
+  /** Already validated, lower-case, deduped invitee emails (see routes.ts). */
+  attendees?: string[];
+  /**
+   * Internal: iTIP SEQUENCE. Only the calendar routes set this when an
+   * invitation-relevant edit bumps the event's revision; it is never accepted
+   * from a client request body.
+   */
+  sequence?: number;
 }
 
 /** Every field of EventInput is patchable. */
@@ -150,6 +162,8 @@ function apiBase(row: EventRow): Omit<ApiEvent, keyof ApiOccurrenceFields> {
     rrule: row.rrule,
     exdates: readDateKeys(row.exdates),
     rdates: readDateKeys(row.rdates),
+    attendees: readAttendees(row.attendees),
+    sequence: row.sequence ?? 0,
   };
 }
 
@@ -318,6 +332,40 @@ function serializeDateKeys(keys: string[] | null | undefined): string | null {
   return JSON.stringify([...new Set(keys)]);
 }
 
+/**
+ * Reads the stored `attendees` JSON column as a clean list: lower-case, trimmed,
+ * deduped. Tolerates a NULL column (every pre-invitations event) and a corrupt
+ * value (returns an empty list instead of failing the whole read).
+ */
+export function readAttendees(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== 'string') continue;
+    const email = entry.trim().toLowerCase();
+    if (email.length > 0) seen.add(email);
+  }
+  return [...seen];
+}
+
+/** JSON column form of a validated attendee list (NULL when empty). */
+function serializeAttendees(emails: string[] | null | undefined): string | null {
+  if (!emails || emails.length === 0) return null;
+  const seen = new Set<string>();
+  for (const entry of emails) {
+    const email = entry.trim().toLowerCase();
+    if (email.length > 0) seen.add(email);
+  }
+  return seen.size === 0 ? null : JSON.stringify([...seen]);
+}
+
 /** Inserts an event and returns the stored row. */
 export function createEvent(accountId: string, input: EventInput): EventRow {
   const row: EventRow = {
@@ -334,11 +382,13 @@ export function createEvent(accountId: string, input: EventInput): EventRow {
     rrule: input.rrule ?? null,
     exdates: serializeDateKeys(input.exdates),
     rdates: serializeDateKeys(input.rdates),
+    attendees: serializeAttendees(input.attendees),
+    sequence: input.sequence ?? 0,
   };
   db.prepare(
     `INSERT INTO events
-       (id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates, attendees, sequence)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.id,
     row.account_id,
@@ -353,6 +403,8 @@ export function createEvent(accountId: string, input: EventInput): EventRow {
     row.rrule,
     row.exdates,
     row.rdates,
+    row.attendees,
+    row.sequence,
   );
   return row;
 }
@@ -379,12 +431,15 @@ export function updateEvent(
     exdates:
       patch.exdates === undefined ? existing.exdates : serializeDateKeys(patch.exdates),
     rdates: patch.rdates === undefined ? existing.rdates : serializeDateKeys(patch.rdates),
+    attendees:
+      patch.attendees === undefined ? existing.attendees : serializeAttendees(patch.attendees),
+    sequence: patch.sequence ?? existing.sequence,
   };
   db.prepare(
     `UPDATE events
         SET title = ?, description = ?, starts_at = ?, ends_at = ?,
             all_day = ?, timezone = ?, location = ?, rrule = ?,
-            exdates = ?, rdates = ?
+            exdates = ?, rdates = ?, attendees = ?, sequence = ?
       WHERE account_id = ? AND id = ?`,
   ).run(
     next.title,
@@ -397,6 +452,8 @@ export function updateEvent(
     next.rrule,
     next.exdates,
     next.rdates,
+    next.attendees,
+    next.sequence,
     accountId,
     id,
   );

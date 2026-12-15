@@ -11,6 +11,10 @@
  * `exdates`/`rdates` hold JSON arrays of `YYYY-MM-DD` exception/extra dates
  * (RFC 5545 EXDATE/RDATE) applied when the master is expanded; `calendar_settings`
  * stores the per-account public-booking timezone and slug.
+ * `attendees` holds a JSON array of lower-case invitee emails (NULL when the
+ * event has none) and `sequence` is the iTIP SEQUENCE published with the event's
+ * invitations: it starts at 0 and is bumped by every invitation-relevant edit
+ * (see routes.ts/invites.ts), so a mail client can order REQUEST/CANCEL updates.
  * `event_overrides` holds detached single-occurrence edits (RFC 5545
  * RECURRENCE-ID): one row per (series master, original occurrence start) whose
  * columns replace the generated fields when set — `cancelled = 1` drops the
@@ -40,6 +44,8 @@ db.exec(`
     all_day INTEGER NOT NULL DEFAULT 0,
     timezone TEXT NOT NULL DEFAULT 'Europe/Bucharest',
     location TEXT,
+    attendees TEXT,
+    sequence INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS events_account_starts ON events(account_id, starts_at);
@@ -97,6 +103,16 @@ if (!columns.has('rdates')) {
   db.exec('ALTER TABLE events ADD COLUMN rdates TEXT');
 }
 
+// Invitees and the iTIP SEQUENCE that orders their updates. NULL attendees and
+// SEQUENCE 0 are exactly what an install created before invitations looks like,
+// so old rows keep behaving as plain events.
+if (!columns.has('attendees')) {
+  db.exec('ALTER TABLE events ADD COLUMN attendees TEXT');
+}
+if (!columns.has('sequence')) {
+  db.exec('ALTER TABLE events ADD COLUMN sequence INTEGER NOT NULL DEFAULT 0');
+}
+
 /** Raw row shape of the `events` table. */
 export interface EventRow {
   id: string;
@@ -114,11 +130,15 @@ export interface EventRow {
   exdates: string | null;
   /** JSON array of `YYYY-MM-DD` RDATE keys, or NULL. */
   rdates: string | null;
+  /** JSON array of lower-case invitee emails, or NULL when the event has none. */
+  attendees: string | null;
+  /** iTIP SEQUENCE: 0 on creation, +1 on every invitation-relevant update. */
+  sequence: number;
 }
 
 /** Column list reused by every SELECT so row ordering stays in one place. */
 export const EVENT_COLUMNS =
-  'id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates';
+  'id, account_id, title, description, starts_at, ends_at, all_day, timezone, location, created_at, rrule, exdates, rdates, attendees, sequence';
 
 /**
  * Raw row shape of `event_overrides`: a detached occurrence edit

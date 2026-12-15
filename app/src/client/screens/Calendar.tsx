@@ -1,5 +1,5 @@
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react';
-import {ChevronLeft, ChevronRight, Pencil, Plus, Repeat, Rss, X} from 'lucide-react';
+import {ChevronLeft, ChevronRight, Pencil, Plus, Repeat, Rss, Users, X} from 'lucide-react';
 import {
   APP_TIMEZONE,
   addDays,
@@ -26,6 +26,15 @@ import {
  * inline form that POSTs the new event and refreshes both the grid and the
  * "Upcoming" rail. All wall-clock times are Europe/Bucharest (see
  * server/calendar/time.ts, shared with the server).
+ *
+ * Invitations: the create form's "Invitați" field (comma-separated emails) and
+ * the single-event editor send `attendees`; the server emails iTIP invitations
+ * (REQUEST on create/edit, CANCEL on delete or removed invitees) through the
+ * mail pipeline and reports `invites: {sent, failed}` on the response. The UI
+ * shows that outcome as a notice; invitees are listed in the Upcoming rail, on
+ * the event tile (tooltip + icon) and in the occurrence editor. Series
+ * occurrences are single-instance overrides, so their invitees stay read-only
+ * there (attendees belong to the series master).
  */
 
 interface ApiEvent {
@@ -41,6 +50,10 @@ interface ApiEvent {
   timezone: string;
   location: string | null;
   createdAt: string;
+  /** Invitee emails (lower-case, deduped); empty for a plain event. */
+  attendees?: string[];
+  /** iTIP SEQUENCE published with invitations. */
+  sequence?: number;
   /** `FREQ=…;COUNT=…` for a series master, null for a single event. */
   rrule: string | null;
   /** True when the API expanded this item from an RRULE. */
@@ -68,6 +81,8 @@ type EndMode = 'count' | 'until';
 interface OccurrenceEditor {
   event: ApiEvent;
   title: string;
+  /** Comma-separated invitee emails; editable for single events only. */
+  invitees: string;
   /** `datetime-local` values in the event timezone (timed events). */
   startValue: string;
   endValue: string;
@@ -76,6 +91,97 @@ interface OccurrenceEditor {
   endDate: string;
   error: string | null;
   saving: boolean;
+}
+
+/** `invites` field the server adds to create/patch/delete responses. */
+interface InviteSummary {
+  sent: number;
+  failed: number;
+}
+
+type NoticeTone = 'ok' | 'warn';
+interface Notice {
+  text: string;
+  tone: NoticeTone;
+}
+
+/** Practical address shape the server enforces (see calendar/routes.ts). */
+const INVITEE_EMAIL = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
+/** Server cap on unique invitees per event. */
+const MAX_INVITEES = 25;
+
+/**
+ * Parses the comma/semicolon-separated "Invitați" field the same way the API
+ * does: trimmed, lower-cased, deduped, validated. Returns an error message
+ * instead of silently dropping a typo.
+ */
+function parseInvitees(value: string): {ok: true; emails: string[]} | {ok: false; error: string} {
+  const tokens = value
+    .split(/[,;\n]/)
+    .map(token => token.trim())
+    .filter(token => token.length > 0);
+  const emails: string[] = [];
+  for (const token of tokens) {
+    const email = token.toLowerCase();
+    if (email.length > 320 || !INVITEE_EMAIL.test(email)) {
+      return {ok: false, error: `"${token}" is not a valid email address.`};
+    }
+    if (!emails.includes(email)) emails.push(email);
+  }
+  if (emails.length > MAX_INVITEES) {
+    return {ok: false, error: `You can invite at most ${MAX_INVITEES} people.`};
+  }
+  return {ok: true, emails};
+}
+
+/** Invitees of an event, normalising older/partial API responses to `[]`. */
+function eventInvitees(event: ApiEvent): string[] {
+  return Array.isArray(event.attendees) ? event.attendees : [];
+}
+
+/** "2 invitees" / "1 invitee". */
+function peopleLabel(count: number): string {
+  return `${count} invitee${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * Builds the confirmation notice for a write: the plain outcome plus, when the
+ * server reported invitations, what was emailed (or that it failed). A failed
+ * invitation is a warning, never an error: the event itself was saved.
+ */
+function inviteNotice(
+  base: string,
+  invites: InviteSummary | undefined,
+  kind: 'created' | 'updated' | 'deleted',
+  attendeesCount: number,
+  removedCount = 0,
+): Notice {
+  if (!invites || (invites.sent === 0 && invites.failed === 0)) {
+    return {text: base, tone: 'ok'};
+  }
+  if (invites.failed > 0) {
+    const what = kind === 'deleted' ? 'cancellation' : 'invitation';
+    return {text: `${base} The ${what} email could not be sent.`, tone: 'warn'};
+  }
+  if (kind === 'created') {
+    return {text: `${base} Invitation emailed to ${peopleLabel(attendeesCount)}.`, tone: 'ok'};
+  }
+  if (kind === 'deleted') {
+    return {text: `${base} Cancellation emailed to ${peopleLabel(attendeesCount)}.`, tone: 'ok'};
+  }
+  if (removedCount > 0 && attendeesCount > 0) {
+    return {
+      text: `${base} Invitation update emailed to ${peopleLabel(attendeesCount)}; cancellation emailed to ${peopleLabel(removedCount)}.`,
+      tone: 'ok',
+    };
+  }
+  if (removedCount > 0) {
+    return {text: `${base} Cancellation emailed to ${peopleLabel(removedCount)}.`, tone: 'ok'};
+  }
+  return {
+    text: `${base} Invitation update emailed to ${peopleLabel(attendeesCount)}.`,
+    tone: 'ok',
+  };
 }
 
 /** Recurrence unit label for the interval row. */
@@ -269,13 +375,16 @@ export function CalendarScreen() {
   // Monday-first weekday indices for WEEKLY + BYDAY (empty = same weekday as DTSTART).
   const [weekdays, setWeekdays] = useState<number[]>([]);
   const [eventTimezone, setEventTimezone] = useState(APP_TIMEZONE);
+  // Comma-separated invitee emails for the event being created ("Invitați").
+  const [invitees, setInvitees] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   // Occurrence editor: clicking an event tile opens one occurrence (a series
   // instance is saved as a RECURRENCE-ID override; a single event is PATCHed).
   const [occurrence, setOccurrence] = useState<OccurrenceEditor | null>(null);
-  const [occurrenceNote, setOccurrenceNote] = useState<string | null>(null);
+  // One confirmation line for creates, edits, deletes and invitation outcomes.
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   // Tokenized feed URL for external calendar apps (Apple Calendar etc.).
   const [feedUrl, setFeedUrl] = useState<string | null>(null);
@@ -286,6 +395,14 @@ export function CalendarScreen() {
   const [settingsSlug, setSettingsSlug] = useState('adrian');
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsNote, setSettingsNote] = useState<string | null>(null);
+
+  /** Shows a confirmation and clears it after a while (without clobbering a newer one). */
+  function showNotice(text: string, tone: NoticeTone = 'ok', ms = 9000) {
+    setNotice({text, tone});
+    window.setTimeout(() => {
+      setNotice(current => (current && current.text === text ? null : current));
+    }, ms);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -378,6 +495,7 @@ export function CalendarScreen() {
     setOccurrence({
       event: selected,
       title: selected.title,
+      invitees: eventInvitees(selected).join(', '),
       startValue: wallTimeValue(startMs, selected.timezone),
       endValue: wallTimeValue(endMs, selected.timezone),
       startDate: dateKey(startMs, selected.timezone),
@@ -408,6 +526,10 @@ export function CalendarScreen() {
     const event = occurrence.event;
     let body: Record<string, unknown> | null = null;
     let method = event.recurring ? 'PUT' : 'PATCH';
+    // A single event edits its invitee list here; a series occurrence is only a
+    // RECURRENCE-ID override, so its invitees stay on the master (read-only).
+    let nextInvitees = eventInvitees(event);
+    let removedInvitees = 0;
 
     if (cancelInstance) {
       if (!event.recurring) method = 'DELETE';
@@ -452,6 +574,16 @@ export function CalendarScreen() {
           endsAt: new Date(endsAt).toISOString(),
         };
       }
+      if (!event.recurring) {
+        const parsedInvitees = parseInvitees(occurrence.invitees);
+        if (!parsedInvitees.ok) {
+          patchOccurrence({error: parsedInvitees.error});
+          return;
+        }
+        nextInvitees = parsedInvitees.emails;
+        removedInvitees = eventInvitees(event).filter(email => !nextInvitees.includes(email)).length;
+        body = {...body, attendees: nextInvitees};
+      }
     }
 
     patchOccurrence({saving: true, error: null});
@@ -462,7 +594,10 @@ export function CalendarScreen() {
         headers: body ? {'content-type': 'application/json'} : undefined,
         body: body ? JSON.stringify(body) : undefined,
       });
-      const payload = (await response.json().catch(() => ({}))) as {message?: string};
+      const payload = (await response.json().catch(() => ({}))) as {
+        message?: string;
+        invites?: InviteSummary;
+      };
       if (!response.ok) {
         patchOccurrence({
           saving: false,
@@ -470,17 +605,26 @@ export function CalendarScreen() {
         });
         return;
       }
+      const base = cancelInstance
+        ? event.recurring
+          ? 'Occurrence cancelled.'
+          : 'Event deleted.'
+        : event.recurring
+          ? 'Occurrence updated — only this instance changed.'
+          : 'Event updated.';
+      // Series occurrence overrides never email invitees (see server/calendar/invites.ts).
+      const outcome = cancelInstance
+        ? inviteNotice(
+            base,
+            payload.invites,
+            event.recurring ? 'updated' : 'deleted',
+            eventInvitees(event).length,
+          )
+        : event.recurring
+          ? {text: base, tone: 'ok' as NoticeTone}
+          : inviteNotice(base, payload.invites, 'updated', nextInvitees.length, removedInvitees);
       setOccurrence(null);
-      setOccurrenceNote(
-        cancelInstance
-          ? event.recurring
-            ? 'Occurrence cancelled.'
-            : 'Event deleted.'
-          : event.recurring
-            ? 'Occurrence updated — only this instance changed.'
-            : 'Event updated.',
-      );
-      window.setTimeout(() => setOccurrenceNote(null), 6000);
+      showNotice(outcome.text, outcome.tone);
       setVersion(current => current + 1);
     } catch {
       patchOccurrence({saving: false, error: 'Could not reach the calendar API.'});
@@ -507,8 +651,7 @@ export function CalendarScreen() {
         return;
       }
       setOccurrence(null);
-      setOccurrenceNote('Occurrence reset to the series default.');
-      window.setTimeout(() => setOccurrenceNote(null), 6000);
+      showNotice('Occurrence reset to the series default.');
       setVersion(current => current + 1);
     } catch {
       patchOccurrence({saving: false, error: 'Could not reach the calendar API.'});
@@ -612,6 +755,7 @@ export function CalendarScreen() {
   function openCreate(day: string) {
     setFormDay(day);
     setTitle('');
+    setInvitees('');
     setFormError(null);
     setAllDay(false);
     setStartDate(day);
@@ -759,6 +903,12 @@ export function CalendarScreen() {
     }
 
     const rrule = buildRrule();
+    const parsedInvitees = parseInvitees(invitees);
+    if (!parsedInvitees.ok) {
+      setFormError(parsedInvitees.error);
+      return;
+    }
+    const attendeeEmails = parsedInvitees.emails;
 
     setSaving(true);
     try {
@@ -773,14 +923,20 @@ export function CalendarScreen() {
           timezone: eventTimezone,
           ...(allDay ? {allDay: true} : {}),
           ...(rrule ? {rrule} : {}),
+          ...(attendeeEmails.length > 0 ? {attendees: attendeeEmails} : {}),
         }),
       });
+      const body = (await response.json().catch(() => ({}))) as {
+        message?: string;
+        invites?: InviteSummary;
+      };
       if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as {message?: string};
         setFormError(body.message ?? `Could not create the event (HTTP ${response.status}).`);
         return;
       }
       setFormDay(null);
+      const outcome = inviteNotice('Event created.', body.invites, 'created', attendeeEmails.length);
+      showNotice(outcome.text, outcome.tone);
       setVersion(current => current + 1);
     } catch {
       setFormError('Could not reach the calendar API.');
@@ -840,17 +996,19 @@ export function CalendarScreen() {
         {error ? (
           <div style={{fontSize: 11.5, color: 'var(--error)'}}>{error}</div>
         ) : null}
-        {occurrenceNote ? (
+        {notice ? (
           <div
+            role="status"
+            aria-live="polite"
             style={{
               fontSize: 11.5,
-              color: 'var(--ink2)',
+              color: notice.tone === 'warn' ? 'var(--error)' : 'var(--ink2)',
               background: 'var(--surface)',
-              border: '1px solid var(--line)',
+              border: `1px solid ${notice.tone === 'warn' ? 'var(--error)' : 'var(--line)'}`,
               borderRadius: 8,
               padding: '6px 9px',
             }}>
-            {occurrenceNote}
+            {notice.text}
           </div>
         ) : null}
         <div className="calgrid">
@@ -882,6 +1040,7 @@ export function CalendarScreen() {
                     const start = Date.parse(event.startsAt);
                     const time = event.allDay ? 'All day' : formatTime(start, event.timezone);
                     const repeat = recurrenceLabel(event);
+                    const inviteesOfEvent = eventInvitees(event);
                     return (
                       <div
                         className={`ev ${eventTone(event.id)}`}
@@ -892,7 +1051,7 @@ export function CalendarScreen() {
                         }}
                         title={`${time} ${event.title}${repeat ? ` · repeats ${repeat.toLowerCase()}` : ''}${
                           event.modified ? ' · modified occurrence' : ''
-                        } — click to edit`}
+                        }${inviteesOfEvent.length > 0 ? ` · ${peopleLabel(inviteesOfEvent.length)}` : ''} — click to edit`}
                         style={{
                           padding: '3px 5px',
                           cursor: 'pointer',
@@ -912,6 +1071,13 @@ export function CalendarScreen() {
                               style={{display: 'inline-flex', marginLeft: 3, verticalAlign: '-1px'}}
                               title="Modified occurrence">
                               <Pencil size={9} strokeWidth={2} aria-hidden />
+                            </span>
+                          ) : null}
+                          {inviteesOfEvent.length > 0 ? (
+                            <span
+                              style={{display: 'inline-flex', marginLeft: 3, verticalAlign: '-1px'}}
+                              title={`${peopleLabel(inviteesOfEvent.length)}: ${inviteesOfEvent.join(', ')}`}>
+                              <Users size={9} strokeWidth={2} aria-hidden />
                             </span>
                           ) : null}
                         </div>
@@ -948,6 +1114,7 @@ export function CalendarScreen() {
         ) : (
           upcoming.slice(0, 6).map(event => {
             const detail = describeRrule(event.rrule);
+            const inviteesOfEvent = eventInvitees(event);
             return (
               <div className="upcard" key={event.uid}>
                 <div className="t">
@@ -995,6 +1162,23 @@ export function CalendarScreen() {
                     : `${durationMinutes(Date.parse(event.startsAt), Date.parse(event.endsAt))} min`}{' '}
                   · {event.timezone}
                 </div>
+                {inviteesOfEvent.length > 0 ? (
+                  <div
+                    className="s"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      overflowWrap: 'anywhere',
+                    }}
+                    title={`Invitați: ${inviteesOfEvent.join(', ')}`}>
+                    <Users size={11} strokeWidth={1.7} aria-hidden style={{flexShrink: 0}} />
+                    <span>
+                      Invitați: {inviteesOfEvent.slice(0, 2).join(', ')}
+                      {inviteesOfEvent.length > 2 ? ` +${inviteesOfEvent.length - 2}` : ''}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             );
           })
@@ -1074,6 +1258,22 @@ export function CalendarScreen() {
               placeholder="Intro call with Ana"
               autoFocus
             />
+            <label style={LABEL} htmlFor="cal-invitees">
+              Invitați
+            </label>
+            <input
+              id="cal-invitees"
+              style={FIELD}
+              value={invitees}
+              onChange={event => setInvitees(event.target.value)}
+              placeholder="ana@acme.studio, adrian@tuci.dev"
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <div style={{fontSize: 10.5, color: 'var(--ink3)', marginTop: 5}}>
+              Comma-separated emails — each invitee gets an .ics invitation (METHOD:REQUEST) by
+              email. Leave empty for a plain event.
+            </div>
             <div style={{display: 'flex', alignItems: 'center', gap: 8, marginTop: 12}}>
               <input
                 id="cal-allday"
@@ -1357,6 +1557,46 @@ export function CalendarScreen() {
               placeholder="Intro call with Ana"
               autoFocus
             />
+            {occurrence.event.recurring ? (
+              eventInvitees(occurrence.event).length > 0 ? (
+                <>
+                  <div style={LABEL}>Invitați</div>
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--ink2)',
+                      border: '1px solid var(--line)',
+                      borderRadius: 8,
+                      padding: '7px 9px',
+                      overflowWrap: 'anywhere',
+                    }}>
+                    {eventInvitees(occurrence.event).join(', ')}
+                  </div>
+                  <div style={{fontSize: 10.5, color: 'var(--ink3)', marginTop: 5}}>
+                    Invitees belong to the whole series; occurrence overrides do not email them.
+                  </div>
+                </>
+              ) : null
+            ) : (
+              <>
+                <label style={LABEL} htmlFor="occ-invitees">
+                  Invitați
+                </label>
+                <input
+                  id="occ-invitees"
+                  style={FIELD}
+                  value={occurrence.invitees}
+                  onChange={event => patchOccurrence({invitees: event.target.value})}
+                  placeholder="ana@acme.studio, adrian@tuci.dev"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <div style={{fontSize: 10.5, color: 'var(--ink3)', marginTop: 5}}>
+                  Comma-separated emails. Saving emails updated invitations; removed invitees get
+                  a cancellation.
+                </div>
+              </>
+            )}
             {occurrence.event.allDay ? (
               <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8}}>
                 <div>

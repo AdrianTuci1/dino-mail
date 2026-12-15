@@ -171,6 +171,10 @@ async function sendViaResend(message: Outgoing, config: ResolvedSendConfig, acco
           attachments: message.attachments.map(attachment => ({
             filename: attachment.filename,
             content: attachment.contentBase64,
+            // Resend derives the type from the filename when omitted; send the
+            // normalized type so an invite.ics goes out as text/calendar, not a
+            // guess. The SMTP/local paths already carry mimeType (mime.ts).
+            content_type: attachment.mimeType,
           })),
         }
       : {}),
