@@ -46,13 +46,22 @@ type BrandingContext = Context<BrandingEnv>;
 
 export const brandingRoutes = new Hono<BrandingEnv>();
 
-/** Public origin for the avatar URL: APP_URL, else this request's origin. */
+/**
+ * Public origin for the avatar URL: APP_URL from the bindings, then
+ * process.env (the Node entry has no Hono bindings), then the reverse proxy's
+ * forwarded scheme + Host, and only then the request URL (which behind Caddy
+ * still says http:// even though the browser is on https).
+ */
 function appBaseUrl(c: BrandingContext): string {
-  const configured = typeof c.env?.APP_URL === 'string' && c.env.APP_URL.length > 0
-    ? c.env.APP_URL
-    : undefined;
-  const origin = configured ?? new URL(c.req.url).origin;
-  return origin.replace(/\/+$/, '');
+  const fromBinding = typeof c.env?.APP_URL === 'string' && c.env.APP_URL.length > 0 ? c.env.APP_URL : undefined;
+  const fromEnv = typeof process.env.APP_URL === 'string' && process.env.APP_URL.length > 0 ? process.env.APP_URL : undefined;
+  let origin = fromBinding ?? fromEnv;
+  if (!origin) {
+    const forwardedProto = c.req.header('x-forwarded-proto')?.split(',')[0]?.trim();
+    const host = c.req.header('x-forwarded-host')?.split(',')[0]?.trim() ?? c.req.header('host');
+    if (forwardedProto && host) origin = `${forwardedProto}://${host}`;
+  }
+  return (origin ?? new URL(c.req.url).origin).replace(/\/+$/, '');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

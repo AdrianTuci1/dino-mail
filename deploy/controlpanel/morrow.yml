@@ -107,8 +107,11 @@ services:
       replicas: 1
       placement: *placement-core
       restart_policy: *restart
+      # Host-mode published ports cannot overlap during a start-first roll: the
+      # new task would fail with "host-mode port already in use". A one-task
+      # stack therefore rolls stop-first (brief break during the image swap).
       update_config:
-        order: start-first
+        order: stop-first
 
   caddy:
     image: caddy:2
