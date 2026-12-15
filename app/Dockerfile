@@ -17,6 +17,8 @@ RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json tsconfig.server.json vite.config.ts index.html ./
 COPY src ./src
+# Static assets (brand mark, apple-touch-icon, …) are copied by Vite from public/.
+COPY public ./public
 RUN pnpm build
 
 FROM node:22-alpine AS runtime
