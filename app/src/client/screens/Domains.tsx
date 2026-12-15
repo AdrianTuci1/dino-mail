@@ -13,7 +13,10 @@
  */
 
 import {Fragment, useEffect, useState, type CSSProperties} from 'react';
-import {ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Plus, X} from 'lucide-react';
+import {ArrowRight, Check, ChevronDown, ChevronRight, CircleAlert, Copy, Plus} from 'lucide-react';
+import {Modal} from '../Modal';
+import {Quicklinks} from '../quicklinks';
+import {cloudflareDnsUrl as buildCloudflareDnsUrl} from '../quicklinks';
 
 interface DomainSummary {
   id: string;
@@ -44,6 +47,8 @@ interface DomainList {
   total: number;
   cloudflare_configured: boolean;
   cloudflare_account_id?: string | null;
+  /** Installation-wide zone id (CLOUDFLARE_ZONE_ID); fallback for legacy rows. */
+  cloudflare_zone_id?: string | null;
 }
 
 interface RecordsResponse {
@@ -127,6 +132,8 @@ const MONO: CSSProperties = {
   color: 'var(--ink2)',
 };
 
+const ROW: CSSProperties = {marginBottom: 10};
+
 /** Domain row columns: hostname, status, DKIM, records, actions, chevron. */
 const GRID = 'minmax(170px,1.5fr) 104px 88px minmax(100px,1fr) 150px 28px';
 
@@ -176,15 +183,17 @@ function noticeBadge(tone: Notice['tone']): {className: string; style?: CSSPrope
 export function DomainsScreen() {
   const [domains, setDomains] = useState<DomainSummary[]>([]);
   const [cfAccountId, setCfAccountId] = useState<string | null>(null);
+  const [cfZoneId, setCfZoneId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'verified' | 'pending'>('all');
 
-  const [adding, setAdding] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [hostname, setHostname] = useState('');
   const [zoneId, setZoneId] = useState('');
   const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -203,12 +212,14 @@ export function DomainsScreen() {
   // the server is the real gate.
   const canWrite = role === null || role === 'owner';
 
-  /** Deep link to the zone's DNS records page when both ids are known. */
+  /**
+   * Deep link to the zone's DNS records page. A row's own `zone_id` wins; when
+   * it is null (e.g. the production staticlabs.ro row, added before per-domain
+   * zone capture) the installation-wide `cloudflare_zone_id` from the API is
+   * used, exactly like the server-side apply step's `zoneForDomain`.
+   */
   function cloudflareDnsUrl(domain: DomainSummary): string {
-    const zone = domain.zone_id ?? null;
-    return cfAccountId && zone
-      ? `https://dash.cloudflare.com/${cfAccountId}/${zone}/dns/records`
-      : 'https://dash.cloudflare.com/';
+    return buildCloudflareDnsUrl(cfAccountId, domain.zone_id ?? cfZoneId);
   }
 
   useEffect(() => {
@@ -223,6 +234,7 @@ export function DomainsScreen() {
       if (listResult.ok) {
         setDomains(listResult.data.items);
         setCfAccountId(listResult.data.cloudflare_account_id ?? null);
+        setCfZoneId(listResult.data.cloudflare_zone_id ?? null);
         setLoadError(null);
       } else {
         setLoadError(listResult.message);
@@ -243,6 +255,7 @@ export function DomainsScreen() {
     setLoadError(null);
     setDomains(result.data.items);
     setCfAccountId(result.data.cloudflare_account_id ?? null);
+    setCfZoneId(result.data.cloudflare_zone_id ?? null);
     if (selectedId && !result.data.items.some(item => item.id === selectedId)) {
       setSelectedId(null);
     }
@@ -277,13 +290,44 @@ export function DomainsScreen() {
     if (!records[domain.id]) void loadRecords(domain.id);
   }
 
+  /** Opens the centered Add domain modal with a clean form. */
+  function openAdd(): void {
+    setHostname('');
+    setZoneId('');
+    setAddError(null);
+    setAddOpen(true);
+  }
+
+  function closeAdd(): void {
+    if (addBusy) return;
+    setAddOpen(false);
+    setAddError(null);
+  }
+
+  // `/admin/domains?add=1` (the Admin "Add domain" action) auto-opens the modal
+  // once the role is known. Strip the query so refresh stays on the list.
+  useEffect(() => {
+    if (loading) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('add') !== '1') return;
+    window.history.replaceState({}, '', '/admin/domains');
+    if (canWrite) {
+      openAdd();
+    } else {
+      setNotice({tone: 'warn', text: 'Only the owner can add domains.'});
+    }
+    // Only runs when loading finishes; `role` is what canWrite derives from.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, role]);
+
   async function addDomain(): Promise<void> {
     const name = hostname.trim();
     if (name.length === 0) {
-      setNotice({tone: 'warn', text: 'Enter the domain you want to receive mail for (e.g. example.com).'});
+      setAddError('Enter the domain you want to receive mail for (e.g. example.com).');
       return;
     }
     setAddBusy(true);
+    setAddError(null);
     setNotice(null);
     const result = await request<{domain: DomainSummary; records: DnsRecord[]}>('/api/domains', {
       method: 'POST',
@@ -295,12 +339,12 @@ export function DomainsScreen() {
     });
     setAddBusy(false);
     if (!result.ok) {
-      setNotice({tone: 'error', text: result.message});
+      setAddError(result.message);
       return;
     }
     setHostname('');
     setZoneId('');
-    setAdding(false);
+    setAddOpen(false);
     setDomains(current => [result.data.domain, ...current]);
     setSelectedId(result.data.domain.id);
     setExpandedId(result.data.domain.id);
@@ -407,28 +451,18 @@ export function DomainsScreen() {
 
   return (
     <div className="admin">
-      <div className="adminhead">
+      <div className="adminhead" style={{flexWrap: 'wrap', rowGap: 8}}>
         <h1>Domains</h1>
         <span className="count">{domains.length}</span>
         <div className="spacer" />
+        <Quicklinks cloudflareAccountId={cfAccountId} cloudflareZoneId={cfZoneId} />
         {canWrite ? (
           <button
             className="btn primary sm"
-            onClick={() => {
-              setAdding(current => !current);
-              setNotice(null);
-            }}>
-            {adding ? (
-              <>
-                <X size={14} strokeWidth={1.7} aria-hidden />
-                Close
-              </>
-            ) : (
-              <>
-                <Plus size={14} strokeWidth={1.7} aria-hidden />
-                Add domain
-              </>
-            )}
+            data-action="add-domain"
+            onClick={openAdd}>
+            <Plus size={14} strokeWidth={1.7} aria-hidden />
+            Add domain
           </button>
         ) : (
           <span className="badge">read only</span>
@@ -446,73 +480,6 @@ export function DomainsScreen() {
           </span>
         ))}
       </div>
-
-      {adding ? (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'flex-end',
-            gap: 10,
-            flexWrap: 'wrap',
-            margin: '0 26px 12px',
-            padding: '12px 14px',
-            border: '1px solid var(--line)',
-            borderRadius: 10,
-            background: 'var(--surface)',
-          }}>
-          <div style={{flex: '1 1 250px', minWidth: 190}}>
-            <label style={LABEL} htmlFor="domain-hostname">
-              Hostname
-            </label>
-            <input
-              id="domain-hostname"
-              style={FIELD}
-              value={hostname}
-              disabled={addBusy}
-              placeholder="example.com"
-              autoComplete="off"
-              onChange={event => setHostname(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter') void addDomain();
-              }}
-            />
-          </div>
-          <div style={{flex: '0 1 220px', minWidth: 170}}>
-            <label style={LABEL} htmlFor="domain-zone">
-              Cloudflare zone id (optional)
-            </label>
-            <input
-              id="domain-zone"
-              style={FIELD}
-              value={zoneId}
-              disabled={addBusy}
-              placeholder="or set CLOUDFLARE_ZONE_ID"
-              autoComplete="off"
-              onChange={event => setZoneId(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter') void addDomain();
-              }}
-            />
-          </div>
-          <button className="btn primary sm" disabled={addBusy} onClick={() => void addDomain()}>
-            {addBusy ? 'Adding…' : 'Add domain'}
-          </button>
-          <button
-            className="btn ghost sm"
-            disabled={addBusy}
-            onClick={() => {
-              setAdding(false);
-              setHostname('');
-              setZoneId('');
-            }}>
-            Cancel
-          </button>
-          <div style={{flexBasis: '100%', fontSize: 11, color: 'var(--ink3)', lineHeight: 1.5}}>
-            Adding a domain generates its RSA-2048 DKIM key pair on the server. The private key
-            never leaves the server.
-          </div>
-        </div>
-      ) : null}
 
       {notice && badge ? (
         <div style={{display: 'flex', alignItems: 'center', gap: 8, margin: '0 26px 12px'}}>
@@ -546,11 +513,28 @@ export function DomainsScreen() {
           {loading ? (
             <div style={{padding: 16, fontSize: 12, color: 'var(--ink3)'}}>Loading domains…</div>
           ) : filtered.length === 0 ? (
-            <div style={{padding: 18, fontSize: 12, color: 'var(--ink3)', lineHeight: 1.6}}>
-              {domains.length === 0
-                ? 'No domains yet. Add the domain you receive mail for; DinoMail generates the MX, SPF, DKIM and DMARC records and checks them for you.'
-                : 'No domains match this filter.'}
-            </div>
+            domains.length === 0 ? (
+              <div style={{padding: 18, fontSize: 12, color: 'var(--ink3)', lineHeight: 1.6}}>
+                <div>
+                  No domains yet. Add the domain you receive mail for; DinoMail generates the MX,
+                  SPF, DKIM and DMARC records and checks them for you.
+                </div>
+                {canWrite ? (
+                  <button
+                    className="btn primary sm"
+                    data-action="add-domain-empty"
+                    style={{marginTop: 10}}
+                    onClick={openAdd}>
+                    <Plus size={14} strokeWidth={1.7} aria-hidden />
+                    Add domain
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <div style={{padding: 18, fontSize: 12, color: 'var(--ink3)', lineHeight: 1.6}}>
+                No domains match this filter.
+              </div>
+            )
           ) : (
             filtered.map(domain => {
               const info = records[domain.id];
@@ -866,7 +850,9 @@ export function DomainsScreen() {
             </div>
             <div className="rowline">
               <span>Zone id</span>
-              <span>{selectedDomain.zone_id ?? 'env / manual'}</span>
+              <span style={{wordBreak: 'break-all', textAlign: 'right'}}>
+                {selectedDomain.zone_id ?? (cfZoneId ? `${cfZoneId} (env)` : 'manual')}
+              </span>
             </div>
             <div className="rowline">
               <span>Added</span>
@@ -879,26 +865,26 @@ export function DomainsScreen() {
             <div style={{display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap'}}>
               <button
                 className="btn secondary sm"
-                style={{flex: 1, justifyContent: 'center'}}
+                style={{flex: '1 1 112px', justifyContent: 'center', whiteSpace: 'nowrap'}}
                 disabled={!canWrite || busy !== null}
                 onClick={() => void applyDomain(selectedDomain.id)}>
                 {busy?.id === selectedDomain.id && busy.action === 'apply' ? 'Applying…' : 'Apply records'}
               </button>
               <button
                 className="btn secondary sm"
-                style={{flex: 1, justifyContent: 'center'}}
+                style={{flex: '1 1 100px', justifyContent: 'center', whiteSpace: 'nowrap'}}
                 disabled={!canWrite || busy !== null}
                 onClick={() => void verifyDomain(selectedDomain.id)}>
                 {busy?.id === selectedDomain.id && busy.action === 'verify' ? 'Checking…' : 'Check DNS'}
               </button>
               <a
                 className="btn secondary sm"
-                style={{flex: 1, justifyContent: 'center', textDecoration: 'none'}}
+                style={{flex: '1 1 100%', justifyContent: 'center', textDecoration: 'none', whiteSpace: 'nowrap'}}
                 href={cloudflareDnsUrl(selectedDomain)}
                 target="_blank"
                 rel="noreferrer"
                 title="Open this zone's DNS records in the Cloudflare dashboard">
-                Cloudflare ↗
+                Open Cloudflare ↗
               </a>
             </div>
             {canWrite ? (
@@ -934,6 +920,87 @@ export function DomainsScreen() {
           </aside>
         ) : null}
       </div>
+
+      {addOpen ? (
+        <Modal
+          name="add-domain"
+          title="Add domain"
+          subtitle="Onboard a domain this installation receives mail for."
+          size="sm"
+          busy={addBusy}
+          onClose={closeAdd}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn primary sm"
+                data-action="submit-add-domain"
+                disabled={addBusy || !canWrite}
+                onClick={() => void addDomain()}>
+                {addBusy ? 'Adding…' : 'Add domain'}
+              </button>
+              <div className="spacer" />
+              <button
+                type="button"
+                className="btn secondary sm"
+                disabled={addBusy}
+                onClick={closeAdd}>
+                Cancel
+              </button>
+            </>
+          }>
+          {!canWrite ? (
+            <div style={{fontSize: 12, color: 'var(--ink3)', marginBottom: 10, lineHeight: 1.5}}>
+              Only the owner can add domains. You can still inspect the domains below.
+            </div>
+          ) : null}
+          <div style={ROW}>
+            <label style={LABEL} htmlFor="domain-hostname">
+              Hostname
+            </label>
+            <input
+              id="domain-hostname"
+              autoFocus
+              style={FIELD}
+              value={hostname}
+              disabled={addBusy || !canWrite}
+              placeholder="example.com"
+              autoComplete="off"
+              onChange={event => setHostname(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') void addDomain();
+              }}
+            />
+          </div>
+          <div style={ROW}>
+            <label style={LABEL} htmlFor="domain-zone">
+              Cloudflare zone id (optional)
+            </label>
+            <input
+              id="domain-zone"
+              style={FIELD}
+              value={zoneId}
+              disabled={addBusy || !canWrite}
+              placeholder="or set CLOUDFLARE_ZONE_ID"
+              autoComplete="off"
+              onChange={event => setZoneId(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') void addDomain();
+              }}
+            />
+          </div>
+          <div className="tiny" style={{lineHeight: 1.55}}>
+            Adding a domain generates its RSA-2048 DKIM key pair on the server. The private key
+            never leaves the server. Leave the zone id empty to capture{' '}
+            <b style={{color: 'var(--ink2)'}}>CLOUDFLARE_ZONE_ID</b> at add time.
+          </div>
+          {addError ? (
+            <div style={{fontSize: 12, color: 'var(--error)', marginTop: 8, lineHeight: 1.5}}>
+              {addError}
+            </div>
+          ) : null}
+        </Modal>
+      ) : null}
     </div>
   );
 }

@@ -357,6 +357,58 @@ export interface ApiAccounts {
   canSwitch: boolean;
 }
 
+/**
+ * Window event fired after a screen other than the topbar switcher changes the
+ * acting account (Admin → Accounts "Switch"). The shell resets the folder/tag
+ * view and refreshes accounts + counts, exactly like the topbar switcher does.
+ */
+export const ACCOUNT_SWITCHED_EVENT = 'dino-mail:account-switched';
+
+/**
+ * Window event fired after a mailbox/account mutation that changes the set of
+ * rows the topbar switcher shows (create, disable, delete, rename). The shell
+ * re-reads GET /api/accounts so the switcher and its single-account hint never
+ * stay stale after an admin action.
+ */
+export const ACCOUNTS_CHANGED_EVENT = 'dino-mail:accounts-changed';
+
+/** Tells the shell to refresh the topbar switcher's account list + counts. */
+export function notifyAccountsChanged(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(ACCOUNTS_CHANGED_EVENT));
+}
+
+/** GET /api/domains fields the quicklinks need (never a token). */
+export interface DomainQuicklinkInfo {
+  cloudflare_configured: boolean;
+  /** Installation-wide account id from CLOUDFLARE_ACCOUNT_ID, or null. */
+  cloudflare_account_id: string | null;
+  /** Installation-wide zone id from CLOUDFLARE_ZONE_ID, or null. */
+  cloudflare_zone_id: string | null;
+}
+
+/**
+ * Reads only the Cloudflare ids from GET /api/domains so the Admin quicklinks can
+ * deep-link the exact zone DNS page. Returns null when the call fails (e.g. the
+ * role cannot read domains) — callers fall back to the generic dashboard link.
+ */
+export async function fetchDomainQuicklinks(): Promise<DomainQuicklinkInfo | null> {
+  try {
+    const response = await fetch('/api/domains');
+    if (!response.ok) return null;
+    const body = (await response.json()) as Partial<DomainQuicklinkInfo>;
+    return {
+      cloudflare_configured: body.cloudflare_configured === true,
+      cloudflare_account_id:
+        typeof body.cloudflare_account_id === 'string' ? body.cloudflare_account_id : null,
+      cloudflare_zone_id:
+        typeof body.cloudflare_zone_id === 'string' ? body.cloudflare_zone_id : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Accounts visible to this session (owner/admin: all, member: own + shared). */
 export async function fetchAccounts(): Promise<ApiAccounts | null> {
   try {
@@ -836,35 +888,33 @@ export async function revokeAppPassword(id: string): Promise<boolean> {
 export interface AccountLinkResult {
   id: string;
   email: string;
-  token: string;
-  expiresAt: number;
+  /** Debug-only token; the UI uses inviteUrl / resetUrl. */
+  token?: string;
+  /** ISO timestamp (24h TTL). */
+  expiresAt?: string;
   inviteUrl?: string;
   resetUrl?: string;
-  hasPassword: boolean;
+  /** True only when the configured outbound provider accepted the email. */
+  emailSent?: boolean;
+  /** Provider that accepted it (`resend` / `smtp`), null when nothing was sent. */
+  emailProvider?: 'resend' | 'smtp' | null;
+  hasPassword?: boolean;
 }
 
-export async function inviteAccount(accountId: string): Promise<AccountLinkResult | null> {
-  try {
-    const response = await fetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/invite`, {
-      method: 'POST',
-      headers: {'content-type': 'application/json'},
-      body: '{}',
-    });
-    return response.ok ? ((await response.json()) as AccountLinkResult) : null;
-  } catch {
-    return null;
-  }
+function postAccountLink(path: string): Promise<ApiResult<AccountLinkResult>> {
+  return jsonRequest<AccountLinkResult>(path, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: '{}',
+  });
 }
 
-export async function resetAccountPassword(accountId: string): Promise<AccountLinkResult | null> {
-  try {
-    const response = await fetch(`/api/admin/accounts/${encodeURIComponent(accountId)}/password-reset`, {
-      method: 'POST',
-      headers: {'content-type': 'application/json'},
-      body: '{}',
-    });
-    return response.ok ? ((await response.json()) as AccountLinkResult) : null;
-  } catch {
-    return null;
-  }
+/** POST /api/admin/accounts/:id/invite — create + optionally email a one-time invite link. */
+export function inviteAccount(accountId: string): Promise<ApiResult<AccountLinkResult>> {
+  return postAccountLink(`/api/admin/accounts/${encodeURIComponent(accountId)}/invite`);
+}
+
+/** POST /api/admin/accounts/:id/password-reset — create + optionally email a reset link. */
+export function resetAccountPassword(accountId: string): Promise<ApiResult<AccountLinkResult>> {
+  return postAccountLink(`/api/admin/accounts/${encodeURIComponent(accountId)}/password-reset`);
 }

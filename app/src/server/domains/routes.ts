@@ -119,12 +119,17 @@ function applyDetail(outcome: ApplyOutcome): string {
 domainsRoutes.get('/api/domains', requireRole('domains.read'), c => {
   const items = listDomains().map(domainPayload);
   const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID ?? '').trim();
+  const zoneId = envZoneId();
   return c.json({
     items,
     total: items.length,
-    cloudflare_configured: canApply({zone_id: envZoneId()}),
+    cloudflare_configured: canApply({zone_id: zoneId}),
     // Optional, only used to deep-link the Cloudflare DNS page for the zone.
+    // The installation-wide ids (never a token) are the fallback for domains
+    // whose row predates per-domain zone capture, e.g. staticlabs.ro on the
+    // live install whose zone_id is null while CLOUDFLARE_ZONE_ID is set.
     cloudflare_account_id: accountId.length > 0 ? accountId : null,
+    cloudflare_zone_id: zoneId,
   });
 });
 

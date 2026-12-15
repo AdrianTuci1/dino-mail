@@ -29,8 +29,13 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   submissions, notification email to any account/alias/external recipient with
   **Reply-To = visitor**, and **Admin → Forms** to manage forms, read
   submissions and reply by email (embed snippet included).
-- **Admin** — mailboxes, accounts, domains (MX/SPF/DKIM/DMARC), sending provider
-  (local / Resend / SMTP relay), app passwords, forms, audit of agent tokens.
+- **Admin** — compact Mailboxes hub with headline quicklinks (exact Cloudflare
+  zone DNS page, Resend domains, Resend API keys) and centered overlay menus for
+  **Sending** (local / Resend / SMTP relay), **App passwords**, **Aliases**,
+  **Add domain** and **New mailbox**. Accounts can reset any password (including
+  their own) with an emailed one-time link shown in a result popup, switch the
+  acting mailbox (topbar or Admin → Accounts) and see which mailbox is current;
+  domains cover MX/SPF/DKIM/DMARC; forms and agent-token audit live alongside.
 - **Agents** — docs and scoped bearer tokens for `/api/agent`, plus a stdio
   **MCP server** (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
 - **Storage adapters** — attachments in SQLite (VPS + Worker), `fs` or R2;
@@ -46,7 +51,10 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [sender identity](docs/screens/settings-identity.png) ·
 [forms](docs/screens/forms.png) ·
 [form submission + reply](docs/screens/forms-submission.png) ·
-[admin](docs/screens/admin.png) · [command palette](docs/screens/palette.png) ·
+[admin](docs/screens/admin.png) · [admin sending modal](docs/screens/admin-sending.png) ·
+[domains](docs/screens/domains.png) · [accounts](docs/screens/accounts.png) ·
+[password reset result](docs/screens/accounts-reset.png) ·
+[command palette](docs/screens/palette.png) ·
 [categories](docs/screens/categories.png) · [agent access](docs/screens/agent-access.png).
 
 ---

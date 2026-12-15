@@ -19,6 +19,8 @@ import {SettingsScreen} from './screens/Settings';
 import {AccountsAdminScreen} from './screens/AccountsAdmin';
 import {navigate, screenFromPath, usePathname, type Screen} from './router';
 import {
+  ACCOUNT_SWITCHED_EVENT,
+  ACCOUNTS_CHANGED_EVENT,
   fetchAccounts,
   fetchFolders,
   fetchMailTags,
@@ -147,6 +149,16 @@ export function App() {
     let cancelled = false;
 
     async function checkSession() {
+      // A shared invite/reset link always wins over an existing session: the
+      // recipient may already be signed in in this browser (an admin opening
+      // the reset link for their own account), and the link must still be
+      // redeemable instead of dropping them into the mailbox. LoginScreen reads
+      // ?invite= / ?reset= itself; after redeeming it clears the query.
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('reset') || params.get('invite')) {
+        setAuth({status: 'anonymous', mode: 'login'});
+        return;
+      }
       const me = await fetchMe();
       if (cancelled) return;
       if (me.ok) {
@@ -299,7 +311,9 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
 
   useEffect(() => {
     void refreshAccounts();
-  }, [refreshAccounts, mailVersion]);
+    // `path` is included so a switch performed from Admin → Accounts (which
+    // navigates to /mail) always re-reads the acting account for the topbar.
+  }, [refreshAccounts, mailVersion, path]);
 
   /** Refresh the topbar avatar from the acting account's identity. */
   const refreshAvatar = useCallback(async () => {
@@ -362,6 +376,35 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
     void refreshTags();
     void refreshAccounts();
   }, [refreshFolders, refreshTags, refreshAccounts]);
+
+  // Admin → Accounts "Switch" changes the acting account through the same
+  // endpoint as the topbar switcher, then navigates to /mail. Mirror the
+  // topbar's state reset here so the inbox, categories and counts match the
+  // newly selected mailbox immediately.
+  useEffect(() => {
+    function onAccountSwitched(): void {
+      setFolder('inbox');
+      setCategory(null);
+      setMailTags(null);
+      setMailVersion(value => value + 1);
+      void refreshFolders();
+      void refreshTags();
+      void refreshAccounts();
+    }
+    window.addEventListener(ACCOUNT_SWITCHED_EVENT, onAccountSwitched);
+    return () => window.removeEventListener(ACCOUNT_SWITCHED_EVENT, onAccountSwitched);
+  }, [refreshAccounts, refreshFolders, refreshTags]);
+
+  // Admin → Mailboxes / Accounts mutations (create, disable, delete) change the
+  // account list the topbar switcher renders. Re-read it immediately instead of
+  // waiting for the next mail action.
+  useEffect(() => {
+    function onAccountsChanged(): void {
+      void refreshAccounts();
+    }
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, onAccountsChanged);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, onAccountsChanged);
+  }, [refreshAccounts]);
 
   /** Opens the palette fresh (empty query, first row selected). */
   function openPalette(): void {
@@ -606,6 +649,10 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
       }
       // While the palette is open its input owns arrows/Enter/Escape.
       if (paletteOpen) return;
+      // A centered admin modal owns the keyboard while open: its own Escape
+      // handler closes it, and single-key navigation (m/c/b/a, /) must not
+      // navigate away underneath it.
+      if (document.querySelector('.overlay.centered.on')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       if (event.key === 'm') navigate('/mail');
@@ -747,7 +794,12 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                 event.stopPropagation();
                 setMenuOpen(false);
                 setSwitchError(null);
-                setSwitcherOpen(open => !open);
+                setSwitcherOpen(open => {
+                  // Open with a fresh list: an account may have been added or
+                  // disabled from Admin (or another tab) since the last read.
+                  if (!open) void refreshAccounts();
+                  return !open;
+                });
               }}>
               <b>{topbarEmail}</b>
               {currentAccount && currentAccount.counts.unread > 0 ? (
@@ -848,6 +900,49 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                     </button>
                   );
                 })}
+                {accounts.items.length === 1 ? (
+                  adminAllowed ? (
+                    <button
+                      type="button"
+                      data-hint="single-mailbox"
+                      title="Open Admin → Mailboxes"
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        navigate('/admin');
+                      }}
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        textAlign: 'left',
+                        marginTop: 4,
+                        padding: '7px 8px',
+                        borderRadius: 8,
+                        border: '1px solid var(--line2)',
+                        background: '#FAFAFB',
+                        fontSize: 10.5,
+                        color: 'var(--ink2)',
+                        lineHeight: 1.45,
+                        cursor: 'pointer',
+                      }}>
+                      Only one mailbox — add another in Admin → Mailboxes
+                    </button>
+                  ) : (
+                    <div
+                      data-hint="single-mailbox"
+                      style={{
+                        marginTop: 4,
+                        padding: '7px 8px',
+                        borderRadius: 8,
+                        border: '1px solid var(--line2)',
+                        background: '#FAFAFB',
+                        fontSize: 10.5,
+                        color: 'var(--ink2)',
+                        lineHeight: 1.45,
+                      }}>
+                      Only one mailbox — add another in Admin → Mailboxes
+                    </div>
+                  )
+                ) : null}
                 {!accounts.canSwitch ? (
                   <div style={{padding: '4px 8px', fontSize: 10.5, color: 'var(--ink3)'}}>
                     Your role only sees its own mailbox.

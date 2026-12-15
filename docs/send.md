@@ -39,7 +39,12 @@ characters) and the SMTP URL with its password replaced by `****`.
 
 ## Configure in the UI
 
-Open `/admin` and scroll to **Sending**.
+Open `/admin` and click **Sending** in the header. Sending is a wide centered
+overlay (all controls below, the DNS records panel and the Resend links live
+inside it); the Admin root itself stays compact with quicklinks, action buttons
+and the Mailboxes list/drawer. **Resend domains** and **Resend API keys** are
+also one click away in the **Quicklinks** row on the Admin root and the Domains
+header.
 
 1. Pick the provider.
 2. Fill in the from address (`you@example.com`).
@@ -243,10 +248,13 @@ Resend lets a key be restricted to **sending only**. A send-only key is enough
 for outbound mail (the From address and account signature/logo are applied to
 what Resend sends) but **Verify**, **Create DNS records** and the Resend domains
 list need a key with domain access — create a full-access key in Resend → API
-Keys and save it in Admin → Sending (the key is masked, never returned raw). The
-Sending screen links to `resend.com/domains` and to each domain so you land on
-the exact Resend page; for Cloudflare, each domain under Admin → Domains has
-**Open Cloudflare ↗** to its DNS records page.
+Keys and save it in the **Admin → Sending** overlay (the key is masked, never
+returned raw). The Sending overlay has **Quicklinks** for Resend domains / API
+keys and links to `resend.com/domains` and to each domain so you land on the
+exact Resend page; for Cloudflare, the **Cloudflare DNS** quicklink on the Admin
+root and Domains header opens the exact zone DNS page (`CLOUDFLARE_ACCOUNT_ID` +
+`CLOUDFLARE_ZONE_ID`, or the domain's own zone id), and each domain under Admin
+→ Domains also has **Open Cloudflare ↗**.
 
 ## Resend setup
 

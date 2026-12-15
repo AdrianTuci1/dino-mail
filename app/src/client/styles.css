@@ -208,8 +208,9 @@ input{font:inherit}
 .badge.info{background:#E6F1FC;color:#005EAE}
 .drawer{border:1px solid var(--line);border-radius:var(--radius);padding:14px;background:var(--surface)}
 .drawer h3{font-size:13px;margin:0 0 3px}
-.rowline{display:flex;justify-content:space-between;font-size:12px;padding:6px 0;border-bottom:1px solid var(--line2)}
-.rowline span:last-child{color:var(--ink3)}
+.rowline{display:flex;justify-content:space-between;gap:12px;font-size:12px;padding:6px 0;border-bottom:1px solid var(--line2)}
+.rowline span:first-child{flex:none;white-space:nowrap}
+.rowline span:last-child{color:var(--ink3);text-align:right;min-width:0;overflow-wrap:anywhere}
 
 /* ---------- command palette ---------- */
 .palette-overlay{position:fixed;inset:0;background:rgba(20,20,20,.28);z-index:80;display:flex;align-items:flex-start;justify-content:center;padding:14vh 16px 16px}
@@ -280,4 +281,48 @@ input{font:inherit}
 .form-snippet{width:100%;min-height:250px;border:1px solid var(--line);border-radius:8px;padding:8px 9px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.55;color:var(--ink2);background:#FAFAFB;resize:vertical;outline:none;white-space:pre-wrap;overflow-wrap:anywhere}
 @media (max-width:1200px){
   .forms-roster{grid-template-columns:1fr}
+}
+
+/* ---------- centered modal system (admin overlays) ---------- */
+/* Sits on the shared `.overlay` backdrop but centers the card; the compose
+   dialog and calendar editors keep using their bottom-right `.composer`/panel. */
+.overlay.centered{align-items:center;justify-content:center;padding:24px;z-index:70}
+.modal-card{width:min(640px,100%);max-height:min(88vh,900px);background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.24);display:flex;flex-direction:column;overflow:hidden}
+.modal-card.sm{width:min(480px,100%)}
+.modal-card.md{width:min(640px,100%)}
+.modal-card.lg{width:min(820px,100%)}
+.modal-card.xl{width:min(1040px,100%)}
+.modal-head{display:flex;align-items:flex-start;gap:12px;padding:15px 18px;border-bottom:1px solid var(--line);flex:none}
+.modal-head-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.modal-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.modal-head h2{font-size:16px;font-weight:750;letter-spacing:-.02em;margin:0;line-height:1.25}
+.modal-badges{display:inline-flex;align-items:center;gap:6px}
+.modal-sub{font-size:11.5px;color:var(--ink3);line-height:1.45}
+.modal-close{width:30px;height:30px;border-radius:8px;border:1px solid var(--line);display:grid;place-items:center;color:var(--ink2);flex:none;background:var(--surface)}
+.modal-close:hover{background:#F6F6F8;color:var(--ink)}
+.modal-body{padding:16px 18px;overflow:auto;min-height:0;flex:1}
+.modal-foot{display:flex;align-items:center;gap:8px;padding:11px 18px;border-top:1px solid var(--line);background:#FAFAFB;flex:none;flex-wrap:wrap}
+.modal-icon{width:28px;height:28px;border-radius:8px;background:#E9EEF7;color:#33507A;display:inline-grid;place-items:center}
+/* account-link result modal */
+.link-result{display:flex;flex-direction:column;gap:12px}
+.link-result-status{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.link-result-status .badge{flex:none;margin-top:1px}
+.link-box{border:1px solid var(--line);border-radius:10px;background:#FAFBFF;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.link-url{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.55;color:var(--ink);word-break:break-all;text-decoration:none}
+a.link-url{color:#005EAE}
+a.link-url:hover{text-decoration:underline}
+
+/* ---------- quicklinks (Admin + Domains headers) ---------- */
+.quicklinks{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 26px 0}
+.adminhead .quicklinks{margin:0}
+.ql-label{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);font-weight:700;margin-right:2px}
+.qlink{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink2);font-size:11.5px;font-weight:600;text-decoration:none;white-space:nowrap}
+.qlink:hover{background:#F6F6F8;border-color:#DBDBDE;color:var(--ink)}
+.qlink svg{flex:none;color:var(--ink3)}
+.qlink:hover svg{color:var(--ink)}
+.qlink .ql-ext{opacity:.65}
+.qlink.fallback{border-style:dashed}
+@media (max-width:640px){
+  .overlay.centered{padding:12px}
+  .modal-card{max-height:94vh}
 }

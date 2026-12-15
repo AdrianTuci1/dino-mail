@@ -26,7 +26,12 @@ The API enforces this with the matrix in `app/src/server/roles.ts`
 - Optional, for one-click DNS: `CLOUDFLARE_API_TOKEN` (DNS:Edit on the zone) and
   `CLOUDFLARE_ZONE_ID` (or a per-domain `zone_id` entered when adding a domain,
   which also covers extra zones). Without them, the records are shown for manual
-  setup. `CLOUDFLARE_ACCOUNT_ID` only adds the dashboard deep link.
+  setup. `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_ZONE_ID` also build the exact
+  Cloudflare DNS dashboard quicklink (`https://dash.cloudflare.com/<account>/<zone>/dns/records`);
+  `GET /api/domains` exposes both ids (never the token) as `cloudflare_account_id`
+  and `cloudflare_zone_id`, and the zone falls back to the env value when a row's
+  own `zone_id` is empty — e.g. the live `staticlabs.ro` row, added before
+  per-domain zone capture.
 - For Resend-managed outbound, a Resend API key with domain access (not
   send-only) is needed for Verify / Create DNS records; see `docs/send.md`.
 - The domain's DNS zone must already exist at your DNS host (Cloudflare or
@@ -34,11 +39,15 @@ The API enforces this with the matrix in `app/src/server/roles.ts`
 
 ## 2. Add the domain
 
-1. Go to **Admin → Domains**, click **+ Add domain**.
+1. Go to **Admin → Domains** and click **+ Add domain** (or open
+   `/admin/domains?add=1`, which is where the **Add domain** action on the Admin
+   root navigates). The form opens in a centered overlay; the empty state has an
+   **Add domain** button too.
 2. Enter the bare hostname (`example.com` — no `http://`, path or trailing dot).
    Optionally fill the Cloudflare zone id; otherwise the API captures
    `CLOUDFLARE_ZONE_ID` at add time.
-3. Click **Add domain**. The DKIM key pair is generated there and then.
+3. Click **Add domain** in the modal footer. Validation errors stay inside the
+   modal; the DKIM key pair is generated on the server when the domain is saved.
 
 Equivalent API call (dev, with `AUTH_DISABLED=1`):
 
@@ -58,7 +67,7 @@ There is no limit on receiving domains: add each one under **Admin → Domains**
 Cloudflare zone id). Inbound routing works per domain: an alias or `*@domain`
 catch-all can deliver mail for any added domain into an existing account.
 
-Mailboxes can live on any added domain: in **Admin → New mailbox**, fill
+Mailboxes can live on any added domain: in the **Admin → New mailbox** overlay, fill
 **Domain** with the added hostname (leave it empty for the primary domain). The
 address is then `local@that-domain`, receives mail once its MX points here and
 `Apply records` (or manual DNS) has published its records, and can log in to
@@ -70,9 +79,14 @@ your Resend account. **Verify** in Admin → Sending lists every domain on the
 Resend account and their status; **Create DNS records** targets the domain
 configured in the sending settings.
 
-In-app deep links: each domain's records panel has **Open Cloudflare ↗** (the
-zone's DNS records page, needs `CLOUDFLARE_ACCOUNT_ID` for the direct URL) and
-the Sending screen links to **Open Resend ↗** / the individual Resend domains.
+In-app deep links: the Admin root and the Domains header both carry a
+**Quicklinks** row — **Cloudflare DNS** (the exact zone DNS page when
+`CLOUDFLARE_ACCOUNT_ID` and either the row's `zone_id` or `CLOUDFLARE_ZONE_ID` are
+known, otherwise `https://dash.cloudflare.com/`), **Resend domains** and
+**Resend API keys**. Each domain's expanded records panel and side drawer keep
+their own **Open Cloudflare ↗** link, which uses the same `zone_id ??
+cloudflare_zone_id` fallback, and the Sending modal links to **Open Resend ↗** /
+the individual Resend domains.
 
 ## 3. Publish the DNS records
 
@@ -154,7 +168,7 @@ All endpoints are session-guarded; the roles above apply.
 
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
-| GET | `/api/domains` | — | `{items, total, cloudflare_configured}` |
+| GET | `/api/domains` | — | `{items, total, cloudflare_configured, cloudflare_account_id, cloudflare_zone_id}` (ids come from env; never a token) |
 | POST | `/api/domains` | `{hostname, zone_id?, dkim_selector?}` | `201 {domain, records}` |
 | DELETE | `/api/domains/:id` | — | `{ok, deleted}` |
 | GET | `/api/domains/:id/records` | — | `{domain, records, apply_mode, cloudflare_configured, instructions}` |

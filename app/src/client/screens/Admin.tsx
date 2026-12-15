@@ -1,18 +1,25 @@
 import {useEffect, useState, type CSSProperties, useCallback} from 'react';
 import {
+  AtSign,
   Ban,
   Check,
   CheckCircle2,
   Copy,
+  Globe,
   KeyRound,
   MoreHorizontal,
   Plus,
   RotateCw,
+  Send,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
-import {createAlias, createMailbox, createSendDns, deleteAlias, deleteMailbox, fetchAccountAccess, fetchAliases, fetchMailboxes, getSendConfig, getSendStatus, grantAccountAccess, putSendConfig, revokeAccessGrant, sendTestEmail, setMailboxDisabled, verifySend, type ApiAccountAccess, type ApiAccountFolder, type ApiAlias, type ApiMailbox, type DnsRecord, type DnsSetupResult, type MailboxPermission, type MailboxRoleType, type SendConfig, type SendProvider, type SendStatus, type VerifySummary, getAppPasswords, createAppPassword, revokeAppPassword, type AppPassword, inviteAccount, resetAccountPassword} from '../api';
+import {createAlias, createMailbox, createSendDns, deleteAlias, deleteMailbox, fetchAccountAccess, fetchAliases, fetchDomainQuicklinks, fetchMailboxes, getSendConfig, getSendStatus, grantAccountAccess, notifyAccountsChanged, putSendConfig, revokeAccessGrant, sendTestEmail, setMailboxDisabled, verifySend, type ApiAccountAccess, type ApiAccountFolder, type ApiAlias, type ApiMailbox, type DnsRecord, type DnsSetupResult, type DomainQuicklinkInfo, type MailboxPermission, type MailboxRoleType, type SendConfig, type SendProvider, type SendStatus, type VerifySummary, getAppPasswords, createAppPassword, revokeAppPassword, type AppPassword, inviteAccount, resetAccountPassword} from '../api';
+import {Modal} from '../Modal';
+import {AccountLinkModal, type AccountLinkState} from '../AccountLinkModal';
+import {Quicklinks, RESEND_API_KEYS_URL, ResendDomainsLink, ResendKeysLink} from '../quicklinks';
+import {navigate} from '../router';
 
 const FIELD: CSSProperties = {
   height: 30,
@@ -96,7 +103,7 @@ function fmtDate(ts: number | null): string {
   return new Date(ts).toLocaleDateString('ro-RO', {day: 'numeric', month: 'short', year: 'numeric'});
 }
 
-function AppPasswordsBlock() {
+function AppPasswordsModal({onClose}: {onClose: () => void}) {
   const [items, setItems] = useState<AppPassword[]>([]);
   const [created, setCreated] = useState<string | null>(null);
   const [label, setLabel] = useState('Apple Mail');
@@ -133,22 +140,39 @@ function AppPasswordsBlock() {
   }
 
   return (
-    <div style={{marginTop: 28}}>
-      <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
-        <h1 style={{fontSize: 16, margin: 0, letterSpacing: '-.02em'}}>App passwords</h1>
-        <span className="badge neutral">{items.length}</span>
-        <div style={{flex: 1}} />
-        <span className="tiny">Pentru Apple Mail / iPhone (IMAP + SMTP)</span>
-      </div>
-
-      <div style={{display: 'flex', gap: 8, marginTop: 12, alignItems: 'center'}}>
+    <Modal
+      name="app-passwords"
+      title="App passwords"
+      subtitle="For Apple Mail / iPhone (IMAP + SMTP)"
+      badges={<span className="badge">{items.length}</span>}
+      size="lg"
+      onClose={onClose}
+      footer={
+        <>
+          <span className="tiny">
+            IMAP: this server, port 1143 (993 with TLS) · SMTP: 2587 · user: your address.
+          </span>
+          <div className="spacer" />
+          <button type="button" className="btn secondary sm" onClick={onClose}>
+            Close
+          </button>
+        </>
+      }>
+      <div style={{display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap'}}>
         <input
+          id="app-password-label"
+          aria-label="App password label"
           style={{width: 240, height: 30, border: '1px solid #DBDBDE', borderRadius: 8, padding: '0 9px', fontSize: 12.5, color: 'var(--ink)', background: '#fff'}}
           value={label}
           onChange={event => setLabel(event.target.value)}
           placeholder="Etichetă (ex. Apple Mail)"
         />
-        <button className="btn primary sm" disabled={busy} onClick={() => void create()}>
+        <button
+          type="button"
+          className="btn primary sm"
+          data-action="create-app-password"
+          disabled={busy}
+          onClick={() => void create()}>
           {busy ? 'Creating…' : 'Create password'}
         </button>
         {notice ? <span className="tiny" style={{color: '#A61E27'}}>{notice}</span> : null}
@@ -158,7 +182,7 @@ function AppPasswordsBlock() {
         <div style={{marginTop: 12, border: '1px solid #E7E7E9', borderRadius: 10, padding: 12, background: '#FAFBFF'}}>
           <div className="tiny" style={{fontWeight: 700}}>Copiază parola acum — nu mai e afișată</div>
           <div style={{display: 'flex', gap: 8, alignItems: 'center', marginTop: 6}}>
-            <code style={{fontSize: 13, fontWeight: 700, letterSpacing: '.02em'}}>{created}</code>
+            <code data-created-app-password style={{fontSize: 13, fontWeight: 700, letterSpacing: '.02em'}}>{created}</code>
             <button className="btn secondary sm" onClick={() => navigator.clipboard?.writeText(created)}>
               <Copy size={13} strokeWidth={1.7} aria-hidden />
               Copy
@@ -191,7 +215,7 @@ function AppPasswordsBlock() {
           ))
         )}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -200,7 +224,7 @@ function AppPasswordsBlock() {
  * which mailbox. Data is server-side (GET/POST/DELETE /api/aliases); an unknown
  * recipient is rejected by SMTP with 550, so this table is the allow-list.
  */
-function AliasesBlock({mailboxes}: {mailboxes: ApiMailbox[]}) {
+function AliasesModal({mailboxes, onClose}: {mailboxes: ApiMailbox[]; onClose: () => void}) {
   const [items, setItems] = useState<ApiAlias[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [address, setAddress] = useState('');
@@ -268,16 +292,28 @@ function AliasesBlock({mailboxes}: {mailboxes: ApiMailbox[]}) {
   const rows = items ?? [];
 
   return (
-    <div style={{marginTop: 28}}>
-      <div style={{display: 'flex', alignItems: 'center', gap: 10}}>
-        <h1 style={{fontSize: 16, margin: 0, letterSpacing: '-.02em'}}>Aliases</h1>
-        <span className="badge">{rows.length}</span>
-        <div style={{flex: 1}} />
-        <span className="tiny">Inbound addresses · enter *@domain for a catch-all</span>
-      </div>
-
-      <div style={{display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap'}}>
+    <Modal
+      name="aliases"
+      title="Aliases"
+      subtitle="Inbound addresses · enter *@domain for a catch-all"
+      badges={<span className="badge">{rows.length}</span>}
+      size="lg"
+      onClose={onClose}
+      footer={
+        <>
+          <span className="tiny">
+            Mail to an address that is neither a mailbox nor an alias is rejected with SMTP 550.
+          </span>
+          <div className="spacer" />
+          <button type="button" className="btn secondary sm" onClick={onClose}>
+            Close
+          </button>
+        </>
+      }>
+      <div style={{display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap'}}>
         <input
+          id="alias-address"
+          aria-label="Alias address"
           style={{...FIELD, width: 260}}
           value={address}
           onChange={event => setAddress(event.target.value)}
@@ -285,6 +321,8 @@ function AliasesBlock({mailboxes}: {mailboxes: ApiMailbox[]}) {
           spellCheck={false}
         />
         <select
+          id="alias-target"
+          aria-label="Alias target mailbox"
           style={{...FIELD, width: 240}}
           value={accountId}
           onChange={event => setAccountId(event.target.value)}>
@@ -299,7 +337,12 @@ function AliasesBlock({mailboxes}: {mailboxes: ApiMailbox[]}) {
             ))
           )}
         </select>
-        <button className="btn primary sm" disabled={busy} onClick={() => void add()}>
+        <button
+          type="button"
+          className="btn primary sm"
+          data-action="add-alias"
+          disabled={busy}
+          onClick={() => void add()}>
           {busy ? 'Saving…' : 'Add alias'}
         </button>
         {notice ? (
@@ -348,7 +391,7 @@ function AliasesBlock({mailboxes}: {mailboxes: ApiMailbox[]}) {
           ))
         )}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -616,7 +659,7 @@ function AccessBlock({mailbox, accounts}: {mailbox: ApiMailbox; accounts: ApiMai
   );
 }
 
-function SendingBlock() {
+function SendingModal({onClose}: {onClose: () => void}) {
   const [config, setConfig] = useState<SendConfig | null>(null);
   const [status, setStatus] = useState<SendStatus | null>(null);
   const [provider, setProvider] = useState<SendProvider>('local');
@@ -763,19 +806,39 @@ function SendingBlock() {
   const disabled = busy !== null;
 
   return (
-    <section style={{padding: '0 26px 26px'}}>
-      <div style={{display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10}}>
-        <h1 style={{fontSize: 16, margin: 0, letterSpacing: '-.02em'}}>Sending</h1>
-        {status ? (
-          <span className={`badge ${status.configured ? 'ok' : 'warn'}`}>
-            {status.configured ? 'configured' : 'unconfigured'}
+    <Modal
+      name="sending"
+      title="Sending"
+      size="xl"
+      badges={
+        <>
+          {status ? (
+            <span className={`badge ${status.configured ? 'ok' : 'warn'}`}>
+              {status.configured ? 'configured' : 'unconfigured'}
+            </span>
+          ) : null}
+          {status?.verified ? <span className="badge ok">domain verified</span> : null}
+        </>
+      }
+      subtitle={status?.detail ?? 'loading…'}
+      onClose={onClose}
+      footer={
+        <>
+          <span className="tiny">
+            Saved settings apply to every outbound message (composer, invitations, forms, reset
+            emails).
           </span>
-        ) : null}
-        {status?.verified ? <span className="badge ok">domain verified</span> : null}
-        <div className="spacer" />
-        <span style={{fontSize: 11.5, color: 'var(--ink3)'}}>{status?.detail ?? 'loading…'}</span>
+          <div className="spacer" />
+          <button type="button" className="btn secondary sm" onClick={onClose}>
+            Close
+          </button>
+        </>
+      }>
+      <div style={{display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 10}}>
+        <span className="ql-label">Quicklinks</span>
+        <ResendDomainsLink />
+        <ResendKeysLink />
       </div>
-
       <div style={{border: '1px solid var(--line)', borderRadius: 12, background: 'var(--surface)', overflow: 'hidden'}}>
         <div style={{display: 'flex', flexWrap: 'wrap', alignItems: 'stretch'}}>
           <div style={{flex: '0 0 340px', width: 340, maxWidth: '100%', padding: 14, borderRight: '1px solid var(--line2)'}}>
@@ -837,7 +900,15 @@ function SendingBlock() {
                 ) : null}
                 <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 4, lineHeight: 1.5}}>
                   A <b>send-only</b> key can send mail; <b>Verify</b> and <b>Create DNS records</b> need a key with
-                  domain access (create one in Resend → API Keys).
+                  domain access (create one in{' '}
+                  <a
+                    href={RESEND_API_KEYS_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{color: 'var(--ink2)', fontWeight: 600}}>
+                    Resend → API Keys ↗
+                  </a>
+                  ).
                 </div>
               </div>
             ) : null}
@@ -1097,7 +1168,7 @@ function SendingBlock() {
           <span style={{fontSize: 12, color: 'var(--ink2)'}}>{notice.text}</span>
         </div>
       ) : null}
-    </section>
+    </Modal>
   );
 }
 
@@ -1159,8 +1230,12 @@ export function AdminScreen() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<MailboxFilter>('all');
   const [busy, setBusy] = useState<null | 'create' | 'disable' | 'delete' | 'invite' | 'reset'>(null);
-  const [accountLink, setAccountLink] = useState<{kind: 'invite' | 'reset'; url: string; email: string} | null>(null);
+  const [link, setLink] = useState<AccountLinkState | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  /** Which centered overlay is open; null = the compact Admin root. */
+  const [modal, setModal] = useState<'sending' | 'app-passwords' | 'aliases' | null>(null);
+  /** Cloudflare ids for the header quicklinks (null until fetched / on failure). */
+  const [quicklinks, setQuicklinks] = useState<DomainQuicklinkInfo | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [localPart, setLocalPart] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -1190,6 +1265,20 @@ export function AdminScreen() {
       }
       setMailboxes(data);
       setSelectedId(data[0]?.id ?? null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Only the Cloudflare ids are needed here: GET /api/domains returns them
+  // (env fallback included) and never a token. A failed call simply leaves the
+  // quicklink on the generic https://dash.cloudflare.com/ fallback.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const info = await fetchDomainQuicklinks();
+      if (!cancelled) setQuicklinks(info);
     })();
     return () => {
       cancelled = true;
@@ -1228,6 +1317,7 @@ export function AdminScreen() {
     setNotice({tone: 'ok', text: `Mailbox ${result.data.item.address} created.`});
     setCreateOpen(false);
     setSelectedId(result.data.item.id);
+    notifyAccountsChanged();
     await reload();
   }
 
@@ -1245,6 +1335,7 @@ export function AdminScreen() {
       tone: 'ok',
       text: `${result.data.item.address} ${result.data.item.disabled ? 'disabled' : 'enabled'}.`,
     });
+    notifyAccountsChanged();
     await reload();
   }
 
@@ -1262,26 +1353,106 @@ export function AdminScreen() {
       tone: 'warn',
       text: `${result.data.item.address} soft-deleted: disabled, all messages kept.`,
     });
+    notifyAccountsChanged();
     await reload();
+  }
+
+  /** Create a one-time invite link; the result is shown in the centered modal. */
+  async function invite(mailbox: ApiMailbox): Promise<void> {
+    if (busy) return;
+    setBusy('invite');
+    setNotice(null);
+    const outcome = await inviteAccount(mailbox.id);
+    setBusy(null);
+    if (!outcome.ok) {
+      setNotice({tone: 'error', text: outcome.message});
+      return;
+    }
+    setLink({
+      kind: 'invite',
+      url: outcome.data.inviteUrl ?? '',
+      email: outcome.data.email ?? mailbox.address,
+      emailSent: outcome.data.emailSent === true,
+      emailProvider: outcome.data.emailProvider ?? null,
+      expiresAt: typeof outcome.data.expiresAt === 'string' ? outcome.data.expiresAt : '',
+    });
+  }
+
+  /** Create a one-time password reset link; works for any mailbox incl. self. */
+  async function resetPassword(mailbox: ApiMailbox): Promise<void> {
+    if (busy) return;
+    setBusy('reset');
+    setNotice(null);
+    const outcome = await resetAccountPassword(mailbox.id);
+    setBusy(null);
+    if (!outcome.ok) {
+      setNotice({tone: 'error', text: outcome.message});
+      return;
+    }
+    setLink({
+      kind: 'reset',
+      url: outcome.data.resetUrl ?? '',
+      email: outcome.data.email ?? mailbox.address,
+      emailSent: outcome.data.emailSent === true,
+      emailProvider: outcome.data.emailProvider ?? null,
+      expiresAt: typeof outcome.data.expiresAt === 'string' ? outcome.data.expiresAt : '',
+    });
   }
 
   const noticeError = notice?.tone === 'error';
 
   return (
     <div className="admin">
-      <div className="adminhead">
+      <div className="adminhead" style={{flexWrap: 'wrap', rowGap: 8}}>
         <h1>Mailboxes</h1>
         <span className="count">{all.length}</span>
         <div className="spacer" />
+        <button
+          className="btn secondary sm"
+          data-action="open-sending"
+          title="Sending provider, DNS records and Resend domains"
+          onClick={() => setModal('sending')}>
+          <Send size={14} strokeWidth={1.7} aria-hidden />
+          Sending
+        </button>
+        <button
+          className="btn secondary sm"
+          data-action="open-app-passwords"
+          title="App passwords for Apple Mail / IMAP + SMTP"
+          onClick={() => setModal('app-passwords')}>
+          <KeyRound size={14} strokeWidth={1.7} aria-hidden />
+          App passwords
+        </button>
+        <button
+          className="btn secondary sm"
+          data-action="open-aliases"
+          title="Inbound aliases and catch-all routing"
+          onClick={() => setModal('aliases')}>
+          <AtSign size={14} strokeWidth={1.7} aria-hidden />
+          Aliases
+        </button>
+        <button
+          className="btn secondary sm"
+          data-action="add-domain"
+          title="Add a receiving domain on the Domains page"
+          onClick={() => navigate('/admin/domains?add=1')}>
+          <Globe size={14} strokeWidth={1.7} aria-hidden />
+          Add domain
+        </button>
         <button className="btn secondary sm" onClick={() => void reload()}>
           <RotateCw size={14} strokeWidth={1.7} aria-hidden />
           Refresh
         </button>
-        <button className="btn primary sm" onClick={openCreate}>
+        <button className="btn primary sm" data-action="new-mailbox" onClick={openCreate}>
           <Plus size={14} strokeWidth={1.7} aria-hidden />
           New mailbox
         </button>
       </div>
+
+      <Quicklinks
+        cloudflareAccountId={quicklinks?.cloudflare_account_id ?? null}
+        cloudflareZoneId={quicklinks?.cloudflare_zone_id ?? null}
+      />
 
       <div className="chips">
         {MAILBOX_FILTERS.map(item => (
@@ -1409,45 +1580,27 @@ export function AdminScreen() {
               <div style={{display: 'flex', gap: 8, marginTop: 10}}>
                 <button
                   className="btn secondary sm"
+                  data-action="drawer-invite"
                   style={{flex: 1, justifyContent: 'center'}}
                   disabled={busy !== null}
-                  onClick={async () => {
-                    setBusy('invite');
-                    const result = await inviteAccount(selected.id);
-                    setBusy(null);
-                    if (result) setAccountLink({kind: 'invite', url: result.inviteUrl ?? '', email: result.email});
-                  }}>
+                  onClick={() => void invite(selected)}>
                   <UserPlus size={14} strokeWidth={1.7} aria-hidden />
                   {busy === 'invite' ? 'Creating…' : 'Invite'}
                 </button>
                 <button
                   className="btn secondary sm"
+                  data-action="drawer-reset"
                   style={{flex: 1, justifyContent: 'center'}}
                   disabled={busy !== null}
-                  onClick={async () => {
-                    setBusy('reset');
-                    const result = await resetAccountPassword(selected.id);
-                    setBusy(null);
-                    if (result) setAccountLink({kind: 'reset', url: result.resetUrl ?? '', email: result.email});
-                  }}>
+                  onClick={() => void resetPassword(selected)}>
                   <KeyRound size={14} strokeWidth={1.7} aria-hidden />
                   {busy === 'reset' ? 'Creating…' : 'Reset password'}
                 </button>
               </div>
-              {accountLink ? (
-                <div style={{marginTop: 10, border: '1px solid var(--line)', borderRadius: 8, padding: 8, fontSize: 11, lineHeight: 1.5, wordBreak: 'break-all'}}>
-                  <b>{accountLink.kind === 'invite' ? 'Invite' : 'Reset'} link for {accountLink.email}</b>
-                  <div style={{marginTop: 4}}>{accountLink.url || 'link unavailable'}</div>
-                  <div style={{display: 'flex', gap: 6, marginTop: 6}}>
-                    <button className="btn secondary sm" onClick={() => navigator.clipboard?.writeText(accountLink.url)}>
-                      <Copy size={13} strokeWidth={1.7} aria-hidden />
-                      Copy
-                    </button>
-                    <button className="btn ghost sm" onClick={() => setAccountLink(null)}>Dismiss</button>
-                  </div>
-                  <div style={{color: 'var(--ink3)', marginTop: 4}}>Valid 24h, single use. No email is sent — share it yourself.</div>
-                </div>
-              ) : null}
+              <div style={{fontSize: 10.5, color: 'var(--ink3)', marginTop: 8, lineHeight: 1.5}}>
+                Invite / Reset generate a one-time 24h link. It is also emailed when a sending
+                provider is configured; either way the link is shown in a popup with Copy and Open.
+              </div>
               {selected.roleType === 'shared' ? (
                 <AccessBlock key={selected.id} mailbox={selected} accounts={all} />
               ) : null}
@@ -1472,81 +1625,105 @@ export function AdminScreen() {
       ) : null}
 
       {createOpen ? (
-        <div
-          className="overlay on"
-          onClick={event => {
-            if (event.target === event.currentTarget && busy === null) setCreateOpen(false);
-          }}>
-          <div className="composer">
-            <div className="ch">
-              <span>New mailbox</span>
+        <Modal
+          name="new-mailbox"
+          title="New mailbox"
+          subtitle="Create a mailbox on a domain this installation receives mail for."
+          size="sm"
+          busy={busy !== null}
+          onClose={() => {
+            if (busy === null) setCreateOpen(false);
+          }}
+          footer={
+            <>
               <button
-                style={{color: '#B9B9C0', display: 'inline-flex'}}
-                onClick={() => setCreateOpen(false)}>
-                <X size={16} strokeWidth={1.7} aria-hidden />
-              </button>
-            </div>
-            <div className="cb">
-              <div className="f-row">
-                Local part
-                <input
-                  autoFocus
-                  value={localPart}
-                  placeholder="support"
-                  onChange={event => setLocalPart(event.target.value)}
-                />
-              </div>
-              <div className="f-row">
-                Name
-                <input
-                  value={displayName}
-                  placeholder="Support team"
-                  onChange={event => setDisplayName(event.target.value)}
-                />
-              </div>
-              <div className="f-row">
-                Domain
-                <input
-                  value={mailDomain}
-                  placeholder="leave empty for the primary domain, or e.g. other.com"
-                  onChange={event => setMailDomain(event.target.value)}
-                />
-              </div>
-              <div className="f-row">
-                Type
-                <select
-                  value={roleType}
-                  onChange={event => setRoleType(event.target.value as MailboxRoleType)}
-                  style={{border: 0, outline: 'none', background: 'none', fontSize: 12.5, color: 'var(--ink)'}}>
-                  <option value="personal">personal</option>
-                  <option value="shared">shared</option>
-                </select>
-              </div>
-              <div style={{fontSize: 11, color: 'var(--ink3)'}}>
-                Empty = the seeded account&apos;s (primary) domain. For another domain, add it first in
-                Domains; inbound routing works as soon as its MX record points here.
-              </div>
-              {createError ? (
-                <div style={{fontSize: 12, color: 'var(--error)'}}>{createError}</div>
-              ) : null}
-            </div>
-            <div className="cf">
-              <button
+                type="button"
                 className="btn primary sm"
+                data-action="create-mailbox"
                 disabled={busy !== null || localPart.trim().length === 0}
                 onClick={() => void create()}>
                 {busy === 'create' ? 'Creating…' : 'Create mailbox'}
               </button>
               <div className="spacer" />
-              <button className="btn secondary sm" onClick={() => setCreateOpen(false)}>Cancel</button>
-            </div>
+              <button
+                type="button"
+                className="btn secondary sm"
+                disabled={busy === 'create'}
+                onClick={() => setCreateOpen(false)}>
+                Cancel
+              </button>
+            </>
+          }>
+          <div style={ROW}>
+            <label style={LABEL} htmlFor="new-mailbox-local">
+              Local part
+            </label>
+            <input
+              id="new-mailbox-local"
+              autoFocus
+              style={FIELD}
+              value={localPart}
+              disabled={busy !== null}
+              placeholder="support"
+              autoComplete="off"
+              onChange={event => setLocalPart(event.target.value)}
+            />
           </div>
-        </div>
+          <div style={ROW}>
+            <label style={LABEL} htmlFor="new-mailbox-name">
+              Name
+            </label>
+            <input
+              id="new-mailbox-name"
+              style={FIELD}
+              value={displayName}
+              disabled={busy !== null}
+              placeholder="Support team"
+              onChange={event => setDisplayName(event.target.value)}
+            />
+          </div>
+          <div style={ROW}>
+            <label style={LABEL} htmlFor="new-mailbox-domain">
+              Domain
+            </label>
+            <input
+              id="new-mailbox-domain"
+              style={FIELD}
+              value={mailDomain}
+              disabled={busy !== null}
+              placeholder="leave empty for the primary domain, or e.g. other.com"
+              autoComplete="off"
+              onChange={event => setMailDomain(event.target.value)}
+            />
+          </div>
+          <div style={ROW}>
+            <label style={LABEL} htmlFor="new-mailbox-type">
+              Type
+            </label>
+            <select
+              id="new-mailbox-type"
+              style={FIELD}
+              value={roleType}
+              disabled={busy !== null}
+              onChange={event => setRoleType(event.target.value as MailboxRoleType)}>
+              <option value="personal">personal</option>
+              <option value="shared">shared</option>
+            </select>
+          </div>
+          <div className="tiny" style={{lineHeight: 1.55}}>
+            Empty = the seeded account&apos;s (primary) domain. For another domain, add it first in
+            Domains; inbound routing works as soon as its MX record points here.
+          </div>
+          {createError ? (
+            <div style={{fontSize: 12, color: 'var(--error)', marginTop: 8}}>{createError}</div>
+          ) : null}
+        </Modal>
       ) : null}
 
-      <SendingBlock />
-      <AppPasswordsBlock />
-      <AliasesBlock mailboxes={all} />
+      {modal === 'sending' ? <SendingModal onClose={() => setModal(null)} /> : null}
+      {modal === 'app-passwords' ? <AppPasswordsModal onClose={() => setModal(null)} /> : null}
+      {modal === 'aliases' ? <AliasesModal mailboxes={all} onClose={() => setModal(null)} /> : null}
+      {link ? <AccountLinkModal link={link} onDismiss={() => setLink(null)} /> : null}
     </div>
   );
 }

@@ -78,6 +78,8 @@ export interface AccountLink {
   resetUrl?: string;
   /** True only when an external provider actually accepted the message. */
   emailSent?: boolean;
+  /** Provider that accepted it (`resend` / `smtp`), null when nothing was sent. */
+  emailProvider?: 'resend' | 'smtp' | null;
   hasPassword?: boolean;
 }
 

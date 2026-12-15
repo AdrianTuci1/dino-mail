@@ -11,10 +11,13 @@
  *                                            role also grants accounts.write)
  *   - otherwise                           -> accounts.write (owner/admin), else 403
  *
- * Invites and resets never travel in an email from this app (there is no outbound
- * provider assumption here); the admin gets the link back and shares it. Both are
- * one-time and expire after 24h; only their SHA-256 is stored (see
- * password-tokens.ts).
+ * The admin always gets the link back in the response. When an outbound provider
+ * is configured (Resend or an SMTP relay) the same link is also emailed to the
+ * account; `emailSent` reports whether the provider accepted it and
+ * `emailProvider` names the provider (`resend` / `smtp`) so the UI can describe
+ * what happened accurately. With no provider (or the dev `local` one) only the
+ * returned link exists and the admin shares it. Both links are one-time and
+ * expire after 24h; only their SHA-256 is stored (see password-tokens.ts).
  *
  * Node-only (node:sqlite), like the rest of auth.
  */
@@ -181,22 +184,33 @@ accountRoutes.post('/api/admin/accounts/:id/password', async c => {
 });
 
 // ---------------------------------------------------------------------------
+/** Result of trying to deliver a one-time link by email. */
+interface LinkDelivery {
+  sent: boolean;
+  /** Provider that accepted the message; null when nothing left the app. */
+  provider: 'resend' | 'smtp' | null;
+}
+
 /**
  * Emails an invite/reset link when an outbound provider is configured. The
  * `local` provider only stores a Sent copy, so it is not counted as delivered.
  */
-async function emailPasswordLink(email: string, kind: 'invite' | 'reset', url: string): Promise<boolean> {
+async function emailPasswordLink(
+  email: string,
+  kind: 'invite' | 'reset',
+  url: string,
+): Promise<LinkDelivery> {
   const status = sendStatus();
-  if (!status.configured || status.provider === 'local') return false;
+  if (!status.configured || status.provider === 'local') return {sent: false, provider: null};
   try {
     await sendMail({
       to: email,
       subject: kind === 'invite' ? 'You are invited to DinoMail' : 'Reset your DinoMail password',
       text: `Open this link to ${kind === 'invite' ? 'set your password' : 'reset your password'}:\n\n${url}\n\nThe link expires in 24 hours and can be used once.`,
     });
-    return true;
+    return {sent: true, provider: status.provider};
   } catch {
-    return false;
+    return {sent: false, provider: null};
   }
 }
 
@@ -220,7 +234,7 @@ accountRoutes.post('/api/admin/accounts/:id/invite', async c => {
 
   const issued = issuePasswordToken(account.id, 'invite', user.accountId);
   const inviteUrl = passwordLink(c, 'invite', issued.token);
-  const emailSent = await emailPasswordLink(account.email, 'invite', inviteUrl);
+  const delivery = await emailPasswordLink(account.email, 'invite', inviteUrl);
   return c.json(
     {
       ok: true,
@@ -229,7 +243,8 @@ accountRoutes.post('/api/admin/accounts/:id/invite', async c => {
       token: issued.token,
       expiresAt: new Date(issued.expiresAt).toISOString(),
       inviteUrl,
-      emailSent,
+      emailSent: delivery.sent,
+      emailProvider: delivery.provider,
       hasPassword: typeof account.password_hash === 'string' && account.password_hash.length > 0,
     },
     201,
@@ -246,7 +261,7 @@ accountRoutes.post('/api/admin/accounts/:id/password-reset', async c => {
 
   const issued = issuePasswordToken(account.id, 'reset', user.accountId);
   const resetUrl = passwordLink(c, 'reset', issued.token);
-  const emailSent = await emailPasswordLink(account.email, 'reset', resetUrl);
+  const delivery = await emailPasswordLink(account.email, 'reset', resetUrl);
   return c.json(
     {
       ok: true,
@@ -255,7 +270,8 @@ accountRoutes.post('/api/admin/accounts/:id/password-reset', async c => {
       token: issued.token,
       expiresAt: new Date(issued.expiresAt).toISOString(),
       resetUrl,
-      emailSent,
+      emailSent: delivery.sent,
+      emailProvider: delivery.provider,
     },
     201,
   );

@@ -54,6 +54,20 @@ PURPOSE: operate the installation. Visible only to `owner`/`admin`
 | Roles | assign app roles | `Table`, `TabList`/`Tab`, `Badge`, `Button` |
 | Audit | read the admin action log | `Table`, `TextInput` (filter), `EmptyState` |
 
-Each admin section is the same shape: a `Table` with a "Create" `Button` that
-opens a `Dialog` containing a small form. The role gate is a placeholder in
-`app/src/client/screens/Admin.tsx` until sessions land.
+The admin root is deliberately compact: header + **Quicklinks** (Cloudflare DNS,
+Resend domains, Resend API keys) + action buttons + the Mailboxes table/drawer.
+Secondary surfaces open in **centered overlay modals** (`.overlay.centered` +
+`.modal-card`): **Sending** (wide ~1040px, provider form + DNS records + Resend
+domains), **App passwords**, **Aliases**, **New mailbox**, **Add domain** (on
+Domains, also auto-opened by `/admin/domains?add=1`) and the **Reset/Invite result**
+(`email sent` badge, clickable one-time link, Copy link, Open link, Dismiss).
+Modals close on Esc, backdrop click and the ✕ button; the compose dialog and
+calendar editors keep their bottom-right overlay style. See the screenshots
+[`admin.png`](screens/admin.png), [`admin-sending.png`](screens/admin-sending.png),
+[`domains.png`](screens/domains.png), [`accounts.png`](screens/accounts.png) and
+[`accounts-reset.png`](screens/accounts-reset.png).
+
+`app/scripts/admin-ui-smoke.mjs` (headless Chrome, disposable server with a real
+SMTP relay sink and a second Cloudflare-less instance) drives all of the above,
+including self/other password resets, inbox switching and the fallback
+quicklinks, and regenerates those five screenshots after `pnpm build`.
