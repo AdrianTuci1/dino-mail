@@ -29,6 +29,19 @@
 > created on the primary domain or any added domain (Admin → New mailbox →
 > Domain), and aliases/catch-alls route mail per domain.
 >
+> **Forms (2026-12-15):** live form *Contact staticlabs.ro* (`public_token`
+> `contact`, recipient `hello@staticlabs.ro`, origins `https://staticlabs.ro` +
+> `https://www.staticlabs.ro`, success redirect `https://staticlabs.ro/contact`,
+> email field `email`, active + store on) → public endpoint
+> `https://mail.staticlabs.ro/api/forms/contact`. Notifications land in the
+> `hello@staticlabs.ro` Inbox with `Reply-To` = visitor; submissions are read and
+> answered from **Admin → Forms → Submissions** (reply sends from the acting
+> account and marks the submission replied). The reworked staticlabs React site
+> (`staticaugust/lonai`, `/contact`) posts the matching form; the old live build
+> still targets `/api/contact`, so the site must be deployed for the browser form
+> to work in production. Rate limit is in-memory per process (5/min, 20/hour per
+> form+IP); no Turnstile yet.
+>
 > **Deploy note:** the app publishes host-mode ports, so `update_config.order`
 > must stay `stop-first` — a start-first roll fails with "host-mode port already
 > in use". Redeploy an existing stack with

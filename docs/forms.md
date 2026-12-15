@@ -266,17 +266,30 @@ Create the form in **Admin → Forms → New form** (or the admin API) with:
 | Field | Value |
 | --- | --- |
 | Name | `Contact staticlabs.ro` (becomes the notification subject: `New form submission: Contact staticlabs.ro — <visitor email>`) |
-| Recipient | `adrian@mail.staticlabs.ro` (or any account/alias/external address) |
+| Recipient | `hello@staticlabs.ro` (or any account/alias/external address) |
 | Public token | `contact` |
 | Allowed origins | `https://staticlabs.ro` and `https://www.staticlabs.ro` (one per line) |
-| Success redirect | optional; e.g. `https://staticlabs.ro/thanks` (ignored for JSON requests) |
+| Success redirect | optional; e.g. `https://staticlabs.ro/contact` (ignored for JSON requests) |
 | Email field | `email` |
 | Active / Store submissions | on |
 
-A local development origin such as `http://localhost:5173` can be added to the
+A local development origin such as `http://localhost:5174` can be added to the
 same list when testing the site locally; remove it for production. All submitted
 fields are kept in the submission and listed in the notification (`Name`,
 `Email`, `Company`, `Message`, `Source`).
+
+**Production status (2026-12-15):** the live form already exists in
+Admin → Forms as *Contact staticlabs.ro* (`public_token` = `contact`, recipient
+`hello@staticlabs.ro`, allowed origins `https://staticlabs.ro` +
+`https://www.staticlabs.ro`, success redirect `https://staticlabs.ro/contact`,
+email field `email`, active + store on). The reworked React site
+(`staticaugust/lonai`, route `/contact`) already posts exactly this payload;
+the old live staticlabs.ro build still posts to `/api/contact`, so the live site
+needs the new build deployed before the browser form works in production. The
+flow was verified end-to-end locally against `http://localhost:4174/contact`
+(added as a temporary allowed origin, then removed): submit → stored
+submission → notification to `hello@staticlabs.ro` with `Reply-To` = visitor →
+reply from Admin → Forms delivered to the visitor.
 
 No reverse-proxy/Caddy change is needed: the CORS headers are produced by the
 app and Caddy already forwards `/api/*` to it. Set `APP_URL=https://mail.staticlabs.ro`
