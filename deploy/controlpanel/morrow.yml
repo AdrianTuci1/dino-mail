@@ -48,6 +48,10 @@ services:
       # Fallback sender display name (Settings → Sender identity overrides it).
       MAIL_FROM_NAME: Staticlabs
       SEND_PROVIDER: resend
+      # Cloudflare DNS: enables the "Apply records" button under Admin → Domains
+      # and the in-app "Open Cloudflare" deep link. The token comes from a secret.
+      CLOUDFLARE_ZONE_ID: b6a83c53e55060c6873abf916dc4f3ba
+      CLOUDFLARE_ACCOUNT_ID: 8679b18f6de97bf30fa0b90c98ad1f2c
       TZ: Europe/Bucharest
       # Inbound SMTP on 25 (STARTTLS offered opportunistically).
       SMTP_IN_PORT: "25"
@@ -68,6 +72,7 @@ services:
     secrets:
       - morrow_session_secret
       - morrow_resend_api_key
+      - morrow_cloudflare_api_token
     # Docker secrets are files; export them into the env the app expects.
     command:
       - /bin/sh
@@ -75,6 +80,7 @@ services:
       - |
         export SESSION_SECRET="$$(cat /run/secrets/morrow_session_secret)"
         export RESEND_API_KEY="$$(cat /run/secrets/morrow_resend_api_key)"
+        export CLOUDFLARE_API_TOKEN="$$(cat /run/secrets/morrow_cloudflare_api_token)"
         exec node dist/server/node.js
     volumes:
       - morrow-data:/app/data
@@ -149,4 +155,6 @@ secrets:
   morrow_session_secret:
     external: true
   morrow_resend_api_key:
+    external: true
+  morrow_cloudflare_api_token:
     external: true

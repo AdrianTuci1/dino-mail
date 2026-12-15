@@ -237,6 +237,17 @@ the submission listener uses the authenticated account's address, so make sure
 the account domain is the one verified in Resend. Sent copies are filed in that
 account's Sent folder. See `docs/imap.md#submission-tls-smtp-for-apple-mail`.
 
+### Resend API key permissions
+
+Resend lets a key be restricted to **sending only**. A send-only key is enough
+for outbound mail (the From address and account signature/logo are applied to
+what Resend sends) but **Verify**, **Create DNS records** and the Resend domains
+list need a key with domain access — create a full-access key in Resend → API
+Keys and save it in Admin → Sending (the key is masked, never returned raw). The
+Sending screen links to `resend.com/domains` and to each domain so you land on
+the exact Resend page; for Cloudflare, each domain under Admin → Domains has
+**Open Cloudflare ↗** to its DNS records page.
+
 ## Resend setup
 
 1. Create an account at <https://resend.com> and add your sending domain under

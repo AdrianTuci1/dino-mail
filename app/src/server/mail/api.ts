@@ -16,6 +16,7 @@
 import {randomUUID} from 'node:crypto';
 import {db, defaultAccount, ensureMailbox, nextUid} from './db.js';
 import {normalizeTag} from './routing.js';
+import {findDomainByHostname} from '../domains/schema.js';
 
 /** Canonical folder keys used by the API and the client. */
 export const FOLDER_KEYS = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'starred'] as const;
@@ -911,10 +912,16 @@ function mailboxDomain(): string {
 
 /**
  * Creates a mailbox address. It also gets an Inbox folder so it behaves like a
- * real mailbox in the store (IMAP LIST, folder counts), even though inbound
- * routing to non-default addresses is not implemented yet.
+ * real mailbox in the store (IMAP LIST, folder counts). The address lives on the
+ * primary domain unless an explicit `domain` is given; that domain must already
+ * exist in Admin → Domains (so inbound routing and DNS records exist for it).
  */
-export function createAdminMailbox(input: {localPart: unknown; name?: unknown; roleType?: unknown}): CreateMailboxResult {
+export function createAdminMailbox(input: {
+  localPart: unknown;
+  name?: unknown;
+  roleType?: unknown;
+  domain?: unknown;
+}): CreateMailboxResult {
   ensureAdminSchema();
   if (typeof input.localPart !== 'string') {
     return {ok: false, status: 400, error: 'invalid_local_part', message: 'localPart is required.'};
@@ -937,7 +944,28 @@ export function createAdminMailbox(input: {localPart: unknown; name?: unknown; r
     };
   }
   const roleType: MailboxRoleType = input.roleType === 'shared' ? 'shared' : 'personal';
-  const address = `${localPart}@${mailboxDomain()}`;
+  const primaryDomain = mailboxDomain();
+  let domain = primaryDomain;
+  if (input.domain !== undefined && input.domain !== null && input.domain !== '') {
+    if (typeof input.domain !== 'string') {
+      return {ok: false, status: 400, error: 'invalid_domain', message: 'domain must be a hostname like example.com.'};
+    }
+    const wanted = input.domain.trim().toLowerCase().replace(/\.$/, '');
+    const validHostname = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(wanted);
+    if (!validHostname) {
+      return {ok: false, status: 400, error: 'invalid_domain', message: 'domain must be a hostname like example.com.'};
+    }
+    if (wanted !== primaryDomain && !findDomainByHostname(wanted)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'unknown_domain',
+        message: `${wanted} is not a domain of this installation. Add it under Admin → Domains first.`,
+      };
+    }
+    domain = wanted;
+  }
+  const address = `${localPart}@${domain}`;
 
   const duplicate = db
     .prepare('SELECT id FROM accounts WHERE lower(email) = lower(?)')

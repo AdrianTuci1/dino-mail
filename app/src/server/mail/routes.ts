@@ -1102,6 +1102,7 @@ mailRoutes.post('/api/admin/mailboxes', guard('mailboxes.write'), async c => {
     localPart: body.localPart,
     name: body.name,
     roleType: body.roleType,
+    domain: body.domain,
   });
   if (!result.ok) {
     return c.json({error: result.error, message: result.message}, result.status);

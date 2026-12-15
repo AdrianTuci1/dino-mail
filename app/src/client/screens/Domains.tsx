@@ -43,6 +43,7 @@ interface DomainList {
   items: DomainSummary[];
   total: number;
   cloudflare_configured: boolean;
+  cloudflare_account_id?: string | null;
 }
 
 interface RecordsResponse {
@@ -174,6 +175,7 @@ function noticeBadge(tone: Notice['tone']): {className: string; style?: CSSPrope
 
 export function DomainsScreen() {
   const [domains, setDomains] = useState<DomainSummary[]>([]);
+  const [cfAccountId, setCfAccountId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [role, setRole] = useState<string | null>(null);
@@ -201,6 +203,14 @@ export function DomainsScreen() {
   // the server is the real gate.
   const canWrite = role === null || role === 'owner';
 
+  /** Deep link to the zone's DNS records page when both ids are known. */
+  function cloudflareDnsUrl(domain: DomainSummary): string {
+    const zone = domain.zone_id ?? null;
+    return cfAccountId && zone
+      ? `https://dash.cloudflare.com/${cfAccountId}/${zone}/dns/records`
+      : 'https://dash.cloudflare.com/';
+  }
+
   useEffect(() => {
     let cancelled = false;
     void (async () => {
@@ -212,6 +222,7 @@ export function DomainsScreen() {
       if (meResult.ok) setRole(meResult.data.role);
       if (listResult.ok) {
         setDomains(listResult.data.items);
+        setCfAccountId(listResult.data.cloudflare_account_id ?? null);
         setLoadError(null);
       } else {
         setLoadError(listResult.message);
@@ -231,6 +242,7 @@ export function DomainsScreen() {
     }
     setLoadError(null);
     setDomains(result.data.items);
+    setCfAccountId(result.data.cloudflare_account_id ?? null);
     if (selectedId && !result.data.items.some(item => item.id === selectedId)) {
       setSelectedId(null);
     }
@@ -637,6 +649,15 @@ export function DomainsScreen() {
                         {recordsBusy === domain.id ? (
                           <span style={{fontSize: 11, color: 'var(--ink3)'}}>Loading…</span>
                         ) : null}
+                        <a
+                          className="btn ghost sm"
+                          style={{height: 24, padding: '0 7px', fontSize: 11, textDecoration: 'none'}}
+                          href={cloudflareDnsUrl(domain)}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open this zone's DNS records in the Cloudflare dashboard">
+                          Open Cloudflare ↗
+                        </a>
                         <button
                           className="btn ghost sm"
                           style={{height: 24, padding: '0 7px', fontSize: 11}}
@@ -870,6 +891,15 @@ export function DomainsScreen() {
                 onClick={() => void verifyDomain(selectedDomain.id)}>
                 {busy?.id === selectedDomain.id && busy.action === 'verify' ? 'Checking…' : 'Check DNS'}
               </button>
+              <a
+                className="btn secondary sm"
+                style={{flex: 1, justifyContent: 'center', textDecoration: 'none'}}
+                href={cloudflareDnsUrl(selectedDomain)}
+                target="_blank"
+                rel="noreferrer"
+                title="Open this zone's DNS records in the Cloudflare dashboard">
+                Cloudflare ↗
+              </a>
             </div>
             {canWrite ? (
               <button

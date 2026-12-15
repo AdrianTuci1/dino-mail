@@ -835,6 +835,10 @@ function SendingBlock() {
                     Remove stored key
                   </button>
                 ) : null}
+                <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 4, lineHeight: 1.5}}>
+                  A <b>send-only</b> key can send mail; <b>Verify</b> and <b>Create DNS records</b> need a key with
+                  domain access (create one in Resend → API Keys).
+                </div>
               </div>
             ) : null}
 
@@ -908,7 +912,16 @@ function SendingBlock() {
 
             {verified ? (
               <div style={{marginTop: 12}}>
-                <div style={LABEL}>Resend domains</div>
+                <div style={{...LABEL, display: 'flex', alignItems: 'center', gap: 8}}>
+                  Resend domains
+                  <a
+                    href="https://resend.com/domains"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{fontSize: 11, color: 'var(--ink2)', textTransform: 'none', letterSpacing: 0, fontWeight: 500}}>
+                    Open Resend ↗
+                  </a>
+                </div>
                 {verified.domains.length === 0 ? (
                   <div style={{fontSize: 12, color: 'var(--ink3)'}}>No domains on this Resend account yet.</div>
                 ) : (
@@ -916,7 +929,13 @@ function SendingBlock() {
                     const badge = statusBadge(item.status);
                     return (
                       <div key={item.id} className="rowline" style={{padding: '5px 0'}}>
-                        <span style={{fontSize: 12, color: 'var(--ink)'}}>{item.name}</span>
+                        <a
+                          href={`https://resend.com/domains/${encodeURIComponent(item.id)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{fontSize: 12, color: 'var(--ink)'}}>
+                          {item.name}
+                        </a>
                         <span className={`badge ${badge.className}`}>{badge.label}</span>
                       </div>
                     );
@@ -939,6 +958,13 @@ function SendingBlock() {
               <span style={{fontSize: 10, letterSpacing: '.1em', textTransform: 'uppercase', color: 'var(--ink3)', fontWeight: 700}}>
                 DNS records{dns ? ` · ${dns.domain}` : ''}
               </span>
+              <a
+                href="https://resend.com/domains"
+                target="_blank"
+                rel="noreferrer"
+                style={{fontSize: 11, color: 'var(--ink2)'}}>
+                Open Resend ↗
+              </a>
               <div className="spacer" />
               {dns ? (
                 <span className={`badge ${dns.mode === 'cloudflare' ? 'ok' : 'warn'}`}>
@@ -1138,6 +1164,7 @@ export function AdminScreen() {
   const [createOpen, setCreateOpen] = useState(false);
   const [localPart, setLocalPart] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [mailDomain, setMailDomain] = useState('');
   const [roleType, setRoleType] = useState<MailboxRoleType>('personal');
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -1178,6 +1205,7 @@ export function AdminScreen() {
     setCreateError(null);
     setLocalPart('');
     setDisplayName('');
+    setMailDomain('');
     setRoleType('personal');
     setCreateOpen(true);
   }
@@ -1189,6 +1217,7 @@ export function AdminScreen() {
     const result = await createMailbox({
       localPart: localPart.trim(),
       ...(displayName.trim().length > 0 ? {name: displayName.trim()} : {}),
+      ...(mailDomain.trim().length > 0 ? {domain: mailDomain.trim()} : {}),
       roleType,
     });
     setBusy(null);
@@ -1476,6 +1505,14 @@ export function AdminScreen() {
                 />
               </div>
               <div className="f-row">
+                Domain
+                <input
+                  value={mailDomain}
+                  placeholder="leave empty for the primary domain, or e.g. other.com"
+                  onChange={event => setMailDomain(event.target.value)}
+                />
+              </div>
+              <div className="f-row">
                 Type
                 <select
                   value={roleType}
@@ -1486,7 +1523,8 @@ export function AdminScreen() {
                 </select>
               </div>
               <div style={{fontSize: 11, color: 'var(--ink3)'}}>
-                The address is created under the seeded account&apos;s domain.
+                Empty = the seeded account&apos;s (primary) domain. For another domain, add it first in
+                Domains; inbound routing works as soon as its MX record points here.
               </div>
               {createError ? (
                 <div style={{fontSize: 12, color: 'var(--error)'}}>{createError}</div>

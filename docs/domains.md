@@ -24,7 +24,11 @@ The API enforces this with the matrix in `app/src/server/roles.ts`
   `mail.<your-domain>`; it does **not** create the A/AAAA record, because the
   server does not know its own public IP.
 - Optional, for one-click DNS: `CLOUDFLARE_API_TOKEN` (DNS:Edit on the zone) and
-  `CLOUDFLARE_ZONE_ID`. Without them, the records are shown for manual setup.
+  `CLOUDFLARE_ZONE_ID` (or a per-domain `zone_id` entered when adding a domain,
+  which also covers extra zones). Without them, the records are shown for manual
+  setup. `CLOUDFLARE_ACCOUNT_ID` only adds the dashboard deep link.
+- For Resend-managed outbound, a Resend API key with domain access (not
+  send-only) is needed for Verify / Create DNS records; see `docs/send.md`.
 - The domain's DNS zone must already exist at your DNS host (Cloudflare or
   otherwise). Morrow never creates zones.
 
@@ -46,6 +50,29 @@ curl -s -X POST localhost:3000/api/domains \
 
 Invalid hostnames return `400 invalid_hostname`; adding the same hostname twice
 returns `409 domain_exists`.
+
+## Multiple domains
+
+There is no limit on receiving domains: add each one under **Admin → Domains**
+(one row each, with its own DKIM key, MX/SPF/DKIM/DMARC records, and optional
+Cloudflare zone id). Inbound routing works per domain: an alias or `*@domain`
+catch-all can deliver mail for any added domain into an existing account.
+
+Mailboxes can live on any added domain: in **Admin → New mailbox**, fill
+**Domain** with the added hostname (leave it empty for the primary domain). The
+address is then `local@that-domain`, receives mail once its MX points here and
+`Apply records` (or manual DNS) has published its records, and can log in to
+IMAP/Apple Mail like any other account.
+
+For outbound, each account sends From its own address; the sending provider must
+be allowed to send for that domain — with Resend, add and verify the domain in
+your Resend account. **Verify** in Admin → Sending lists every domain on the
+Resend account and their status; **Create DNS records** targets the domain
+configured in the sending settings.
+
+In-app deep links: each domain's records panel has **Open Cloudflare ↗** (the
+zone's DNS records page, needs `CLOUDFLARE_ACCOUNT_ID` for the direct URL) and
+the Sending screen links to **Open Resend ↗** / the individual Resend domains.
 
 ## 3. Publish the DNS records
 

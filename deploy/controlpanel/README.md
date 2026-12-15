@@ -21,6 +21,14 @@
 > invitees and send iTIP invitations (`Invitation: …`, `invite.ics`, METHOD:REQUEST;
 > updates bump SEQUENCE; deletions/removals send METHOD:CANCEL).
 >
+> **DNS/Resend in the UI:** Admin → Domains shows each domain's MX/SPF/DKIM/
+> DMARC records with Copy / Copy all, an **Apply records** button that writes
+> them straight to Cloudflare through the API (no CLI/agent needed), **Check
+> DNS**, **Open Cloudflare ↗** (direct DNS page), and **Open Resend ↗** links in
+> Admin → Sending. Multiple receiving domains can be added; mailboxes can be
+> created on the primary domain or any added domain (Admin → New mailbox →
+> Domain), and aliases/catch-alls route mail per domain.
+>
 > **Deploy note:** the app publishes host-mode ports, so `update_config.order`
 > must stay `stop-first` — a start-first roll fails with "host-mode port already
 > in use". Redeploy an existing stack with
@@ -55,7 +63,7 @@ the other stacks — documented here on purpose.
 | Let's Encrypt cert | `/etc/morrow/letsencrypt/live/mail.staticlabs.ro/{fullchain,privkey}.pem` |
 | Certbot DNS-01 credentials | `/etc/morrow/cloudflare.ini` (mode 600, not in git) |
 | Data volume | `morrow_morrow-data` (SQLite + attachment chunks) |
-| Secrets | `morrow_session_secret`, `morrow_resend_api_key` |
+| Secrets | `morrow_session_secret`, `morrow_resend_api_key`, `morrow_cloudflare_api_token` |
 
 ## First deploy
 

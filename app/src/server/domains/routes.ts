@@ -118,10 +118,13 @@ function applyDetail(outcome: ApplyOutcome): string {
 
 domainsRoutes.get('/api/domains', requireRole('domains.read'), c => {
   const items = listDomains().map(domainPayload);
+  const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID ?? '').trim();
   return c.json({
     items,
     total: items.length,
     cloudflare_configured: canApply({zone_id: envZoneId()}),
+    // Optional, only used to deep-link the Cloudflare DNS page for the zone.
+    cloudflare_account_id: accountId.length > 0 ? accountId : null,
   });
 });
 

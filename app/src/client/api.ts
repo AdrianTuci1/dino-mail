@@ -524,6 +524,8 @@ export async function createMailbox(input: {
   localPart: string;
   name?: string;
   roleType: MailboxRoleType;
+  /** Optional added domain; omitted = the primary (seeded) domain. */
+  domain?: string;
 }): Promise<ApiResult<{item: ApiMailbox}>> {
   return jsonRequest<{item: ApiMailbox}>('/api/admin/mailboxes', {
     method: 'POST',
