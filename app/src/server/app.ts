@@ -23,6 +23,8 @@ import type {AppVariables} from './roles.js';
 import {domainsRoutes} from './domains/routes.js';
 import {extraRoutes} from './mail/extra-routes.js';
 import {sendRoutes} from './mail/send-routes.js';
+import {formsAdminRoutes} from './forms/admin-routes.js';
+import {formsPublicRoutes} from './forms/public-routes.js';
 import {backupRoutes} from './storage/backup-routes.js';
 import {restoreRoutes} from './storage/restore-routes.js';
 
@@ -106,6 +108,16 @@ app.route('/api/calendar', calendarRoutes);
 // Writes land in the default account's calendar, so the owner sees the booking.
 app.route('/api/book', bookingRoutes);
 
+// Public form submissions: POST/OPTIONS /api/forms/:token, no session. This is
+// the ONLY CORS surface in the app (per-form allowed_origins, set inside the
+// router); the rest of the API stays same-origin. See server/forms/ and
+// docs/forms.md.
+app.route('/', formsPublicRoutes);
+
+// Forms admin (Admin → Forms): session + admin.access, acting account scoped.
+// Forms, submissions and replies (email from the acting account).
+app.route('/', formsAdminRoutes);
+
 // Domain onboarding (MX/SPF/DKIM/DMARC, Cloudflare apply, verify).
 app.route('/', domainsRoutes);
 
@@ -127,7 +139,9 @@ app.route('/', agentTokenRoutes);
 
 app.notFound(c => c.json({error: 'not_found'}, 404));
 
-// CORS is intentionally absent: the client is served from this same origin, so
-// no cross-origin browser call is allowed or needed.
+// CORS is intentionally absent globally: the client is served from this same
+// origin, so no cross-origin browser call is allowed or needed. The one
+// exception is the public form endpoint (/api/forms/:token), whose router sets
+// per-form Access-Control-Allow-Origin headers only for its allowed origins.
 
 export default app;

@@ -24,8 +24,13 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   `MAIL_SIGNATURE_TEXT`.
 - **Calendar + booking** — month view, recurrence with exceptions and per
   occurrence overrides, public booking page, tokenized ICS feed.
+- **Forms** — public `POST /api/forms/<token>` endpoints for static sites:
+  per-form CORS allow-list, `_gotcha` honeypot, per-IP rate limit, stored
+  submissions, notification email to any account/alias/external recipient with
+  **Reply-To = visitor**, and **Admin → Forms** to manage forms, read
+  submissions and reply by email (embed snippet included).
 - **Admin** — mailboxes, accounts, domains (MX/SPF/DKIM/DMARC), sending provider
-  (local / Resend / SMTP relay), app passwords, audit of agent tokens.
+  (local / Resend / SMTP relay), app passwords, forms, audit of agent tokens.
 - **Agents** — docs and scoped bearer tokens for `/api/agent`, plus a stdio
   **MCP server** (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
 - **Storage adapters** — attachments in SQLite (VPS + Worker), `fs` or R2;
@@ -39,6 +44,8 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
 [booking](docs/screens/booking.png) · [settings](docs/screens/settings.png) ·
 [sender identity](docs/screens/settings-identity.png) ·
+[forms](docs/screens/forms.png) ·
+[form submission + reply](docs/screens/forms-submission.png) ·
 [admin](docs/screens/admin.png) · [command palette](docs/screens/palette.png) ·
 [categories](docs/screens/categories.png) · [agent access](docs/screens/agent-access.png).
 
@@ -162,6 +169,7 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - [`docs/imap.md`](docs/imap.md) — IMAP capabilities, Apple Mail settings, keywords
 - [`docs/storage.md`](docs/storage.md) — attachment adapters, backup/restore, GC
 - [`docs/calendar.md`](docs/calendar.md) · [`docs/send.md`](docs/send.md) · [`docs/domains.md`](docs/domains.md)
+- [`docs/forms.md`](docs/forms.md) — public form endpoints, CORS, notifications, replies
 - [`docs/mcp.md`](docs/mcp.md) · [`app/docs/agent-api.md`](app/docs/agent-api.md)
 
 ## Known gaps
@@ -178,6 +186,9 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - Sender avatars in Gmail/Apple Mail for unknown senders are client-controlled
   (a brand logo there needs BIMI + a Verified Mark Certificate); our logo
   appears in the HTML signature and as the web app's profile image.
+- Forms: no CAPTCHA/Turnstile and no hosted public form page yet; the form is
+  embedded on the site. Rate limiting is in-memory and notification failure
+  after storage is not retried — see [`docs/forms.md`](docs/forms.md#gaps-and-limitations).
 
 ## License
 

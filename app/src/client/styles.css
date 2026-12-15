@@ -274,3 +274,11 @@ input{font:inherit}
   .brow{grid-template-columns:1fr}
 }
 
+/* ---------- forms (Admin → Forms) ---------- */
+.forms-roster{padding:0 26px 26px;display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px;align-items:start;overflow-x:auto;flex:none}
+.forms-table{min-width:0}
+.form-editor{min-width:0}
+.form-snippet{width:100%;min-height:250px;border:1px solid var(--line);border-radius:8px;padding:8px 9px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;line-height:1.55;color:var(--ink2);background:#FAFAFB;resize:vertical;outline:none;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (max-width:1200px){
+  .forms-roster{grid-template-columns:1fr}
+}

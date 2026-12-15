@@ -19,6 +19,11 @@
  * account by `resolveIdentityForSend()` and applied by `prepareOutgoing()` before
  * any provider call or Sent copy — see identity.ts and docs/send.md. With no
  * identity configured the message is byte-for-byte what it was before.
+ *
+ * `replyTo` is additive and off by default: when set, it becomes Resend's
+ * `reply_to`, nodemailer's `replyTo` and a `Reply-To` header in the stored raw
+ * MIME. Existing callers that omit it are unchanged (forms use it so replying to
+ * the notification reaches the visitor; see server/forms/ and docs/forms.md).
  */
 
 import nodemailer from 'nodemailer';
@@ -52,6 +57,11 @@ export interface Outgoing {
   to: string;
   cc?: string;
   bcc?: string;
+  /**
+   * Optional Reply-To address (e.g. the visitor of a form submission). When
+   * omitted, no Reply-To is sent and the message is exactly as before.
+   */
+  replyTo?: string;
   subject: string;
   text: string;
   html?: string;
@@ -126,6 +136,7 @@ function storeSentCopy(
     ...(prepared.fromName ? {fromName: prepared.fromName} : {}),
     to,
     cc,
+    ...(message.replyTo ? {replyTo: message.replyTo} : {}),
     subject: message.subject,
     text: message.text,
     ...(message.html ? {html: message.html} : {}),
@@ -187,6 +198,7 @@ async function sendViaResend(
     subject: message.subject,
     text: message.text,
     ...(message.html ? {html: message.html} : {}),
+    ...(message.replyTo ? {reply_to: message.replyTo} : {}),
     ...(message.attachments && message.attachments.length > 0
       ? {
           attachments: message.attachments.map(attachment => ({
@@ -223,6 +235,7 @@ async function sendViaSmtp(
     subject: message.subject,
     text: message.text,
     ...(message.html ? {html: message.html} : {}),
+    ...(message.replyTo ? {replyTo: message.replyTo} : {}),
     ...(message.attachments && message.attachments.length > 0
       ? {
           attachments: message.attachments.map(attachment => ({

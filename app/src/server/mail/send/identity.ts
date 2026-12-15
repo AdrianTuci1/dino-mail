@@ -58,6 +58,8 @@ export interface OutgoingLike {
   to: string;
   cc?: string;
   bcc?: string;
+  /** Optional Reply-To; passed through untouched (branding never sets it). */
+  replyTo?: string;
   subject: string;
   text: string;
   html?: string;

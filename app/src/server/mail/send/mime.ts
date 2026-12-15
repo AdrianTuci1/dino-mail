@@ -42,6 +42,11 @@ export interface RawMessageInput {
   fromName?: string;
   to: readonly string[];
   cc?: readonly string[];
+  /**
+   * Optional Reply-To header value (one address or a comma-separated list).
+   * Omitted from the MIME entirely when unset.
+   */
+  replyTo?: string;
   subject: string;
   text: string;
   html?: string;
@@ -165,6 +170,23 @@ function rfc5322Date(date: Date): string {
   return `${days[date.getUTCDay()]}, ${pad(date.getUTCDate())} ${months[date.getUTCMonth()]} ${date.getUTCFullYear()} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} +0000`;
 }
 
+/**
+ * `Reply-To` header value: newlines/tabs flattened (never a header injection),
+ * RFC 2047 encoded when non-ASCII, and long comma-separated lists folded at
+ * commas onto continuation lines (RFC 5322 FWS). A single address stays on one
+ * line; addresses are never split mid-token.
+ */
+export function replyToHeader(value: string): string {
+  const clean = headerValue(value);
+  if (!/^[\x20-\x7e]*$/.test(clean)) return encodeHeaderValue(clean);
+  if (clean.length <= 78 || !clean.includes(',')) return clean;
+  return clean
+    .split(',')
+    .map(part => part.trim())
+    .filter(part => part.length > 0)
+    .join(',\r\n ');
+}
+
 /** Encodes trailing whitespace, which would otherwise be lost/stripped. */
 function encodeTrailingWhitespace(line: string): string {
   if (line.endsWith(' ')) return `${line.slice(0, -1)}=20`;
@@ -282,6 +304,9 @@ export function buildRawMessage(input: RawMessageInput): string {
     `From: ${input.fromName ? formatFromHeader(input.fromName, input.from) : encodeHeaderValue(input.from)}`,
     `To: ${headerValue(input.to.join(', '))}`,
     ...(input.cc && input.cc.length > 0 ? [`Cc: ${headerValue(input.cc.join(', '))}`] : []),
+    ...(input.replyTo && headerValue(input.replyTo).length > 0
+      ? [`Reply-To: ${replyToHeader(input.replyTo)}`]
+      : []),
     `Subject: ${encodeHeaderValue(input.subject)}`,
     `Message-ID: ${input.messageId}`,
     `Date: ${rfc5322Date(input.date ?? new Date())}`,

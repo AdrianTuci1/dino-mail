@@ -14,6 +14,7 @@ import {CalendarScreen} from './screens/Calendar';
 import {BookingScreen} from './screens/Booking';
 import {AdminScreen} from './screens/Admin';
 import {DomainsScreen} from './screens/Domains';
+import {FormsScreen} from './screens/Forms';
 import {SettingsScreen} from './screens/Settings';
 import {AccountsAdminScreen} from './screens/AccountsAdmin';
 import {navigate, screenFromPath, usePathname, type Screen} from './router';
@@ -41,6 +42,7 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
+  ClipboardList,
   Command,
   FileText,
   Globe,
@@ -76,6 +78,7 @@ const MAIL_NAV: ReadonlyArray<{key: string; label: string; icon: LucideIcon}> = 
 const ADMIN_NAV: ReadonlyArray<{label: string; path: string; icon: LucideIcon}> = [
   {label: 'Domains', path: '/admin/domains', icon: Globe},
   {label: 'Mailboxes', path: '/admin', icon: Mailbox},
+  {label: 'Forms', path: '/admin/forms', icon: ClipboardList},
   {label: 'Accounts', path: '/admin/accounts', icon: Users},
 ];
 
@@ -455,8 +458,17 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
         label: 'Admin',
         icon: ShieldCheck,
         hint: '/admin',
-        keywords: 'admin mailboxes domains',
+        keywords: 'admin mailboxes domains forms',
         run: () => navigate('/admin'),
+      },
+      {
+        id: 'go-admin-forms',
+        group: 'Go to',
+        label: 'Admin · Forms',
+        icon: ClipboardList,
+        hint: '/admin/forms',
+        keywords: 'forms submissions contact endpoint embed reply',
+        run: () => navigate('/admin/forms'),
       },
       {
         id: 'go-admin-accounts',
@@ -625,7 +637,9 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
     ? 'Accounts'
     : path.startsWith('/admin/domains')
       ? 'Domains'
-      : 'Mailboxes';
+      : path.startsWith('/admin/forms')
+        ? 'Forms'
+        : 'Mailboxes';
 
   /**
    * Opens the composer. Reply/Forward from the reader hand over a prefill
@@ -1117,7 +1131,14 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
             />
           )}
           {screen === 'calendar' && <CalendarScreen />}
-          {screen === 'admin' && (path.startsWith('/admin/domains') ? <DomainsScreen /> : <AdminScreen />)}
+          {screen === 'admin' &&
+            (path.startsWith('/admin/domains') ? (
+              <DomainsScreen />
+            ) : path.startsWith('/admin/forms') ? (
+              <FormsScreen />
+            ) : (
+              <AdminScreen />
+            ))}
           {screen === 'settings' && <SettingsScreen onSignOut={onLogout} />}
           {screen === 'accountsAdmin' && <AccountsAdminScreen />}
         </div>

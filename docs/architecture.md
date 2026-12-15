@@ -105,7 +105,9 @@ TLS when `IMAP_TLS_KEY`/`IMAP_TLS_CERT` are set (implicit or STARTTLS, see
 Provider config is stored in SQLite and editable in Admin → Sending; the Resend
 key never leaves the server unmasked. DNS records can be created through the
 Cloudflare API when a token is configured, otherwise they are shown for manual
-setup.
+setup. `Outgoing.replyTo` is an optional additive field passed to Resend
+(`reply_to`), nodemailer (`replyTo`) and the stored raw MIME (`Reply-To`);
+existing senders are unchanged when it is omitted.
 
 ## Sender identity and signatures
 
@@ -126,6 +128,40 @@ invites, test sends), and the Agent API reply — which builds its own provider
 call for threading headers — calls the same helpers. With no identity
 configured, outbound mail is byte-for-byte unchanged. Full behaviour and the
 BIMI/VMC caveat: [`send.md`](send.md#sender-identity-signature-and-avatar).
+
+## Forms
+
+`server/forms/**` adds public form endpoints, stored submissions and Reply via
+email (Admin → Forms). Two lazily created tables (`forms`, `form_submissions`)
+hold definitions (owning account, name, `public_token`, recipient, allowed
+origins, redirect, email field, active/store flags) and submissions (flat
+`data_json`, visitor email/name, IP, user agent, read/replied state).
+
+- **Public API**: `OPTIONS`/`POST /api/forms/:token` (no session). The token is
+  the credential — random 32-char default, or an operator-chosen slug such as
+  `contact`. Per-form `allowed_origins` drive the **only CORS in the app**
+  (`Access-Control-Allow-Origin` echo + `Vary: Origin`; disallowed origins get
+  403 with no CORS headers; no global CORS middleware). A `_gotcha` honeypot
+  fakes success, an in-memory per form+IP sliding window (5/min, 20/hour)
+  answers 429 + `Retry-After`, bodies are capped at 64 KB/50 fields/5000 chars,
+  and a valid visitor email is required.
+- **Notification**: sent via `sendMail` with the form owner's identity (From
+  display name + branding footer), To = recipient, **Reply-To = visitor**,
+  subject `New form submission: <name> — <email>`; text + HTML bodies list all
+  fields. `success_redirect` only applies to browser form posts (urlencoded +
+  non-JSON `Accept`); JSON requests and `Accept: application/json` always get
+  200 JSON.
+- **Admin API**: `/api/admin/forms` CRUD + `rotate-token`, `/recipients`
+  suggestions (accounts/aliases selectable, catch-all markers not), and
+  `/submissions` list/detail/read/reply, all `admin.access` + acting-account
+  scoped. Replying sends from the acting account (`Re: <form name>`) with the
+  quoted original appended once, stores a Sent copy, and marks the submission
+  read/replied.
+- **UI**: `client/screens/Forms.tsx` at `/admin/forms` (Admin → Forms nav +
+  palette) with Forms and Submissions tabs, endpoint copy and embed snippet.
+
+Contract, CORS/error matrix, embed snippet, live `staticlabs.ro` integration and
+gaps: [`forms.md`](forms.md).
 
 ## Known gaps
 

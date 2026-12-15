@@ -142,6 +142,8 @@ export interface ResendSendPayload {
   to: string[];
   cc?: string[];
   bcc?: string[];
+  /** Optional Reply-To (Resend API field `reply_to`); omitted when unset. */
+  reply_to?: string;
   subject: string;
   text: string;
   html?: string;
@@ -157,6 +159,7 @@ export async function sendResendEmail(key: string, payload: ResendSendPayload): 
       to: payload.to,
       ...(payload.cc && payload.cc.length > 0 ? {cc: payload.cc} : {}),
       ...(payload.bcc && payload.bcc.length > 0 ? {bcc: payload.bcc} : {}),
+      ...(payload.reply_to ? {reply_to: payload.reply_to} : {}),
       subject: payload.subject,
       text: payload.text,
       ...(payload.html ? {html: payload.html} : {}),
