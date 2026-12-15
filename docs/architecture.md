@@ -107,6 +107,26 @@ key never leaves the server unmasked. DNS records can be created through the
 Cloudflare API when a token is configured, otherwise they are shown for manual
 setup.
 
+## Sender identity and signatures
+
+`server/branding/**` owns a per-account sender identity in a lazily created
+`account_identity` table (display name, signature text, ≤512 KiB profile image,
+`updated_at`), with `MAIL_FROM_NAME` / `MAIL_SIGNATURE_TEXT` as env fallbacks.
+`GET/PUT /api/settings/identity` edit the acting account; the public,
+session-less `GET /api/branding/avatar` serves the profile image that email
+signatures embed (`ETag`/`Last-Modified`, long `Cache-Control`).
+
+`mail/send/identity.ts` resolves the sending account's identity and applies it
+at send time: the From display name (RFC 2047-safe in raw MIME; UTF-8 in
+Resend/nodemailer payloads), the plain-text signature (`\n\n-- \n…`) and the
+inline-styled HTML `<div data-morrow-signature>` (44×44 avatar + bold display
+name + escaped signature lines). `sendMail()` applies it for every path that
+funnels through it (composer, Agent API send, SMTP submission, calendar
+invites, test sends), and the Agent API reply — which builds its own provider
+call for threading headers — calls the same helpers. With no identity
+configured, outbound mail is byte-for-byte unchanged. Full behaviour and the
+BIMI/VMC caveat: [`send.md`](send.md#sender-identity-signature-and-avatar).
+
 ## Known gaps
 
 - Inbound routing: SMTP stores every message for the default account; `domains`,

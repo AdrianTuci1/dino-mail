@@ -32,6 +32,7 @@ import type {ComposePrefill} from './mail-extra';
 import type {ComposeDraftPrefill} from './compose-api';
 import {LoginScreen, type LoginMode} from './Login';
 import {fetchMe, fetchSetupStatus, logout, type Me} from './auth-api';
+import {fetchSenderIdentity, IDENTITY_CHANGED_EVENT} from './settings-api';
 import {
   Archive,
   ArrowLeft,
@@ -240,6 +241,8 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<string | null>(null);
+  // Sender identity profile image for the topbar avatar (falls back to initials).
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
   const adminAllowed = canUseAdmin(me.role) || accounts?.currentPermission === 'manage';
   const initials = me.email.trim().slice(0, 2).toUpperCase() || '··';
@@ -293,6 +296,25 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
   useEffect(() => {
     void refreshAccounts();
   }, [refreshAccounts, mailVersion]);
+
+  /** Refresh the topbar avatar from the acting account's identity. */
+  const refreshAvatar = useCallback(async () => {
+    const result = await fetchSenderIdentity();
+    setAvatarUrl(result.ok ? result.data.avatarUrl : null);
+  }, []);
+
+  useEffect(() => {
+    // Refetched when the acting account changes and after Settings saves.
+    void refreshAvatar();
+  }, [refreshAvatar, accounts?.current]);
+
+  useEffect(() => {
+    function onIdentityChanged(): void {
+      void refreshAvatar();
+    }
+    window.addEventListener(IDENTITY_CHANGED_EVENT, onIdentityChanged);
+    return () => window.removeEventListener(IDENTITY_CHANGED_EVENT, onIdentityChanged);
+  }, [refreshAvatar]);
 
   useEffect(() => {
     if (screen !== 'mail') return;
@@ -860,12 +882,25 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
               title={me.email}
               aria-label={`Cont: ${me.email}`}
               aria-expanded={menuOpen}
+              style={
+                avatarUrl
+                  ? {padding: 0, overflow: 'hidden', background: 'var(--muted)'}
+                  : undefined
+              }
               onClick={event => {
                 event.stopPropagation();
                 setSwitcherOpen(false);
                 setMenuOpen(open => !open);
               }}>
-              {initials}
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt=""
+                  style={{width: '100%', height: '100%', objectFit: 'cover', display: 'block'}}
+                />
+              ) : (
+                initials
+              )}
             </button>
             {menuOpen && (
               <div

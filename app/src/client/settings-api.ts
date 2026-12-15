@@ -19,6 +19,8 @@
  *   PATCH  /api/admin/mailboxes/:id                {disabled}
  *   GET    /api/calendar/settings
  *   GET    /api/send/status
+ *   GET    /api/settings/identity
+ *   PUT    /api/settings/identity
  *   POST   /api/auth/logout
  */
 
@@ -129,6 +131,47 @@ export interface SendStatus {
   verified: boolean;
 }
 
+/** PUT /api/settings/identity avatar payload (base64, no data: prefix needed). */
+export interface SenderAvatarInput {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  contentBase64: string;
+}
+
+/** Sparse update accepted by PUT /api/settings/identity. */
+export interface SenderIdentityUpdate {
+  displayName?: string;
+  signatureText?: string;
+  /** `null` removes the stored profile image. */
+  avatar?: SenderAvatarInput | null;
+}
+
+/**
+ * GET/PUT /api/settings/identity: the acting account's sender identity.
+ *
+ * `displayName`/`signatureText` are already the effective values (stored row
+ * overrides the env defaults shown in `defaults`); `avatarUrl` is the versioned
+ * public URL (`?v=updatedAt`) or null when no image is uploaded.
+ */
+export interface SenderIdentity {
+  displayName: string;
+  signatureText: string;
+  avatarUrl: string | null;
+  hasAvatar: boolean;
+  defaults: {displayName: string; signatureText: string};
+  updatedAt: number | null;
+}
+
+/**
+ * Window event fired after the sender identity is saved, so the app shell can
+ * refresh the topbar avatar without a reload (same-origin, same tab).
+ */
+export const IDENTITY_CHANGED_EVENT = 'morrow:identity-changed';
+
+export function notifyIdentityChanged(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(IDENTITY_CHANGED_EVENT));
+}
+
 /** A failed call, with the machine code the server returned (or a fetch fallback). */
 export interface ApiFailure {
   ok: false;
@@ -151,6 +194,10 @@ const FRIENDLY_MESSAGE: Record<string, string> = {
   network_error: 'Could not reach the server.',
   invalid_request: 'The server rejected the request.',
   invalid_email: 'Enter a valid email address.',
+  invalid_display_name: 'Display names can be up to 120 characters, on one line.',
+  invalid_signature: 'Signatures can be up to 4000 characters.',
+  invalid_avatar: 'Upload a PNG, JPEG or WebP image.',
+  avatar_too_large: 'Profile images can be up to 512 KiB.',
 };
 
 function messageFor(status: number, code: string, serverMessage: unknown): string {
@@ -286,6 +333,21 @@ export function fetchCalendarSettings(): Promise<ApiResult<CalendarSettings>> {
 /** GET /api/send/status — provider/from/detail for the delivery summary. */
 export function fetchSendStatus(): Promise<ApiResult<SendStatus>> {
   return request<SendStatus>('/api/send/status');
+}
+
+/** GET /api/settings/identity — the acting account's sender identity. */
+export function fetchSenderIdentity(): Promise<ApiResult<SenderIdentity>> {
+  return request<SenderIdentity>('/api/settings/identity');
+}
+
+/** PUT /api/settings/identity — save display name, signature and/or avatar. */
+export function saveSenderIdentity(
+  input: SenderIdentityUpdate,
+): Promise<ApiResult<SenderIdentity>> {
+  return request<SenderIdentity>('/api/settings/identity', {
+    method: 'PUT',
+    ...jsonBody(input),
+  });
 }
 
 /** POST /api/auth/logout — deletes the session row and clears the cookie. */

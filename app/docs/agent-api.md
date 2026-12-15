@@ -496,6 +496,13 @@ Body: `{to, cc?, bcc?, subject, text, html?, attachments?}`. Uses the **same sen
 pipeline as the web composer** (stored provider config → env → `local`;
 Resend/SMTP/local) and always stores a Sent copy.
 
+Both `POST /send` and `POST /reply` carry the token account's **sender identity**:
+the From display name and the signature/footer configured in **Settings → Sender
+identity & signature** (or the `MAIL_FROM_NAME` / `MAIL_SIGNATURE_TEXT` env
+fallbacks), applied by the shared `mail/send/identity.ts` helpers. Response
+shapes are unchanged; an account with no identity behaves exactly as before.
+Details, raw MIME examples and the HTML footer: `docs/send.md#sender-identity-signature-and-avatar`.
+
 `attachments` is the composer's inline shape, with the composer's limits:
 
 ```json
@@ -595,6 +602,10 @@ Reading the stored reply (`GET /api/agent/messages/:id`) then shows the threadin
 and `GET /api/agent/threads/<orig-1@example.com>` returns both messages
 (`count: 2`). An original without a Message-ID (or without a usable sender)
 answers `400 not_repliable`.
+
+`from.name` is the account's sender-identity display name when one is configured
+(and `Me` otherwise); the Sent copy's raw MIME carries the same display name in
+its `From` header and the signature footer in its text/HTML body.
 
 ### `POST /api/agent/messages/:id/flags`
 
@@ -894,4 +905,6 @@ the local reader/IMAP see the thread. The composer's shared `sendMail` helper in
 `mail/send/index.ts` does not accept custom headers (it is out of scope for the
 agent work), which is why the reply path builds its outbound call in
 `server/agent/reply.ts` while reusing the same `resolveSendConfig()` provider
-selection/DKIM rules and the same Sent-copy shape.
+selection/DKIM rules, the same sender-identity helpers (`resolveIdentityForSend` +
+`prepareOutgoing` from `mail/send/identity.ts`, so the From display name and
+signature/footer match `sendMail`), and the same Sent-copy shape.

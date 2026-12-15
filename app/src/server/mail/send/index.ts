@@ -14,6 +14,11 @@
  * Resend and nodemailer understand that shape directly, and the local/Sent copy
  * is serialized as real multipart MIME by mime.ts so IMAP clients can read the
  * attachment back from BODY[]. Caps: 10 files, 5 MB decoded total.
+ *
+ * Sender identity (From display name + signature/footer) is resolved per sending
+ * account by `resolveIdentityForSend()` and applied by `prepareOutgoing()` before
+ * any provider call or Sent copy — see identity.ts and docs/send.md. With no
+ * identity configured the message is byte-for-byte what it was before.
  */
 
 import nodemailer from 'nodemailer';
@@ -35,6 +40,11 @@ import {
 } from './config-store.js';
 import {buildRawMessage} from './mime.js';
 import {sendResendEmail} from './resend.js';
+import {
+  prepareOutgoing,
+  resolveIdentityForSend,
+  type PreparedOutgoing,
+} from './identity.js';
 
 export type {OutgoingAttachment} from './attachments.js';
 
@@ -98,7 +108,12 @@ export function parseRecipients(value: string, field: 'to' | 'cc' | 'bcc'): stri
  * The stored raw is a complete MIME message (see mime.ts), which is what makes
  * attachments readable back through IMAP BODY[] and the reader's attachment API.
  */
-function storeSentCopy(message: Outgoing, from: string, accountId = defaultAccount.id): {id: string; messageId: string} {
+function storeSentCopy(
+  prepared: PreparedOutgoing<Outgoing>,
+  accountId = defaultAccount.id,
+): {id: string; messageId: string} {
+  const message = prepared.message;
+  const from = prepared.fromAddress;
   const mailboxId = ensureMailbox(accountId, 'Sent', 'sent');
   const id = randomUUID();
   const domain = from.split('@')[1] ?? 'localhost';
@@ -108,6 +123,7 @@ function storeSentCopy(message: Outgoing, from: string, accountId = defaultAccou
 
   const raw = buildRawMessage({
     from,
+    ...(prepared.fromName ? {fromName: prepared.fromName} : {}),
     to,
     cc,
     subject: message.subject,
@@ -131,7 +147,7 @@ function storeSentCopy(message: Outgoing, from: string, accountId = defaultAccou
     uid,
     messageId,
     messageId,
-    'Me',
+    prepared.fromName || 'Me',
     from,
     JSON.stringify([...to, ...cc]),
     message.subject,
@@ -155,11 +171,16 @@ function missingCredentials(config: ResolvedSendConfig): string | null {
   return null;
 }
 
-async function sendViaResend(message: Outgoing, config: ResolvedSendConfig, accountId?: string): Promise<SendResult> {
+async function sendViaResend(
+  prepared: PreparedOutgoing<Outgoing>,
+  config: ResolvedSendConfig,
+  accountId?: string,
+): Promise<SendResult> {
   if (!config.resend_api_key) throw new Error(missingCredentials(config) ?? 'Resend API key missing');
+  const message = prepared.message;
 
   const data = await sendResendEmail(config.resend_api_key, {
-    from: config.from_address,
+    from: prepared.from,
     to: splitRecipients(message.to),
     ...(message.cc ? {cc: splitRecipients(message.cc)} : {}),
     ...(message.bcc ? {bcc: splitRecipients(message.bcc)} : {}),
@@ -180,17 +201,22 @@ async function sendViaResend(message: Outgoing, config: ResolvedSendConfig, acco
       : {}),
   });
 
-  const stored = storeSentCopy(message, config.from_address, accountId);
+  const stored = storeSentCopy(prepared, accountId);
   return {provider: 'resend', id: stored.id, ...(data.id ? {messageId: data.id} : {})};
 }
 
-async function sendViaSmtp(message: Outgoing, config: ResolvedSendConfig, accountId?: string): Promise<SendResult> {
+async function sendViaSmtp(
+  prepared: PreparedOutgoing<Outgoing>,
+  config: ResolvedSendConfig,
+  accountId?: string,
+): Promise<SendResult> {
   if (!config.smtp_url) throw new Error(missingCredentials(config) ?? 'SMTP_URL is not set');
+  const message = prepared.message;
 
   const transport = nodemailer.createTransport(config.smtp_url);
   const dkim = dkimTransportOptions();
   const info = await transport.sendMail({
-    from: config.from_address,
+    from: prepared.from,
     to: splitRecipients(message.to),
     ...(message.cc ? {cc: splitRecipients(message.cc)} : {}),
     ...(message.bcc ? {bcc: splitRecipients(message.bcc)} : {}),
@@ -209,12 +235,16 @@ async function sendViaSmtp(message: Outgoing, config: ResolvedSendConfig, accoun
     ...(dkim ? {dkim} : {}),
   });
 
-  const stored = storeSentCopy(message, config.from_address, accountId);
+  const stored = storeSentCopy(prepared, accountId);
   return {provider: 'smtp', id: stored.id, ...(info.messageId ? {messageId: info.messageId} : {})};
 }
 
-function sendLocal(message: Outgoing, config: ResolvedSendConfig, accountId?: string): SendResult {
-  const stored = storeSentCopy(message, config.from_address, accountId);
+function sendLocal(
+  prepared: PreparedOutgoing<Outgoing>,
+  config: ResolvedSendConfig,
+  accountId?: string,
+): SendResult {
+  const stored = storeSentCopy(prepared, accountId);
   return {provider: 'local', id: stored.id, messageId: stored.messageId};
 }
 
@@ -232,13 +262,18 @@ export async function sendMail(message: Outgoing, identity: SendIdentity = {}): 
 
   const base = resolveSendConfig();
   const config = identity.fromAddress ? {...base, from_address: identity.fromAddress} : base;
+  // The sending account's branding: From display name + signature/footer. Every
+  // outbound path that funnels through sendMail gets it, and the Sent copy keeps
+  // exactly what was sent (raw MIME + body_text + from_name).
+  const branding = resolveIdentityForSend(identity.accountId, config.from_address);
+  const prepared = prepareOutgoing(message, branding);
   switch (config.provider) {
     case 'resend':
-      return sendViaResend(message, config, identity.accountId);
+      return sendViaResend(prepared, config, identity.accountId);
     case 'smtp':
-      return sendViaSmtp(message, config, identity.accountId);
+      return sendViaSmtp(prepared, config, identity.accountId);
     default:
-      return sendLocal(message, config, identity.accountId);
+      return sendLocal(prepared, config, identity.accountId);
   }
 }
 

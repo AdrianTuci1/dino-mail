@@ -134,6 +134,8 @@ function baseEnv(ports, dbPath) {
     'SUBMISSION_TLS_MODE', 'SUBMISSION_TLS_KEY', 'SUBMISSION_TLS_CERT', 'SUBMISSION_TLS_PORT',
     'SMTP_TLS_KEY', 'SMTP_TLS_CERT', 'DKIM_DOMAIN', 'DKIM_SELECTOR', 'DKIM_PRIVATE_KEY',
     'SEND_PROVIDER', 'SMTP_URL', 'RESEND_API_KEY', 'MAIL_FROM',
+    // Sender identity env fallbacks (branding feature): keep this smoke hermetic.
+    'MAIL_FROM_NAME', 'MAIL_SIGNATURE_TEXT',
   ]) {
     delete env[key];
   }

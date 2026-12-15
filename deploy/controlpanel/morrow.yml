@@ -45,6 +45,8 @@ services:
       ADMIN_EMAIL: hello@staticlabs.ro
       ADMIN_NAME: staticlabs
       MAIL_FROM: hello@staticlabs.ro
+      # Fallback sender display name (Settings → Sender identity overrides it).
+      MAIL_FROM_NAME: Staticlabs
       SEND_PROVIDER: resend
       TZ: Europe/Bucharest
       # Inbound SMTP on 25 (STARTTLS offered opportunistically).

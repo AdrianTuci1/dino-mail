@@ -16,6 +16,7 @@ import {readSession} from './auth/session.js';
 import {authRoutes} from './auth/routes.js';
 import {accountRoutes} from './auth/account-routes.js';
 import {appPasswordRoutes} from './auth/app-password-routes.js';
+import {brandingRoutes} from './branding/routes.js';
 import {bookingRoutes} from './calendar/booking.js';
 import {calendarRoutes} from './calendar/routes.js';
 import type {AppVariables} from './roles.js';
@@ -110,6 +111,12 @@ app.route('/', domainsRoutes);
 
 // Self-service credentials for IMAP/SMTP clients (Apple Mail).
 app.route('/', appPasswordRoutes);
+
+// Sender identity & signature (Settings): GET/PUT /api/settings/identity, plus
+// the public, session-less GET /api/branding/avatar that email signatures point
+// their <img> at. Backed by the lazily created account_identity table; applied
+// to every outbound message by mail/send/identity.ts. See docs/send.md.
+app.route('/', brandingRoutes);
 
 // Agent access: per-account bearer tokens (mm_…) for MCP servers and other HTTP
 // agents. Mounted under /api/agent, cookie-free by design: the token resolves to

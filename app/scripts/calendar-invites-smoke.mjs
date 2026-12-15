@@ -259,6 +259,9 @@ async function main() {
     'RESEND_API_KEY',
     'SMTP_URL',
     'MAIL_FROM',
+    // Sender identity env fallbacks (branding feature): keep this smoke hermetic.
+    'MAIL_FROM_NAME',
+    'MAIL_SIGNATURE_TEXT',
     'BOOKING_SLUG',
   ]) {
     delete env[key];

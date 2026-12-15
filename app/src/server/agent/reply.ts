@@ -24,6 +24,7 @@ import {db, ensureMailbox, nextUid} from '../mail/db.js';
 import {resolveSendConfig, type SendProvider} from '../mail/send/config-store.js';
 import {assertAttachmentLimits, type OutgoingAttachment} from '../mail/send/attachments.js';
 import {SendApiError} from '../mail/send/errors.js';
+import {prepareOutgoing, resolveIdentityForSend} from '../mail/send/identity.js';
 import {buildRawMessage} from '../mail/send/mime.js';
 import type {ReplySource} from './messages.js';
 
@@ -100,6 +101,8 @@ function splitRecipients(value: string): string[] {
 function storeReplyCopy(input: {
   accountId: string;
   from: string;
+  /** From display name applied by the sender identity ('' when none). */
+  fromName?: string;
   to: string;
   subject: string;
   text: string;
@@ -115,6 +118,7 @@ function storeReplyCopy(input: {
   const raw = withThreadingHeaders(
     buildRawMessage({
       from: input.from,
+      ...(input.fromName ? {fromName: input.fromName} : {}),
       to,
       subject: input.subject,
       text: input.text,
@@ -140,7 +144,7 @@ function storeReplyCopy(input: {
     input.messageId,
     input.threadId,
     input.threading.inReplyTo,
-    'Me',
+    input.fromName || 'Me',
     input.from,
     JSON.stringify(to),
     input.subject,
@@ -331,31 +335,46 @@ export async function sendReply(input: {
   const base = resolveSendConfig();
   // Reply as the token's account, like the composer sends as the acting account.
   const config = {...base, from_address: input.fromAddress};
-
-  await deliver(
-    config.provider,
-    config,
+  // Same sender identity as sendMail(): From display name + signature/footer,
+  // resolved for the token's account. The agent reply builds its own provider
+  // call (threading headers), so it applies the shared helpers explicitly.
+  const branding = resolveIdentityForSend(input.accountId, config.from_address);
+  const prepared = prepareOutgoing(
     {
-      from: config.from_address,
       to: input.source.fromEmail,
       subject,
       text: input.text,
       ...(input.html ? {html: input.html} : {}),
       ...(attachments.length > 0 ? {attachments} : {}),
     },
+    branding,
+  );
+
+  await deliver(
+    config.provider,
+    config,
+    {
+      from: prepared.from,
+      to: input.source.fromEmail,
+      subject,
+      text: prepared.message.text,
+      ...(prepared.message.html ? {html: prepared.message.html} : {}),
+      ...(attachments.length > 0 ? {attachments} : {}),
+    },
     threading,
   );
 
   const id = randomUUID();
-  const domain = config.from_address.split('@')[1] ?? 'localhost';
+  const domain = prepared.fromAddress.split('@')[1] ?? 'localhost';
   const messageId = `<${id}@${domain}>`;
   const storedId = storeReplyCopy({
     accountId: input.accountId,
-    from: config.from_address,
+    from: prepared.fromAddress,
+    fromName: prepared.fromName,
     to: input.source.fromEmail,
     subject,
-    text: input.text,
-    ...(input.html ? {html: input.html} : {}),
+    text: prepared.message.text,
+    ...(prepared.message.html ? {html: prepared.message.html} : {}),
     ...(attachments.length > 0 ? {attachments} : {}),
     messageId,
     threading,

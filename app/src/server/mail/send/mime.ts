@@ -32,8 +32,14 @@ const MAX_LINE = 76;
 
 /** Everything needed to serialize one message. */
 export interface RawMessageInput {
-  /** Envelope From, e.g. `you@example.com`; display names pass through. */
+  /** From address, e.g. `you@example.com`; a pre-formatted display name passes through. */
   from: string;
+  /**
+   * Optional From display name (e.g. `Staticlabs`). When set, the header becomes
+   * `Name <from>` with a quoted-string / RFC 2047 encoded name; when absent the
+   * `from` value is written exactly as before (plain address stays untouched).
+   */
+  fromName?: string;
   to: readonly string[];
   cc?: readonly string[];
   subject: string;
@@ -76,6 +82,55 @@ export function encodeHeaderValue(value: string): string {
   }
   if (current.length > 0) words.push(current);
   return words.map(word => `=?UTF-8?B?${Buffer.from(word, 'utf8').toString('base64')}?=`).join(' ');
+}
+
+/**
+ * RFC 5322 atom characters allowed unquoted in a display name phrase. A name
+ * made only of these (plus single spaces between words) can be written bare;
+ * anything else — commas, dots, quotes, `@`, `<>`… — must be a quoted-string.
+ */
+const ATOM = "A-Za-z0-9!#$%&'*+\\-/=?^_`{|}~";
+const PHRASE = new RegExp(`^[${ATOM}]+(?: [${ATOM}]+)*$`);
+
+/** Flattens newlines/tabs and trims, so a display name can never inject a header. */
+function cleanDisplayName(name: string): string {
+  return name.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+/** Bare when it is a valid phrase; otherwise a quoted-string with `\` and `"` escaped. */
+function quoteDisplayName(name: string): string {
+  if (PHRASE.test(name)) return name;
+  return `"${name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * From value for JSON provider payloads (Resend / nodemailer).
+ *
+ * UTF-8 display names are kept as-is — both providers parse the mailbox and
+ * encode the name themselves — and specials get a quoted-string so the address
+ * still parses. Returns the plain address when no display name is configured.
+ */
+export function formatFrom(displayName: string | null | undefined, address: string): string {
+  const name = cleanDisplayName(displayName ?? '');
+  const cleanAddress = headerValue(address);
+  if (name.length === 0) return cleanAddress;
+  return `${quoteDisplayName(name)} <${cleanAddress}>`;
+}
+
+/**
+ * From header value for the raw MIME we store (and IMAP serves).
+ *
+ * ASCII names are written bare or as a quoted-string; non-ASCII names are RFC
+ * 2047 encoded-word(s) so the header stays pure ASCII (the stored raw is TEXT).
+ * Only the display name is encoded — the `<address>` must stay literal for the
+ * address parser to find it.
+ */
+export function formatFromHeader(displayName: string | null | undefined, address: string): string {
+  const name = cleanDisplayName(displayName ?? '');
+  const cleanAddress = headerValue(address);
+  if (name.length === 0) return encodeHeaderValue(cleanAddress);
+  const encoded = /^[\x20-\x7e]*$/.test(name) ? quoteDisplayName(name) : encodeHeaderValue(name);
+  return `${encoded} <${cleanAddress}>`;
 }
 
 /** ASCII fallback used inside quoted MIME parameters. */
@@ -224,7 +279,7 @@ export function buildRawMessage(input: RawMessageInput): string {
   const attachments = input.attachments ?? [];
   const html = input.html && input.html.length > 0 ? input.html : undefined;
   const headers: string[] = [
-    `From: ${encodeHeaderValue(input.from)}`,
+    `From: ${input.fromName ? formatFromHeader(input.fromName, input.from) : encodeHeaderValue(input.from)}`,
     `To: ${headerValue(input.to.join(', '))}`,
     ...(input.cc && input.cc.length > 0 ? [`Cc: ${headerValue(input.cc.join(', '))}`] : []),
     `Subject: ${encodeHeaderValue(input.subject)}`,

@@ -55,6 +55,177 @@ Open `/admin` and scroll to **Sending**.
 provider. `local` records a Sent copy; `resend`/`smtp` really deliver it, so you
 should receive the mail at `ADMIN_EMAIL`.
 
+## Sender identity, signature and avatar
+
+Every account can send as a brand: a From display name, a signature/footer and a
+profile image. Edit them in **Settings → Sender identity & signature**; the
+resolved identity is applied to every outbound path that goes through the send
+pipeline:
+
+- the web composer (`POST /api/mail/send`, `POST /api/mail/send-with-attachments`),
+- the Agent API send and reply (`POST /api/agent/send`, `POST /api/agent/reply`),
+- SMTP submission from Apple Mail / any MUA,
+- calendar invitations and cancellations,
+- the admin **Send test** button and invite/reset link emails.
+
+The footer is appended when the message is sent. The composer and drafts never
+contain it, so a draft stays clean until it is actually sent.
+
+### Storage and precedence
+
+Identity lives in a lazily created `account_identity` table (the shared
+`db.ts` schema is untouched):
+
+```sql
+CREATE TABLE account_identity (
+  account_id TEXT PRIMARY KEY,
+  display_name TEXT,        -- NULL = use MAIL_FROM_NAME; '' = explicitly no name
+  signature_text TEXT,      -- NULL = use MAIL_SIGNATURE_TEXT; '' = no signature
+  avatar_mime TEXT,         -- image/png | image/jpeg | image/webp
+  avatar_bytes BLOB,        -- ≤ 512 KiB
+  updated_at INTEGER        -- bumps on every save; versions the avatar URL
+);
+```
+
+Resolution for the sending account (`accountId`, or the seeded default account
+when a caller has none, e.g. the admin test send):
+
+1. the stored row's column when it is set (an explicit `''` clears the env
+   default for that account);
+2. otherwise `MAIL_FROM_NAME` / `MAIL_SIGNATURE_TEXT` from the environment;
+3. otherwise empty: no From display name, no footer.
+
+Editing follows the same acting-account rules as the other account settings: a
+member edits their own account's identity; an owner/admin edits the account
+selected in the mailbox switcher. A member cannot edit a shared account's
+branding, even with a `read_write` grant.
+
+### From header
+
+When a display name is configured, every outbound message uses it:
+
+| Sink | Value |
+| --- | --- |
+| Resend payload | `from: "Display Name <you@example.com>"` (quoted when the name has RFC 5322 specials) |
+| nodemailer (SMTP relay) | same `from` string; nodemailer encodes non-ASCII names |
+| Stored Sent MIME (`messages.raw`) | `From: Display Name <you@example.com>`, ASCII-specials quoted, non-ASCII RFC 2047 encoded |
+| Sent row | `messages.from_name` = display name (or `Me` when none); `messages.from_email` = the address |
+
+The address itself is still resolved exactly as before (acting account's email,
+or the configured `from_address`). Examples of raw `From` headers:
+
+```text
+From: Staticlabs <adrian@mail.staticlabs.ro>
+From: "Staticlabs, Inc." <adrian@mail.staticlabs.ro>          (ASCII specials -> quoted-string)
+From: =?UTF-8?B?U3RhdGljbGFicyDDiXF1aXBl?= <adrian@mail.staticlabs.ro>   (non-ASCII -> RFC 2047)
+From: adrian@mail.staticlabs.ro                               (no display name: unprefixed, as before)
+```
+
+Only the display name is RFC 2047 encoded; the `<address>` stays literal so the
+address parser finds it. The web reader and IMAP `ENVELOPE` therefore show the
+display name as the sender of the Sent copy.
+
+### Text footer
+
+When `signatureText` is non-empty, the plain-text body gets the standard
+signature block appended:
+
+```text
+<original body>
+
+-- 
+Staticlabs
+https://staticlabs.ro
+hello@staticlabs.ro
+```
+
+That is `\n\n-- \n<signatureText>` (the `-- ` signature separator; in the
+quoted-printable MIME stored in `messages.raw` it appears as `--=20`). Newlines
+inside the signature are kept. It is skipped when the body already ends with the
+same block, so an Apple Mail signature that already carries it is never signed
+twice. An empty (or whitespace-only) signature adds nothing.
+
+### HTML footer
+
+When the message already has an HTML part, the HTML body gets a branded block —
+inserted before `</body>` for a full HTML document, appended for a fragment:
+
+```html
+<div data-morrow-signature style="margin-top:24px;padding-top:14px;border-top:1px solid #E7E7E9;color:#5C5C5E;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:13px;line-height:1.5;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;">
+    <tr>
+      <td style="vertical-align:top;padding:0 12px 0 0;">
+        <img src="https://mail.example.com/api/branding/avatar?v=1797365898798" width="44" height="44" alt="Staticlabs" style="display:block;width:44px;height:44px;border-radius:8px;border:0;outline:none;text-decoration:none;" />
+      </td>
+      <td style="vertical-align:top;">
+        <div style="font-weight:700;color:#141414;font-size:14px;line-height:1.35;">Staticlabs</div>
+        <div style="margin-top:3px;">Staticlabs<br>https://staticlabs.ro<br>hello@staticlabs.ro</div>
+      </td>
+    </tr>
+  </table>
+</div>
+```
+
+- `src` is `${APP_URL}/api/branding/avatar?v=<updated_at>`. Set `APP_URL` in
+  production (the same variable used for links); when it is unset the sender
+  falls back to `http://localhost:<PORT>`.
+- The `<img>` is rendered only when an avatar exists. Without one the block is
+  the bold display name + signature lines only (no table).
+- The first line is the bold display name; the signature lines follow,
+  HTML-escaped and joined with `<br>`. All styles are inline — no external CSS,
+  no `<style>` block — and the avatar/text pair uses a presentation table for
+  Gmail / Apple Mail / Outlook compatibility.
+- HTML exists only when a caller sends an HTML part: Apple Mail rich-text
+  submission and API sends that pass `html`. Text-only sends — the web
+  composer, plain Agent API sends and calendar invitations — get the text
+  footer only and no `<img>`.
+- A display name with no signature and no avatar changes only the From header;
+  no footer is added.
+- With nothing configured (no display name, no signature, no avatar) the
+  message's text, HTML and From are byte-for-byte what they were before this
+  feature existed, which is why existing accounts and plain events keep working.
+
+### Public avatar endpoint
+
+`GET /api/branding/avatar` is unauthenticated on purpose: email clients load
+`<img src="…/api/branding/avatar?v=…">` without cookies.
+
+- `200` raw image bytes with `Content-Type: image/png|image/jpeg|image/webp`,
+  `Cache-Control: public, max-age=31536000, immutable`, a strong content-hash
+  `ETag`, `Last-Modified` and `X-Content-Type-Options: nosniff`.
+- `If-None-Match` / `If-Modified-Since` answer `304`; `HEAD` returns headers only.
+- `404` JSON when no profile image has been uploaded.
+- The URL carries no account id, so this is one installation-wide image: the
+  default (seeded) account's avatar when it has one, otherwise the most recently
+  updated avatar. A multi-brand installation therefore shares one public logo
+  even though display names/signatures are per account.
+
+Uploads are validated server-side: PNG/JPEG/WebP only, the declared type must
+match the bytes' magic number, and the decoded image must be ≤ 512 KiB
+(`400 invalid_avatar`, `413 avatar_too_large`). Display names are ≤ 120
+characters on one line (control characters rejected, so no header injection);
+signature text is ≤ 4000 characters. Saving bumps `updated_at`, so replacing
+the image changes the `?v=` URL and busts caches.
+
+### Sender avatars in Gmail and Apple Mail
+
+Be honest about what "profile image" can mean in a mail client:
+
+- The logo we control is the one **inside the message** (the HTML signature
+  `<img>` above) and the **web app's** profile image (topbar + Settings).
+- The avatar shown **next to the sender** in Gmail's or Apple Mail's message
+  list is controlled by the client, not by the message. For unknown senders it
+  is usually initials or a generic silhouette, or the recipient's own contact
+  photo for that address.
+- A brand logo in Gmail/Apple Mail for an unknown sender requires **BIMI**
+  (Brand Indicators for Message Identification) on the sending domain plus a
+  **Verified Mark Certificate (VMC)** from an authorized CA. Without BIMI + VMC,
+  clients do not fetch our `/api/branding/avatar` for the sender avatar; our
+  signature image and the web app still show the logo.
+- Many clients also block remote images by default until the recipient allows
+  them; the avatar `<img>` may show as a placeholder there, while the bold
+  display name and signature text remain visible.
+
 ## Sending from Apple Mail
 
 Apple Mail (and any MUA) sends through the authenticated submission listener,
@@ -129,6 +300,8 @@ MAIL_FROM=noreply@example.com
 | `RESEND_API_KEY` | Resend API key used when none is saved in the UI. |
 | `SMTP_URL` | Relay URL used when none is saved in the UI. |
 | `MAIL_FROM` | From address used when none is saved in the UI (defaults to `ADMIN_EMAIL`). |
+| `MAIL_FROM_NAME` | Default From display name when an account has no saved identity override (≤120 chars). |
+| `MAIL_SIGNATURE_TEXT` | Default signature/footer text when an account has no saved identity override (≤4000 chars; newlines kept). |
 | `CLOUDFLARE_API_TOKEN` | Enables automatic DNS record creation. |
 | `CLOUDFLARE_ZONE_ID` | Cloudflare zone that hosts the sending domain. |
 
@@ -148,6 +321,9 @@ All endpoints are same-origin JSON on the Node server.
 | POST | `/api/send/test` | Sends a test message to the account address (or `{"to": "..."}`). |
 | POST | `/api/send/dns` | Returns/creates Resend's DNS records. `400 no_api_key` without a key, `400 domain_not_found` when the domain is not in Resend. |
 | POST | `/api/mail/send` | Composer endpoint, unchanged: `{"to","subject","text","html?"}` → `200 {"provider","id","messageId?"}`. |
+| GET | `/api/settings/identity` | Session. The acting account's sender identity: `{displayName, signatureText, avatarUrl, hasAvatar, defaults: {displayName, signatureText}, updatedAt}`. `avatarUrl` is `APP_URL/api/branding/avatar?v=<updatedAt>` or `null`. |
+| PUT | `/api/settings/identity` | Session. Body `{displayName?, signatureText?, avatar?}` where `avatar` is `{mimeType, contentBase64}` or `null`. Validates (≤120 chars name on one line, ≤4000 chars signature, PNG/JPEG/WebP ≤512 KiB) and returns the same shape as GET. `400 invalid_display_name` / `invalid_signature` / `invalid_avatar`, `413 avatar_too_large`. Sending `avatar: null` removes the image; `''` clears a name/signature. |
+| GET | `/api/branding/avatar` | **Public, no session.** Raw profile image bytes with `Content-Type`, long `Cache-Control`, `ETag` and `Last-Modified`; `304` on conditional requests; `404` when none. Used as the `<img>` in HTML signatures. |
 
 Examples:
 
@@ -160,6 +336,15 @@ curl -s -X PUT localhost:3000/api/send/config \
 curl -s -X POST localhost:3000/api/send/verify
 curl -s -X POST localhost:3000/api/send/dns
 curl -s -X POST localhost:3000/api/send/test
+
+# sender identity (session cookie required; acting account unless switched)
+curl -s localhost:3000/api/settings/identity
+curl -s -X PUT localhost:3000/api/settings/identity \
+  -H 'content-type: application/json' \
+  -d '{"displayName":"Staticlabs","signatureText":"Staticlabs\nhttps://staticlabs.ro"}'
+
+# public profile image (no cookie; email clients fetch this)
+curl -sI localhost:3000/api/branding/avatar
 ```
 
 `configured` in `/api/send/status` is `true` only for `resend`/`smtp` with
@@ -178,3 +363,16 @@ because nothing leaves the machine.
   missing key/URL, an unverified Resend domain, or an SMTP auth error.
 - **Mail goes nowhere with `local`** — expected: `local` only writes to the
   Sent mailbox. Pick `resend` or `smtp` to deliver.
+- **Signature or display name missing from a sent message** — identity is
+  resolved for the *sending* account: check **Settings → Sender identity &
+  signature** while that account is selected (or set `MAIL_FROM_NAME` /
+  `MAIL_SIGNATURE_TEXT`). HTML footers (with the logo) only apply when the
+  message has an HTML part; the web composer sends text-only, so it gets the
+  plain-text signature.
+- **`/api/branding/avatar` returns 404** — no profile image is uploaded (or it
+  was removed); the HTML footer then renders without the `<img>`.
+- **Logo is inside the message but not next to the sender in Gmail** — expected:
+  sender avatars for unknown senders are client-controlled and need BIMI + a
+  Verified Mark Certificate (see "Sender avatars in Gmail and Apple Mail").
+- **`413 avatar_too_large`** — resize the profile image to ≤512 KiB in PNG,
+  JPEG or WebP.

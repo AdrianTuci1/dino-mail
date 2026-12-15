@@ -17,6 +17,11 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
 - **Multiple accounts** — account switcher, per-folder sharing with
   `read` / `read_write` / `manage` grants, invites and password resets.
+- **Sender identity** — per-account From display name, signature/footer (plain
+  text + HTML brand block with the logo) and profile image, editable in
+  Settings and applied to composer, Agent API, Apple Mail submission, calendar
+  invitations and test sends; env fallbacks `MAIL_FROM_NAME` /
+  `MAIL_SIGNATURE_TEXT`.
 - **Calendar + booking** — month view, recurrence with exceptions and per
   occurrence overrides, public booking page, tokenized ICS feed.
 - **Admin** — mailboxes, accounts, domains (MX/SPF/DKIM/DMARC), sending provider
@@ -33,6 +38,7 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 
 [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
 [booking](docs/screens/booking.png) · [settings](docs/screens/settings.png) ·
+[sender identity](docs/screens/settings-identity.png) ·
 [admin](docs/screens/admin.png) · [command palette](docs/screens/palette.png) ·
 [categories](docs/screens/categories.png) · [agent access](docs/screens/agent-access.png).
 
@@ -169,6 +175,9 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - Overrides cover title/time/all-day/cancel only; changing a rule drops them.
 - Full-install restore only (merge/replace), not point-in-time/partial.
 - IMAP: LOGIN only (no AUTHENTICATE mechanisms), no SEARCH MODSEQ.
+- Sender avatars in Gmail/Apple Mail for unknown senders are client-controlled
+  (a brand logo there needs BIMI + a Verified Mark Certificate); our logo
+  appears in the HTML signature and as the web app's profile image.
 
 ## License
 

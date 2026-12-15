@@ -1,4 +1,12 @@
-import {useCallback, useEffect, useState, type CSSProperties, type FormEvent} from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type CSSProperties,
+  type FormEvent,
+} from 'react';
 import {
   CalendarClock,
   CalendarDays,
@@ -8,6 +16,8 @@ import {
   LogOut,
   Mailbox,
   RotateCw,
+  Trash2,
+  Upload,
   Users,
   type LucideIcon,
 } from 'lucide-react';
@@ -19,13 +29,18 @@ import {
   fetchCalendarSettings,
   fetchSendStatus,
   fetchSessionAccount,
+  fetchSenderIdentity,
   listAppPasswords,
+  notifyIdentityChanged,
   revokeAppPassword,
+  saveSenderIdentity,
   signOut,
   type AccountSummary,
   type AppPasswordSummary,
   type CalendarSettings,
   type CreatedAppPassword,
+  type SenderIdentity,
+  type SenderIdentityUpdate,
   type SendStatus,
   type SessionAccount,
 } from '../settings-api';
@@ -209,6 +224,52 @@ function fmtDay(value: number | null): string {
   return new Date(value).toLocaleDateString(undefined, {day: 'numeric', month: 'short', year: 'numeric'});
 }
 
+// ---------------------------------------------------------------------------
+// Sender identity & signature helpers (limits mirror server/branding/store.ts).
+// ---------------------------------------------------------------------------
+
+const DISPLAY_NAME_MAX = 120;
+const SIGNATURE_MAX = 4000;
+const AVATAR_MAX_BYTES = 512 * 1024;
+const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+type AvatarMime = (typeof AVATAR_TYPES)[number];
+
+/** A picked (not yet saved) profile image: base64 + a data-URL preview. */
+interface AvatarDraft {
+  mimeType: AvatarMime;
+  contentBase64: string;
+  previewUrl: string;
+}
+
+const TEXTAREA: CSSProperties = {
+  ...FIELD,
+  height: 'auto',
+  minHeight: 82,
+  padding: '8px 9px',
+  lineHeight: 1.5,
+  resize: 'vertical',
+  fontFamily: 'inherit',
+};
+
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Could not read the file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** One-line preview of an env default signature for the hint under the fields. */
+function signaturePreview(value: string, max = 80): string {
+  const flat = value.replace(/\s*\n\s*/g, ' / ');
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
 function noticeBadge(tone: Notice['tone']): {className: string; label: string} {
   if (tone === 'ok') return {className: 'badge ok', label: 'ok'};
   if (tone === 'warn') return {className: 'badge warn', label: 'attention'};
@@ -251,11 +312,20 @@ export function SettingsScreen({
   onSignOut?: () => void | Promise<void>;
 } = {}) {
   const [me, setMe] = useState<SessionAccount | null>(null);
-  const [accounts, setAccounts] = useState<{items: AccountSummary[]; sessionAccount: string; currentPermission: string} | null>(null);
+  const [accounts, setAccounts] = useState<{items: AccountSummary[]; sessionAccount: string; current: string; currentPermission: string} | null>(null);
   const [booking, setBooking] = useState<CalendarSettings | null>(null);
   const [send, setSend] = useState<SendStatus | null>(null);
   const [appPasswords, setAppPasswords] = useState<AppPasswordSummary[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Sender identity & signature (display name, footer text, profile image).
+  const [identity, setIdentity] = useState<SenderIdentity | null>(null);
+  const [identityDisplayName, setIdentityDisplayName] = useState('');
+  const [identitySignature, setIdentitySignature] = useState('');
+  const [avatarDraft, setAvatarDraft] = useState<AvatarDraft | 'remove' | null>(null);
+  const [identityBusy, setIdentityBusy] = useState(false);
+  const [identityNotice, setIdentityNotice] = useState<Notice | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   // Change password form.
   const [currentPassword, setCurrentPassword] = useState('');
@@ -292,13 +362,14 @@ export function SettingsScreen({
 
   const load = useCallback(async () => {
     setLoadError(null);
-    const [session, list, calendarSettings, sendStatus, passwords, tokens] = await Promise.all([
+    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity] = await Promise.all([
       fetchSessionAccount(),
       fetchAccountList(),
       fetchCalendarSettings(),
       fetchSendStatus(),
       listAppPasswords(),
       fetchAgentTokens(),
+      fetchSenderIdentity(),
     ]);
 
     if (!session.ok) {
@@ -310,6 +381,7 @@ export function SettingsScreen({
       setAccounts({
         items: list.data.items ?? [],
         sessionAccount: list.data.sessionAccount,
+        current: list.data.current,
         currentPermission: list.data.currentPermission,
       });
     } else {
@@ -320,6 +392,14 @@ export function SettingsScreen({
     if (passwords.ok) setAppPasswords(passwords.data.items ?? []);
     else setAppPasswords([]);
     setAgentTokens(tokens);
+    if (senderIdentity.ok) {
+      setIdentity(senderIdentity.data);
+      setIdentityDisplayName(senderIdentity.data.displayName);
+      setIdentitySignature(senderIdentity.data.signatureText);
+      setAvatarDraft(null);
+    } else {
+      setIdentity(null);
+    }
   }, []);
 
   useEffect(() => {
@@ -331,6 +411,18 @@ export function SettingsScreen({
     : null;
   const isAdmin = me?.role === 'owner' || me?.role === 'admin' || accounts?.currentPermission === 'manage';
   const initials = (me?.email ?? '··').trim().slice(0, 2).toUpperCase() || '··';
+  // The account the identity section (and outgoing mail) applies to: the acting
+  // account, which is the session's own unless an owner/admin switched.
+  const actingEmail = accounts
+    ? (accounts.items.find(item => item.id === accounts.current)?.email ?? me?.email ?? '')
+    : (me?.email ?? '');
+  const profileAvatarUrl = identity?.avatarUrl ?? null;
+  const avatarPreview: string | null =
+    avatarDraft === 'remove'
+      ? null
+      : avatarDraft !== null
+        ? avatarDraft.previewUrl
+        : profileAvatarUrl;
 
   async function submitPassword(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -376,6 +468,87 @@ export function SettingsScreen({
     setPasswordNotice({
       tone: 'ok',
       text: 'Password updated. Every other session was signed out; this browser stays signed in.',
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Sender identity & signature
+  // -------------------------------------------------------------------------
+
+  async function pickAvatar(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const input = event.target;
+    const file = input.files?.[0] ?? null;
+    // Reset so picking the same file again still fires change.
+    input.value = '';
+    if (!file) return;
+    setIdentityNotice(null);
+    const mime = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
+    if (!(AVATAR_TYPES as readonly string[]).includes(mime)) {
+      setIdentityNotice({tone: 'error', text: 'Upload a PNG, JPEG or WebP image.'});
+      return;
+    }
+    if (file.size === 0) {
+      setIdentityNotice({tone: 'error', text: 'That file is empty.'});
+      return;
+    }
+    if (file.size > AVATAR_MAX_BYTES) {
+      setIdentityNotice({tone: 'error', text: 'Profile images can be up to 512 KiB.'});
+      return;
+    }
+    try {
+      const contentBase64 = await readFileAsBase64(file);
+      if (contentBase64.length === 0) throw new Error('empty');
+      setAvatarDraft({
+        mimeType: mime as AvatarMime,
+        contentBase64,
+        previewUrl: `data:${mime};base64,${contentBase64}`,
+      });
+    } catch {
+      setIdentityNotice({tone: 'error', text: 'Could not read that image. Try another file.'});
+    }
+  }
+
+  function removeAvatar(): void {
+    if (identityBusy) return;
+    setIdentityNotice(null);
+    // A saved image is removed on the next save; an unsaved pick is discarded.
+    setAvatarDraft(identity?.hasAvatar ? 'remove' : null);
+  }
+
+  async function saveIdentity(): Promise<void> {
+    if (identityBusy) return;
+    setIdentityBusy(true);
+    setIdentityNotice(null);
+    const patch: SenderIdentityUpdate = {
+      displayName: identityDisplayName.trim(),
+      signatureText: identitySignature,
+    };
+    if (avatarDraft === 'remove') {
+      patch.avatar = null;
+    } else if (avatarDraft !== null) {
+      patch.avatar = {
+        mimeType: avatarDraft.mimeType,
+        contentBase64: avatarDraft.contentBase64,
+      };
+    }
+    const result = await saveSenderIdentity(patch);
+    setIdentityBusy(false);
+    if (!result.ok) {
+      setIdentityNotice({tone: 'error', text: result.message});
+      return;
+    }
+    setIdentity(result.data);
+    setIdentityDisplayName(result.data.displayName);
+    setIdentitySignature(result.data.signatureText);
+    setAvatarDraft(null);
+    // The app shell listens for this to refresh the topbar avatar.
+    notifyIdentityChanged();
+    setIdentityNotice({
+      tone: 'ok',
+      text:
+        !result.data.displayName && !result.data.signatureText && !result.data.hasAvatar
+          ? 'Sender identity cleared. Outgoing mail is back to a plain From address with no footer.'
+          : 'Sender identity saved. New outgoing mail uses it; drafts stay clean.',
     });
   }
 
@@ -545,9 +718,21 @@ export function SettingsScreen({
         <section style={SECTION}>
           <SectionHead title="Profile" note="Your account on this installation." />
           <div style={{display: 'flex', alignItems: 'center', gap: 14, padding: '14px 0 6px'}}>
-            <span className="avatar" style={{width: 44, height: 44, fontSize: 14, borderRadius: 14}}>
-              {initials}
-            </span>
+            {profileAvatarUrl ? (
+              <span
+                className="avatar"
+                style={{width: 44, height: 44, borderRadius: 14, overflow: 'hidden', padding: 0}}>
+                <img
+                  src={profileAvatarUrl}
+                  alt=""
+                  style={{width: '100%', height: '100%', objectFit: 'cover', display: 'block'}}
+                />
+              </span>
+            ) : (
+              <span className="avatar" style={{width: 44, height: 44, fontSize: 14, borderRadius: 14}}>
+                {initials}
+              </span>
+            )}
             <div style={{minWidth: 0}}>
               <div style={{fontSize: 16, fontWeight: 750, letterSpacing: '-.02em', wordBreak: 'break-word'}}>
                 {me?.email ?? 'Loading…'}
@@ -574,6 +759,187 @@ export function SettingsScreen({
           <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
             Name and email are managed by an administrator: the API has no
             self-service profile-edit endpoint yet.
+          </div>
+        </section>
+
+        {/* ------------------------------------------------------------- */}
+        {/* Sender identity & signature                                    */}
+        {/* ------------------------------------------------------------- */}
+        <section id="sender-identity" data-section="sender-identity" style={SECTION}>
+          <SectionHead
+            title="Sender identity & signature"
+            note="From name, footer and profile image for outgoing mail."
+          />
+          <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
+            Applies to mail sent as{' '}
+            <b style={{color: 'var(--ink2)'}}>{actingEmail || me?.email || '…'}</b>{' '}
+            — the From header shows the display name, and the signature is appended as a text
+            and HTML footer when the message is sent (drafts and the composer stay clean).
+            {actingEmail && me?.email && actingEmail !== me.email
+              ? ' You are editing the account selected in the mailbox switcher.'
+              : ''}
+          </div>
+
+          <div style={{display: 'flex', flexDirection: 'column', gap: 14, marginTop: 14, maxWidth: 640}}>
+            <label>
+              <span style={LABEL}>Display name</span>
+              <input
+                id="mm-identity-display-name"
+                style={{...FIELD, maxWidth: 360}}
+                value={identityDisplayName}
+                maxLength={DISPLAY_NAME_MAX}
+                placeholder="Staticlabs"
+                onChange={event => {
+                  setIdentityDisplayName(event.target.value);
+                  setIdentityNotice(null);
+                }}
+              />
+              <div style={{...NOTE, marginTop: 5, lineHeight: 1.45}}>
+                Shown in the From header as <code style={MONO}>Name &lt;address&gt;</code>; leave
+                empty to send a plain address. {identityDisplayName.trim().length}/{DISPLAY_NAME_MAX}
+              </div>
+            </label>
+
+            <label>
+              <span style={LABEL}>Signature text</span>
+              <textarea
+                id="mm-identity-signature"
+                style={TEXTAREA}
+                rows={4}
+                value={identitySignature}
+                maxLength={SIGNATURE_MAX}
+                placeholder={'Staticlabs\nhttps://staticlabs.ro'}
+                onChange={event => {
+                  setIdentitySignature(event.target.value);
+                  setIdentityNotice(null);
+                }}
+              />
+              <div style={{...NOTE, marginTop: 5, lineHeight: 1.45}}>
+                Appended to outgoing mail as a footer; line breaks are kept. In HTML mail the
+                profile image is shown automatically next to it.{' '}
+                {identitySignature.length}/{SIGNATURE_MAX}
+              </div>
+            </label>
+
+            <div>
+              <span style={LABEL}>Profile image</span>
+              <div style={{display: 'flex', alignItems: 'center', gap: 12}}>
+                <span
+                  style={{
+                    width: 56,
+                    height: 56,
+                    borderRadius: 14,
+                    overflow: 'hidden',
+                    display: 'grid',
+                    placeItems: 'center',
+                    background: 'var(--muted)',
+                    border: '1px solid var(--line)',
+                    flex: 'none',
+                  }}>
+                  {avatarPreview ? (
+                    <img
+                      src={avatarPreview}
+                      alt="Profile image preview"
+                      style={{width: '100%', height: '100%', objectFit: 'cover', display: 'block'}}
+                    />
+                  ) : (
+                    <span style={{fontSize: 10.5, color: 'var(--ink3)'}}>No image</span>
+                  )}
+                </span>
+                <div style={{minWidth: 0}}>
+                  <div style={{display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap'}}>
+                    <button
+                      className="btn secondary sm"
+                      type="button"
+                      disabled={identityBusy}
+                      onClick={() => avatarInputRef.current?.click()}>
+                      <Upload size={13} strokeWidth={1.7} aria-hidden />
+                      {avatarDraft !== null && avatarDraft !== 'remove'
+                        ? 'Replace image'
+                        : 'Upload image'}
+                    </button>
+                    {identity?.hasAvatar || avatarDraft !== null ? (
+                      <button
+                        className="btn ghost sm"
+                        type="button"
+                        disabled={identityBusy}
+                        onClick={removeAvatar}>
+                        <Trash2 size={13} strokeWidth={1.7} aria-hidden />
+                        Remove
+                      </button>
+                    ) : null}
+                    <input
+                      ref={avatarInputRef}
+                      id="mm-identity-avatar-input"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      aria-label="Profile image"
+                      style={{display: 'none'}}
+                      onChange={event => void pickAvatar(event)}
+                    />
+                  </div>
+                  <div style={{...NOTE, marginTop: 5, lineHeight: 1.45}}>
+                    PNG, JPEG or WebP, up to 512 KiB. Used as the topbar avatar and the logo in
+                    HTML signatures (served publicly at{' '}
+                    <code style={MONO}>/api/branding/avatar</code>).
+                  </div>
+                  {avatarDraft === 'remove' ? (
+                    <div style={{...NOTE, marginTop: 4, color: 'var(--ink2)'}}>
+                      Image removed — save to apply.
+                    </div>
+                  ) : avatarDraft !== null ? (
+                    <div style={{...NOTE, marginTop: 4, color: 'var(--ink2)'}}>
+                      Image selected — save to apply.
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {identity && (identity.defaults.displayName || identity.defaults.signatureText) ? (
+            <div style={{...NOTE, marginTop: 12, lineHeight: 1.5}}>
+              Environment defaults:{' '}
+              {identity.defaults.displayName ? (
+                <>
+                  From name{' '}
+                  <b style={{color: 'var(--ink2)'}}>“{identity.defaults.displayName}”</b>
+                </>
+              ) : null}
+              {identity.defaults.displayName && identity.defaults.signatureText ? ' · ' : null}
+              {identity.defaults.signatureText ? (
+                <>
+                  signature{' '}
+                  <b style={{color: 'var(--ink2)'}}>
+                    “{signaturePreview(identity.defaults.signatureText)}”
+                  </b>
+                </>
+              ) : null}
+              . Saved values override them; clear a field and save to use no value for this
+              account.
+            </div>
+          ) : null}
+
+          <div style={{display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 14}}>
+            <button
+              className="btn primary sm"
+              type="button"
+              disabled={identityBusy}
+              onClick={() => void saveIdentity()}>
+              {identityBusy ? 'Saving…' : 'Save identity'}
+            </button>
+            {identityNotice ? (
+              <span style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
+                <span
+                  className={noticeBadge(identityNotice.tone).className}
+                  style={noticeBadgeStyle(identityNotice.tone)}>
+                  {noticeBadge(identityNotice.tone).label}
+                </span>
+                <span style={{fontSize: 12, color: 'var(--ink2)'}}>{identityNotice.text}</span>
+              </span>
+            ) : (
+              <span style={NOTE}>Changes apply to new outgoing mail only.</span>
+            )}
           </div>
         </section>
 
