@@ -1038,7 +1038,6 @@ async function main() {
       'calendar invite: From is the identity display name and the text footer is appended',
       rawHeader(inviteCopy.row.raw, 'from') === `Staticlabs <${OWNER_EMAIL}>` &&
         inviteCopy.parsed.text.includes('You\'re invited: Staticlabs kickoff') &&
-        inviteCopy.parsed.text.includes('— Morrow') &&
         endsWithSignatureBlock(inviteCopy.parsed.text, DB_SIGNATURE),
       JSON.stringify({from: rawHeader(inviteCopy.row.raw, 'from'), tail: inviteCopy.parsed.text.slice(-160)}),
     );

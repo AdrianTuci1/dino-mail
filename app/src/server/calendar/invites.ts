@@ -115,8 +115,6 @@ function textBody(row: EventRow, organizer: InviteOrganizer, method: InviteMetho
       `Organizer: ${organizerLabel}`,
       '',
       'The cancellation is attached as an iCalendar file (METHOD:CANCEL). Open it to remove the event from your calendar.',
-      '',
-      '— Morrow',
     ].join('\n');
   }
 
@@ -134,8 +132,6 @@ function textBody(row: EventRow, organizer: InviteOrganizer, method: InviteMetho
   lines.push(
     '',
     'The invitation is attached as an iCalendar file (METHOD:REQUEST). Open it to add the event to your calendar.',
-    '',
-    '— Morrow',
   );
   return lines.join('\n');
 }
