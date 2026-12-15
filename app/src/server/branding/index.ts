@@ -13,6 +13,7 @@ export {
   AVATAR_MIME_TYPES,
   DISPLAY_NAME_MAX,
   SIGNATURE_TEXT_MAX,
+  getAccountAvatar,
   getIdentity,
   getPublicAvatar,
   identityDefaults,

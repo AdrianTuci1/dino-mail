@@ -408,7 +408,7 @@ export function ComposeDialog({
       <div className="composer" role="dialog" aria-modal="true" aria-label={title}>
         <div className="ch">
           <span>{sent ? 'Message sent' : title}</span>
-          <button style={{color: '#B9B9C0', display: 'inline-flex'}} aria-label="Close" onClick={close}>
+          <button style={{color: 'var(--composer-head-ink)', display: 'inline-flex', opacity: 0.62}} aria-label="Close" onClick={close}>
             <X size={16} strokeWidth={1.7} aria-hidden />
           </button>
         </div>
@@ -522,9 +522,9 @@ export function ComposeDialog({
                 <div
                   role="alert"
                   style={{
-                    background: '#FBEAEB',
+                    background: 'var(--err-bg)',
                     color: 'var(--error)',
-                    border: '1px solid #F3D3D5',
+                    border: '1px solid var(--err-border)',
                     borderRadius: 8,
                     padding: '8px 10px',
                     fontSize: 12,

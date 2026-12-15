@@ -45,6 +45,7 @@ import {
 } from './config-store.js';
 import {buildRawMessage} from './mime.js';
 import {sendResendEmail} from './resend.js';
+import {normalizeHtml} from '../html.js';
 import {
   prepareOutgoing,
   resolveIdentityForSend,
@@ -130,6 +131,9 @@ function storeSentCopy(
   const messageId = `<${id}@${domain}>`;
   const to = splitRecipients(message.to);
   const cc = message.cc ? splitRecipients(message.cc) : [];
+  // The HTML part after branding (signature/logo footer included) is what the
+  // reader renders for this Sent copy; plain-text sends store the '' sentinel.
+  const html = normalizeHtml(message.html);
 
   const raw = buildRawMessage({
     from,
@@ -148,9 +152,9 @@ function storeSentCopy(
   db.prepare(
     `INSERT INTO messages (
        id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
-       from_name, from_email, to_json, subject, preview, body_text, raw, size,
+       from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
        received_at, seen, flagged
-     ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
   ).run(
     id,
     accountId,
@@ -164,6 +168,7 @@ function storeSentCopy(
     message.subject,
     message.text.replace(/\s+/g, ' ').slice(0, 160),
     message.text,
+    html,
     raw,
     Buffer.byteLength(raw),
     Date.now(),

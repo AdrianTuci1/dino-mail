@@ -22,6 +22,16 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   Settings and applied to composer, Agent API, Apple Mail submission, calendar
   invitations and test sends; env fallbacks `MAIL_FROM_NAME` /
   `MAIL_SIGNATURE_TEXT`.
+- **Appearance** — per-mailbox themes in **Settings → Appearance** (Light,
+  Dark, Sand, Ocean, Midnight) plus an optional uploaded background image with
+  an opacity/dim slider; the theme and background follow the acting account, so
+  switching mailboxes switches the look (login stays light). See
+  [`docs/appearance.md`](docs/appearance.md).
+- **Mail view** — the reader renders safe HTML email (signature logos, inline
+  `cid:` images, styled layouts) in a sandboxed iframe with a Plain text/HTML
+  toggle, and shows sender avatars in the inbox list and reader: uploaded
+  profile image for internal accounts, Gravatar and domain icon best-effort for
+  external senders, initials as fallback. See [`docs/mail-view.md`](docs/mail-view.md).
 - **Calendar + booking** — month view, recurrence with exceptions and per
   occurrence overrides, public booking page, tokenized ICS feed.
 - **Forms** — public `POST /api/forms/<token>` endpoints for static sites:
@@ -49,6 +59,10 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [mail](docs/screens/mail.png) · [calendar](docs/screens/calendar.png) ·
 [booking](docs/screens/booking.png) · [settings](docs/screens/settings.png) ·
 [sender identity](docs/screens/settings-identity.png) ·
+[appearance](docs/screens/appearance.png) · [dark mail](docs/screens/dark-mail.png) ·
+[dark calendar](docs/screens/dark-calendar.png) · [dark admin](docs/screens/dark-admin.png) ·
+[Sand theme](docs/screens/theme-sand.png) · [background image](docs/screens/background.png) ·
+[HTML mail + logo](docs/screens/mail-html.png) · [sender avatars](docs/screens/mail-avatars.png) ·
 [forms](docs/screens/forms.png) ·
 [form submission + reply](docs/screens/forms-submission.png) ·
 [admin](docs/screens/admin.png) · [admin sending modal](docs/screens/admin-sending.png) ·
@@ -178,6 +192,8 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - [`docs/storage.md`](docs/storage.md) — attachment adapters, backup/restore, GC
 - [`docs/calendar.md`](docs/calendar.md) · [`docs/send.md`](docs/send.md) · [`docs/domains.md`](docs/domains.md)
 - [`docs/forms.md`](docs/forms.md) — public form endpoints, CORS, notifications, replies
+- [`docs/appearance.md`](docs/appearance.md) — per-account themes, tokens, background image
+- [`docs/mail-view.md`](docs/mail-view.md) — HTML email rendering, sanitizer/sandbox, sender avatars
 - [`docs/mcp.md`](docs/mcp.md) · [`app/docs/agent-api.md`](app/docs/agent-api.md)
 
 ## Known gaps
@@ -193,7 +209,17 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - IMAP: LOGIN only (no AUTHENTICATE mechanisms), no SEARCH MODSEQ.
 - Sender avatars in Gmail/Apple Mail for unknown senders are client-controlled
   (a brand logo there needs BIMI + a Verified Mark Certificate); the DinoMail
-  mark appears in the HTML signature and as the web app's profile image.
+  mark appears in the HTML signature and as the web app's profile image. In
+  DinoMail's own reader, external sender images are best-effort (Gravatar +
+  domain icon; email does not transmit Gmail/Google profile photos — see
+  [`docs/mail-view.md`](docs/mail-view.md#limits-and-risks)).
+- HTML email renders in a sandboxed iframe with remote images on by default (so
+  signature logos show); senders that hard-code light/dark text colours may not
+  follow the theme, and there is no per-message "block images" toggle yet.
+- Appearance: one background per mailbox (no crop/position/blur controls, no
+  server-side resize); the login page always starts light; the active theme
+  lives on `.app[data-theme]` because the design-system wrapper owns
+  `html[data-theme]` — see [`docs/appearance.md`](docs/appearance.md).
 - Forms: no CAPTCHA/Turnstile and no hosted public form page yet; the form is
   embedded on the site. Rate limiting is in-memory and notification failure
   after storage is not retried — see [`docs/forms.md`](docs/forms.md#gaps-and-limitations).

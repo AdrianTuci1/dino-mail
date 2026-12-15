@@ -6,10 +6,12 @@ import {
   type ChangeEvent,
   type CSSProperties,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
   CalendarClock,
   CalendarDays,
+  Check,
   ChevronRight,
   Copy,
   Globe,
@@ -22,6 +24,19 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import {navigate} from '../router';
+import {
+  BACKGROUND_ACCEPT,
+  BACKGROUND_MAX_BYTES,
+  fetchAppearance,
+  notifyAppearanceChanged,
+  rememberAppearance,
+  saveAppearance,
+  visualFromAppearance,
+  type Appearance,
+  type AppearancePatch,
+  type AppearanceVisual,
+  type BackgroundMimeType,
+} from '../appearance-api';
 import {
   changeAccountPassword,
   createAppPassword,
@@ -233,12 +248,25 @@ const SIGNATURE_MAX = 4000;
 const AVATAR_MAX_BYTES = 512 * 1024;
 const AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 type AvatarMime = (typeof AVATAR_TYPES)[number];
+const BACKGROUND_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 
 /** A picked (not yet saved) profile image: base64 + a data-URL preview. */
 interface AvatarDraft {
   mimeType: AvatarMime;
   contentBase64: string;
   previewUrl: string;
+}
+
+/**
+ * A picked (not yet saved) workspace background. Mirrors `AvatarDraft`; the
+ * client-side checks here are a fast fail — the server re-validates the bytes
+ * (magic numbers) and the 2 MiB cap.
+ */
+interface BackgroundDraft {
+  mimeType: BackgroundMimeType;
+  contentBase64: string;
+  previewUrl: string;
+  filename: string;
 }
 
 const TEXTAREA: CSSProperties = {
@@ -278,7 +306,7 @@ function noticeBadge(tone: Notice['tone']): {className: string; label: string} {
 
 /** Colour error badges red without touching the shared stylesheet. */
 function noticeBadgeStyle(tone: Notice['tone']): CSSProperties | undefined {
-  return tone === 'error' ? {background: '#FDECEC', color: 'var(--error)'} : undefined;
+  return tone === 'error' ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined;
 }
 
 function SectionHead({title, note, count}: {title: string; note?: string; count?: number}) {
@@ -304,12 +332,20 @@ function FlatRow({label, value, mono}: {label: string; value: string; mono?: boo
 /**
  * Account settings screen. Mounted at `/settings` by the app shell with no
  * required props; `onSignOut` is an optional hook for the shell so it can flip
- * its own auth state instead of a reload.
+ * its own auth state instead of a reload. The appearance callbacks let the
+ * shell (which renders `.app` and the background layer) show live previews and
+ * commit saved values without a reload.
  */
 export function SettingsScreen({
   onSignOut,
+  onAppearanceCommitted,
+  onAppearancePreview,
 }: {
   onSignOut?: () => void | Promise<void>;
+  /** Commit a visual as the shell's saved appearance. */
+  onAppearanceCommitted?: (visual: AppearanceVisual) => void;
+  /** Live preview of an unsaved draft; `null` reverts to the saved visual. */
+  onAppearancePreview?: (visual: AppearanceVisual | null) => void;
 } = {}) {
   const [me, setMe] = useState<SessionAccount | null>(null);
   const [accounts, setAccounts] = useState<{items: AccountSummary[]; sessionAccount: string; current: string; currentPermission: string} | null>(null);
@@ -326,6 +362,17 @@ export function SettingsScreen({
   const [identityBusy, setIdentityBusy] = useState(false);
   const [identityNotice, setIdentityNotice] = useState<Notice | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Appearance: per-account theme + optional workspace background. The theme
+  // cards and background/opacity controls preview live (handed to the shell,
+  // which renders `.app`) and are only persisted for this mailbox on Save.
+  const [appearance, setAppearance] = useState<Appearance | null>(null);
+  const [themeDraft, setThemeDraft] = useState('light');
+  const [opacityDraft, setOpacityDraft] = useState(0.35);
+  const [bgDraft, setBgDraft] = useState<BackgroundDraft | 'remove' | null>(null);
+  const [appearanceBusy, setAppearanceBusy] = useState(false);
+  const [appearanceNotice, setAppearanceNotice] = useState<Notice | null>(null);
+  const bgInputRef = useRef<HTMLInputElement | null>(null);
 
   // Change password form.
   const [currentPassword, setCurrentPassword] = useState('');
@@ -362,7 +409,7 @@ export function SettingsScreen({
 
   const load = useCallback(async () => {
     setLoadError(null);
-    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity] = await Promise.all([
+    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity, appearanceState] = await Promise.all([
       fetchSessionAccount(),
       fetchAccountList(),
       fetchCalendarSettings(),
@@ -370,6 +417,7 @@ export function SettingsScreen({
       listAppPasswords(),
       fetchAgentTokens(),
       fetchSenderIdentity(),
+      fetchAppearance(),
     ]);
 
     if (!session.ok) {
@@ -400,7 +448,35 @@ export function SettingsScreen({
     } else {
       setIdentity(null);
     }
-  }, []);
+    if (appearanceState.ok) {
+      setAppearance(appearanceState.data);
+      setThemeDraft(appearanceState.data.theme);
+      setOpacityDraft(appearanceState.data.backgroundOpacity);
+      setBgDraft(null);
+      setAppearanceNotice(null);
+      rememberAppearance(appearanceState.data);
+      // The shell normally committed this already; committing again keeps
+      // Settings in sync if the shell's own fetch is still in flight.
+      onAppearanceCommitted?.(visualFromAppearance(appearanceState.data));
+    } else {
+      setAppearanceNotice({tone: 'error', text: appearanceState.message});
+      if (!appearance) {
+        setAppearance({
+          accountId: '',
+          theme: 'light',
+          themes: [],
+          backgroundUrl: null,
+          hasBackground: false,
+          backgroundOpacity: 0.35,
+          defaults: {theme: 'light', backgroundOpacity: 0.35},
+          updatedAt: null,
+        });
+      }
+    }
+    // `appearance` is only read to keep an existing state on a failed refresh;
+    // excluding it keeps `load` stable for the mount effect.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onAppearanceCommitted]);
 
   useEffect(() => {
     void load();
@@ -423,6 +499,165 @@ export function SettingsScreen({
       : avatarDraft !== null
         ? avatarDraft.previewUrl
         : profileAvatarUrl;
+
+  // -------------------------------------------------------------------------
+  // Appearance (per-mailbox theme + optional background image)
+  // -------------------------------------------------------------------------
+
+  const themes = appearance?.themes ?? [];
+  const backgroundPreviewUrl: string | null =
+    bgDraft === 'remove'
+      ? null
+      : bgDraft !== null
+        ? bgDraft.previewUrl
+        : (appearance?.backgroundUrl ?? null);
+  const backgroundStaged = bgDraft !== null && bgDraft !== 'remove';
+  const backgroundRemoved = bgDraft === 'remove';
+
+  // Live preview: hand the draft to the shell the moment it differs from the
+  // saved appearance (no Save needed to see a theme or background). Save below
+  // persists it for this mailbox; unmounting without saving clears the preview.
+  useEffect(() => {
+    if (!appearance) return;
+    const dirty =
+      bgDraft !== null ||
+      themeDraft !== appearance.theme ||
+      opacityDraft !== appearance.backgroundOpacity;
+    if (!dirty) {
+      onAppearancePreview?.(null);
+      return;
+    }
+    onAppearancePreview?.({
+      theme: themeDraft,
+      backgroundUrl:
+        bgDraft === 'remove'
+          ? null
+          : bgDraft !== null
+            ? bgDraft.previewUrl
+            : appearance.backgroundUrl,
+      hasBackground:
+        bgDraft === 'remove' ? false : bgDraft !== null ? true : appearance.hasBackground,
+      backgroundOpacity: opacityDraft,
+    });
+  }, [appearance, themeDraft, opacityDraft, bgDraft, onAppearancePreview]);
+
+  // Leaving Settings with an unsaved preview restores the saved appearance; the
+  // shell owns the committed state, so a preview never leaks to other screens.
+  useEffect(() => {
+    return () => {
+      onAppearancePreview?.(null);
+    };
+  }, [onAppearancePreview]);
+
+  function selectTheme(themeId: string): void {
+    setThemeDraft(themeId);
+    setAppearanceNotice(null);
+  }
+
+  /** Arrow keys move the radio selection (and focus) like a native radiogroup. */
+  function onThemeKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, currentId: string): void {
+    if (themes.length === 0) return;
+    const navKeys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
+    if (!navKeys.includes(event.key)) return;
+    event.preventDefault();
+    const currentIndex = Math.max(
+      0,
+      themes.findIndex(theme => theme.id === currentId),
+    );
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (currentIndex + 1) % themes.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (currentIndex - 1 + themes.length) % themes.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = themes.length - 1;
+    }
+    const next = themes[nextIndex];
+    if (!next) return;
+    selectTheme(next.id);
+    window.requestAnimationFrame(() => {
+      document.getElementById(`mm-theme-${next.id}`)?.focus();
+    });
+  }
+
+  async function pickBackground(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const input = event.target;
+    const file = input.files?.[0] ?? null;
+    // Reset so picking the same file again still fires change.
+    input.value = '';
+    if (!file) return;
+    setAppearanceNotice(null);
+    const mime = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
+    if (!(BACKGROUND_TYPES as readonly string[]).includes(mime)) {
+      setAppearanceNotice({tone: 'error', text: 'Upload a PNG, JPEG or WebP image.'});
+      return;
+    }
+    if (file.size === 0) {
+      setAppearanceNotice({tone: 'error', text: 'That file is empty.'});
+      return;
+    }
+    if (file.size > BACKGROUND_MAX_BYTES) {
+      setAppearanceNotice({tone: 'error', text: 'Background images can be up to 2 MiB.'});
+      return;
+    }
+    try {
+      const contentBase64 = await readFileAsBase64(file);
+      if (contentBase64.length === 0) throw new Error('empty');
+      setBgDraft({
+        mimeType: mime as BackgroundMimeType,
+        contentBase64,
+        previewUrl: `data:${mime};base64,${contentBase64}`,
+        filename: file.name,
+      });
+    } catch {
+      setAppearanceNotice({tone: 'error', text: 'Could not read that image. Try another file.'});
+    }
+  }
+
+  function removeBackground(): void {
+    if (appearanceBusy) return;
+    setAppearanceNotice(null);
+    // A saved background is removed on the next Save; an unsaved pick is
+    // discarded immediately (no saved background to stage a removal for).
+    setBgDraft(appearance?.hasBackground ? 'remove' : null);
+  }
+
+  async function saveAppearanceSettings(): Promise<void> {
+    if (appearanceBusy || themes.length === 0) return;
+    setAppearanceBusy(true);
+    setAppearanceNotice(null);
+    const patch: AppearancePatch = {theme: themeDraft, backgroundOpacity: opacityDraft};
+    if (bgDraft === 'remove') {
+      patch.background = null;
+    } else if (bgDraft !== null) {
+      patch.background = {mimeType: bgDraft.mimeType, contentBase64: bgDraft.contentBase64};
+    }
+    const result = await saveAppearance(patch);
+    setAppearanceBusy(false);
+    if (!result.ok) {
+      setAppearanceNotice({tone: 'error', text: result.message});
+      return;
+    }
+    setAppearance(result.data);
+    setThemeDraft(result.data.theme);
+    setOpacityDraft(result.data.backgroundOpacity);
+    setBgDraft(null);
+    rememberAppearance(result.data);
+    onAppearanceCommitted?.(visualFromAppearance(result.data));
+    // The shell refetches + re-applies and the topbar/sidebar stay in sync.
+    notifyAppearanceChanged();
+    const themeName =
+      result.data.themes.find(theme => theme.id === result.data.theme)?.name ??
+      result.data.theme;
+    setAppearanceNotice({
+      tone: 'ok',
+      text: `Appearance saved: ${themeName}${
+        result.data.hasBackground ? ' with a background image' : ''
+      } for ${actingEmail || 'this mailbox'}. Switching accounts switches the appearance.`,
+    });
+  }
 
   async function submitPassword(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -763,6 +998,226 @@ export function SettingsScreen({
         </section>
 
         {/* ------------------------------------------------------------- */}
+        {/* Appearance (per-mailbox theme + optional background)           */}
+        {/* ------------------------------------------------------------- */}
+        <section id="appearance" data-section="appearance" style={SECTION}>
+          <SectionHead title="Appearance" note="Theme and background for this mailbox." />
+          <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
+            Saved per mailbox: you are editing{' '}
+            <b style={{color: 'var(--ink2)'}}>{actingEmail || me?.email || '…'}</b>. Switching
+            accounts in the topbar switches the theme and background with it; the login page
+            always starts in the light theme.
+          </div>
+
+          {appearance === null ? (
+            <div style={{...NOTE, marginTop: 14}}>Loading appearance…</div>
+          ) : (
+            <>
+              <div style={{...LABEL, marginTop: 16}}>Theme</div>
+              <div
+                className="appearance-themes"
+                role="radiogroup"
+                aria-label="Theme"
+                data-appearance-themes>
+                {themes.map(theme => {
+                  const selected = themeDraft === theme.id;
+                  const swatch = theme.swatches;
+                  return (
+                    <button
+                      key={theme.id}
+                      id={`mm-theme-${theme.id}`}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      data-theme-id={theme.id}
+                      className={`theme-card${selected ? ' on' : ''}`}
+                      onClick={() => selectTheme(theme.id)}
+                      onKeyDown={event => onThemeKeyDown(event, theme.id)}>
+                      <span
+                        className="theme-swatch"
+                        style={{background: swatch.bg}}
+                        aria-hidden="true">
+                        <span className="theme-swatch-top" style={{background: swatch.surface}}>
+                          <span
+                            className="theme-swatch-dot"
+                            style={{background: swatch.accent}}
+                          />
+                        </span>
+                        <span className="theme-swatch-side" style={{background: swatch.surface}} />
+                        <span
+                          className="theme-swatch-card"
+                          style={{background: swatch.surface}}
+                        />
+                      </span>
+                      <span className="theme-card-body">
+                        <span className="theme-card-name">
+                          {theme.name}
+                          {theme.isDark ? <span className="theme-card-tag">dark</span> : null}
+                        </span>
+                        <span className="theme-card-desc">{theme.description}</span>
+                      </span>
+                      <span className="theme-card-check" aria-hidden="true">
+                        <Check size={11} strokeWidth={2.4} />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="appearance-tip">
+                <span>
+                  Pick a theme to preview it instantly on this page. Nothing changes for other
+                  mailboxes: each account stores its own theme and background.
+                </span>
+              </div>
+
+              <div style={{...LABEL, marginTop: 20}}>Background image</div>
+              <div className="appearance-bg">
+                <div
+                  className="bg-preview"
+                  id="mm-appearance-bg-preview"
+                  data-bg-preview
+                  aria-label="Background preview">
+                  {backgroundPreviewUrl ? (
+                    <>
+                      <img src={backgroundPreviewUrl} alt="Background preview" />
+                      <span className="bg-preview-badge">
+                        {backgroundStaged ? 'unsaved' : 'current'}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="bg-preview-empty">
+                      {backgroundRemoved
+                        ? 'Background removed — save to apply.'
+                        : 'No background image. The workspace uses the plain theme.'}
+                    </span>
+                  )}
+                </div>
+                <div className="bg-controls">
+                  <div className="bg-buttons">
+                    <button
+                      type="button"
+                      id="mm-appearance-bg-upload"
+                      className="btn secondary sm"
+                      disabled={appearanceBusy}
+                      onClick={() => bgInputRef.current?.click()}>
+                      <Upload size={13} strokeWidth={1.7} aria-hidden />
+                      {backgroundPreviewUrl ? 'Replace image' : 'Upload image'}
+                    </button>
+                    {backgroundRemoved ? (
+                      <button
+                        type="button"
+                        id="mm-appearance-bg-undo"
+                        className="btn ghost sm"
+                        disabled={appearanceBusy}
+                        onClick={() => {
+                          setBgDraft(null);
+                          setAppearanceNotice(null);
+                        }}>
+                        Undo remove
+                      </button>
+                    ) : backgroundStaged || appearance.hasBackground ? (
+                      <button
+                        type="button"
+                        id="mm-appearance-bg-remove"
+                        className="btn ghost sm"
+                        disabled={appearanceBusy}
+                        onClick={removeBackground}>
+                        <Trash2 size={13} strokeWidth={1.7} aria-hidden />
+                        Remove
+                      </button>
+                    ) : null}
+                    <input
+                      ref={bgInputRef}
+                      id="mm-appearance-bg-input"
+                      type="file"
+                      accept={BACKGROUND_ACCEPT}
+                      aria-label="Background image"
+                      style={{display: 'none'}}
+                      onChange={event => void pickBackground(event)}
+                    />
+                  </div>
+                  <div style={{...NOTE, lineHeight: 1.45}}>
+                    PNG, JPEG or WebP, up to 2 MiB. Shown behind the workspace panels (mail,
+                    calendar, admin, settings) for this mailbox only.
+                    {backgroundStaged
+                      ? ' Image selected — save to apply.'
+                      : backgroundRemoved
+                        ? ' Background removed — save to apply.'
+                        : ''}
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="mm-appearance-opacity"
+                      style={{...LABEL, marginBottom: 4}}>
+                      Background opacity
+                    </label>
+                    <div className="range-row">
+                      <input
+                        id="mm-appearance-opacity"
+                        data-appearance-opacity
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={Math.round(opacityDraft * 100)}
+                        aria-label="Background opacity"
+                        disabled={appearanceBusy}
+                        onChange={event => {
+                          setOpacityDraft(Number(event.target.value) / 100);
+                          setAppearanceNotice(null);
+                        }}
+                      />
+                      <output className="range-val" htmlFor="mm-appearance-opacity">
+                        {Math.round(opacityDraft * 100)}%
+                      </output>
+                    </div>
+                    <div style={{...NOTE, marginTop: 4, lineHeight: 1.45}}>
+                      0% hides the image, 100% shows it at full strength behind the translucent
+                      panels. Default 35%; panel tints keep text readable at every setting.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  marginTop: 16,
+                }}>
+                <button
+                  className="btn primary sm"
+                  type="button"
+                  id="mm-appearance-save"
+                  data-appearance-save
+                  disabled={appearanceBusy || themes.length === 0}
+                  onClick={() => void saveAppearanceSettings()}>
+                  {appearanceBusy ? 'Saving…' : 'Save appearance'}
+                </button>
+                {appearanceNotice ? (
+                  <span
+                    data-appearance-notice
+                    style={{display: 'inline-flex', alignItems: 'center', gap: 7}}>
+                    <span
+                      className={noticeBadge(appearanceNotice.tone).className}
+                      style={noticeBadgeStyle(appearanceNotice.tone)}>
+                      {noticeBadge(appearanceNotice.tone).label}
+                    </span>
+                    <span style={{fontSize: 12, color: 'var(--ink2)'}}>
+                      {appearanceNotice.text}
+                    </span>
+                  </span>
+                ) : (
+                  <span style={NOTE}>Changes preview instantly; Save stores them for this mailbox.</span>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* ------------------------------------------------------------- */}
         {/* Sender identity & signature                                    */}
         {/* ------------------------------------------------------------- */}
         <section id="sender-identity" data-section="sender-identity" style={SECTION}>
@@ -1069,7 +1524,7 @@ export function SettingsScreen({
               style={{
                 marginTop: 12,
                 padding: '10px 12px',
-                background: '#FFFBF0',
+                background: 'var(--warn-bg)',
                 borderRadius: 8,
                 display: 'flex',
                 alignItems: 'center',
@@ -1195,7 +1650,7 @@ export function SettingsScreen({
               style={{
                 marginTop: 12,
                 padding: '10px 12px',
-                background: '#FFFBF0',
+                background: 'var(--warn-bg)',
                 borderRadius: 8,
                 display: 'flex',
                 alignItems: 'center',

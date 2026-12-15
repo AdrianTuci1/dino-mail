@@ -1,0 +1,134 @@
+/* ---------------------------------------------------------------------------
+ * Mail view: sender avatars + safe HTML email bodies.
+ *
+ * Imported directly from screens/Mail.tsx (not styles.css, which owns the
+ * shell/theme tokens) and driven only by the existing CSS variables (--surface,
+ * --ink, --line, --ink3…) so it follows light and dark themes. No hard-coded
+ * white/black surfaces here: the email iframe gets its own base stylesheet with
+ * the parent's computed theme values at render time.
+ * ------------------------------------------------------------------------- */
+
+/* ---------- sender avatars (list row, reader header, thread summary) ---------- */
+
+.mv-av {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  overflow: hidden;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.mv-av-initials {
+  display: block;
+  line-height: 1;
+}
+
+/* The image sits over the initials and fades in once loaded; before that (or
+ * after an error, when it is removed) the initials stay visible. */
+.mv-av-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.mv-av.has-img .mv-av-img {
+  opacity: 1;
+}
+
+.mv-av.has-img .mv-av-initials {
+  opacity: 0;
+}
+
+/* The reader header uses a slightly smaller slot than the shell's 28px avatar. */
+.mv-av.mv-av-reader {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  margin-top: 0;
+}
+
+/* Compact slot next to "last from …" in the thread summary. */
+.mv-av.mv-av-thread {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+/* ---------- message body: HTML frame vs plain text ---------- */
+
+.mv-body {
+  min-width: 0;
+  max-width: 780px;
+  padding-bottom: 20px;
+}
+
+/* Plain-text fallback keeps the original .rbody typography; the wrapper owns
+ * the bottom spacing so the two modes line up. */
+.rbody.mv-plain {
+  max-width: none;
+  padding-bottom: 0;
+}
+
+.mv-bodybar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  margin: 0 0 3px;
+}
+
+.mv-viewtoggle {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink3);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mv-viewtoggle:hover {
+  color: var(--ink);
+  border-color: var(--line2);
+  background: var(--muted);
+}
+
+.mv-viewtoggle:focus-visible {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+
+/* Sandboxed HTML email: the frame grows to its content (auto-height, capped by
+ * max-height with an internal scrollbar for very long mail) and sits on the
+ * reader surface token so transparent email backgrounds follow the theme. */
+.mv-html-frame {
+  display: block;
+  width: 100%;
+  min-height: 60px;
+  max-height: min(72vh, 900px);
+  overflow: auto;
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+/* The email document itself is transparent; theme-driven base styles are
+ * injected inside the frame (see MailBody/buildMailFrameDocument). */

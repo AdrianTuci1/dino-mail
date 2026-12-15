@@ -83,7 +83,7 @@ function roleBadge(role: string): string {
 }
 
 function errorBadgeStyle(tone: Notice['tone']): CSSProperties | undefined {
-  return tone === 'error' ? {background: '#FDECEC', color: 'var(--error)'} : undefined;
+  return tone === 'error' ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined;
 }
 
 /**
@@ -287,8 +287,8 @@ export function AccountsAdminScreen() {
                       width: 30,
                       height: 30,
                       borderRadius: 9,
-                      background: account.disabled ? '#F0F0F1' : '#E9EEF7',
-                      color: account.disabled ? 'var(--ink3)' : '#33507A',
+                      background: account.disabled ? 'var(--chip-bg)' : 'var(--chip-accent-bg)',
+                      color: account.disabled ? 'var(--ink3)' : 'var(--chip-accent-ink)',
                       display: 'grid',
                       placeItems: 'center',
                       fontSize: 10,

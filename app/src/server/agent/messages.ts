@@ -20,6 +20,7 @@ import {
   type RealFolderKey,
 } from '../mail/api.js';
 import {MAX_PARSE_BYTES, sanitizeFilename} from '../mail/attachments.js';
+import {bodyHtmlValue} from '../mail/html.js';
 
 /** Default and maximum page size of GET /api/agent/messages. */
 export const DEFAULT_MESSAGE_LIMIT = 25;
@@ -112,6 +113,7 @@ interface MessageRow {
   subject: string | null;
   preview: string | null;
   body_text: string | null;
+  body_html?: string | null;
   raw: string | null;
   message_id: string | null;
   in_reply_to: string | null;
@@ -124,6 +126,9 @@ interface MessageRow {
 const LIST_COLUMNS = `m.id, m.thread_id, m.from_name, m.from_email, m.to_json, m.subject,
   m.preview, m.body_text, m.raw, m.message_id, m.in_reply_to, m.received_at, m.seen,
   m.flagged, mb.role AS mailbox_role`;
+
+/** Detail adds the stored HTML body so a populated row needs no raw-MIME parse. */
+const DETAIL_COLUMNS = `${LIST_COLUMNS}, m.body_html`;
 
 /** Roles that identify one API folder (`drafts` accepts the legacy role too). */
 function rolesForFolder(folder: RealFolderKey): readonly string[] {
@@ -342,7 +347,7 @@ async function parseRaw(raw: string | null): Promise<ParsedRaw> {
 function rowById(accountId: string, id: string): MessageRow | undefined {
   return db
     .prepare(
-      `SELECT ${LIST_COLUMNS}
+      `SELECT ${DETAIL_COLUMNS}
          FROM messages m JOIN mailboxes mb ON mb.id = m.mailbox_id
         WHERE m.id = ? AND m.account_id = ?`,
     )
@@ -357,12 +362,27 @@ export async function getMessageDetail(
   const row = rowById(accountId, id);
   if (!row) return null;
   const parsed = await parseRaw(row.raw);
+  // The stored column (populated on ingest/send) wins; a legacy NULL row falls
+  // back to the raw-MIME parse above and caches the result for the reader too.
+  const stored = row.body_html !== null && row.body_html !== undefined;
+  const bodyHtml = stored ? bodyHtmlValue(row.body_html) : parsed.html;
+  if (!stored && bodyHtml !== null) {
+    try {
+      db.prepare('UPDATE messages SET body_html = ? WHERE id = ? AND account_id = ?').run(
+        bodyHtml,
+        row.id,
+        accountId,
+      );
+    } catch (error) {
+      console.error('[agent] could not cache the HTML body', error);
+    }
+  }
   const item = toItem(row);
   return {
     ...item,
     cc: parsed.cc,
     bodyText: row.body_text ?? '',
-    bodyHtml: parsed.html,
+    bodyHtml,
     headers: {
       messageId: row.message_id ?? parsed.messageId,
       inReplyTo: row.in_reply_to && row.in_reply_to.length > 0 ? row.in_reply_to : parsed.inReplyTo,

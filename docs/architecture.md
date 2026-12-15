@@ -69,7 +69,7 @@ manual and plus-address categories alike.
 
 Scoped bearer tokens (`agent_tokens`) expose `/api/agent/*` (read, send,
 attachments, calendar read/write, delete) with DB-backed per-token rate limits;
-`docs/agent-api.md` documents the contract. `mcp/` is a stdio MCP server over
+`docs/appearance.md` covers per-account themes and backgrounds; `docs/mail-view.md` covers HTML rendering and sender avatars. `docs/agent-api.md` documents the contract. `mcp/` is a stdio MCP server over
 that API (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
 
 ## Backup and restore

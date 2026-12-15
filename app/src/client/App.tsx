@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
@@ -38,6 +39,19 @@ import {BrandMark} from './BrandMark';
 import {fetchMe, fetchSetupStatus, logout, type Me} from './auth-api';
 import {fetchSenderIdentity, IDENTITY_CHANGED_EVENT} from './settings-api';
 import {
+  APPEARANCE_CHANGED_EVENT,
+  APPEARANCE_DEFAULT,
+  appearanceStyle,
+  clearAppearanceCache,
+  fetchAppearance,
+  hasVisibleBackground,
+  readCachedAppearance,
+  rememberAppearance,
+  themeIdOf,
+  visualFromAppearance,
+  type AppearanceVisual,
+} from './appearance-api';
+import {
   Archive,
   ArrowLeft,
   Calendar,
@@ -65,6 +79,14 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react';
+
+// Per-account appearance (theme + optional background) is rendered on `.app`
+// (`data-theme`, `data-has-bg`, `--app-bg-*`) and themed by styles.css. Seed
+// the state from the cached visual of the last acting account *before* the
+// first render so reloading in dark mode paints the saved theme immediately;
+// the workspace replaces it with the server's answer once the acting account is
+// known (see refreshAppearance / the accounts effect).
+const INITIAL_APPEARANCE: AppearanceVisual = readCachedAppearance() ?? APPEARANCE_DEFAULT;
 
 /** Sidebar folders; counts come from GET /api/mail/folders, never hardcoded. */
 const MAIL_NAV: ReadonlyArray<{key: string; label: string; icon: LucideIcon}> = [
@@ -144,6 +166,17 @@ type AuthState =
  */
 export function App() {
   const [auth, setAuth] = useState<AuthState>({status: 'checking'});
+  // Committed appearance (from the server / cache) + an optional unsaved live
+  // preview coming from Settings → Appearance. The effective visual drives the
+  // `.app` root (`data-theme`, `data-has-bg`, `--app-bg-*`).
+  const [appearance, setAppearance] = useState<AppearanceVisual>(INITIAL_APPEARANCE);
+  const [previewAppearance, setPreviewAppearance] = useState<AppearanceVisual | null>(null);
+  const effectiveAppearance = previewAppearance ?? appearance;
+  /** Applies a visual as the committed appearance and cancels any preview. */
+  const commitAppearance = useCallback((visual: AppearanceVisual) => {
+    setAppearance(visual);
+    setPreviewAppearance(null);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,6 +189,8 @@ export function App() {
       // ?invite= / ?reset= itself; after redeeming it clears the query.
       const params = new URLSearchParams(window.location.search);
       if (params.get('reset') || params.get('invite')) {
+        // Login/setup always uses the light default, never a cached mailbox theme.
+        commitAppearance(APPEARANCE_DEFAULT);
         setAuth({status: 'anonymous', mode: 'login'});
         return;
       }
@@ -165,6 +200,11 @@ export function App() {
         setAuth({status: 'authenticated', me: me.data});
         return;
       }
+
+      // Anonymous (401 / forced password change): the login screen is part of
+      // the logged-out surface, so it always uses the light default.
+      commitAppearance(APPEARANCE_DEFAULT);
+      clearAppearanceCache();
 
       let mode: LoginMode = 'login';
       if (me.status === 401) {
@@ -179,11 +219,16 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [commitAppearance]);
 
   if (auth.status === 'checking') {
+    // The loading splash uses the cached theme (no `.app` data yet) so a dark
+    // reload never flashes light; it keeps the plain theme surface (no image).
     return (
-      <div style={{minHeight: '100vh', display: 'grid', placeItems: 'center', background: 'var(--surface)'}}>
+      <div
+        className="app"
+        data-theme={themeIdOf(effectiveAppearance)}
+        style={{display: 'grid', placeItems: 'center'}}>
         <div className="brand">
           <BrandMark size={26} />
           <span>DinoMail</span>
@@ -197,7 +242,19 @@ export function App() {
       <LoginScreen
         mode={auth.mode}
         onModeChange={mode => setAuth({status: 'anonymous', mode})}
-        onAuthed={me => setAuth({status: 'authenticated', me})}
+        onAuthed={me => {
+          // The login page keeps the light default; read the acting account's
+          // saved appearance before entering the workspace so dark/extra
+          // themes apply on the very first workspace frame (no light flash).
+          void (async () => {
+            const result = await fetchAppearance();
+            if (result.ok) {
+              rememberAppearance(result.data);
+              commitAppearance(visualFromAppearance(result.data));
+            }
+            setAuth({status: 'authenticated', me});
+          })();
+        }}
       />
     );
   }
@@ -205,8 +262,15 @@ export function App() {
   return (
     <Workspace
       me={auth.me}
+      appearance={effectiveAppearance}
+      onAppearanceCommitted={commitAppearance}
+      onAppearancePreview={setPreviewAppearance}
       onLogout={async () => {
         await logout();
+        // The next visitor on this browser must not inherit this account's
+        // theme/background; login always starts from the light default.
+        commitAppearance(APPEARANCE_DEFAULT);
+        clearAppearanceCache();
         const setup = await fetchSetupStatus();
         const mode: LoginMode = setup.ok && setup.data.needsSetup ? 'setup' : 'login';
         setAuth({status: 'anonymous', mode});
@@ -224,7 +288,19 @@ function folderBadge(folders: ApiFolders | null, key: string): number {
   return key === 'inbox' ? found.unread : found.count;
 }
 
-function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
+function Workspace({
+  me,
+  appearance,
+  onAppearanceCommitted,
+  onAppearancePreview,
+  onLogout,
+}: {
+  me: Me;
+  appearance: AppearanceVisual;
+  onAppearanceCommitted: (visual: AppearanceVisual) => void;
+  onAppearancePreview: (visual: AppearanceVisual | null) => void;
+  onLogout: () => Promise<void>;
+}) {
   const path = usePathname();
   const screen = shellScreenFromPath(path);
   const [folder, setFolder] = useState('inbox');
@@ -326,6 +402,28 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
     void refreshAvatar();
   }, [refreshAvatar, accounts?.current]);
 
+  /**
+   * Re-read the acting account's appearance (theme + background) from the
+   * server and commit it to the `.app` root. The server is the source of truth;
+   * the localStorage cache only seeds the first render and account-switch preview.
+   */
+  const refreshAppearance = useCallback(async () => {
+    const result = await fetchAppearance();
+    if (!result.ok) return;
+    rememberAppearance(result.data);
+    onAppearanceCommitted(visualFromAppearance(result.data));
+  }, [onAppearanceCommitted]);
+
+  useEffect(() => {
+    // Until /api/accounts answers, the cached visual seeded at boot is the best
+    // we can show. Once the acting account is known, commit *that* account's
+    // cached visual immediately (so the previous account's theme or background
+    // never lingers), then replace it with the server's answer.
+    if (!accounts) return;
+    onAppearanceCommitted(readCachedAppearance(accounts.current) ?? APPEARANCE_DEFAULT);
+    void refreshAppearance();
+  }, [accounts?.current, refreshAppearance, onAppearanceCommitted]);
+
   useEffect(() => {
     function onIdentityChanged(): void {
       void refreshAvatar();
@@ -333,6 +431,15 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
     window.addEventListener(IDENTITY_CHANGED_EVENT, onIdentityChanged);
     return () => window.removeEventListener(IDENTITY_CHANGED_EVENT, onIdentityChanged);
   }, [refreshAvatar]);
+
+  useEffect(() => {
+    // Settings → Appearance saved (same tab): re-read and apply without a reload.
+    function onAppearanceChanged(): void {
+      void refreshAppearance();
+    }
+    window.addEventListener(APPEARANCE_CHANGED_EVENT, onAppearanceChanged);
+    return () => window.removeEventListener(APPEARANCE_CHANGED_EVENT, onAppearanceChanged);
+  }, [refreshAppearance]);
 
   useEffect(() => {
     if (screen !== 'mail') return;
@@ -354,6 +461,10 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
       setSwitcherOpen(true);
       return;
     }
+    // Appearance is per account: paint the target mailbox's cached theme /
+    // background right away (or the light default), then the accounts effect
+    // fetches the authoritative state for the new acting account.
+    onAppearanceCommitted(readCachedAppearance(result.data.current) ?? APPEARANCE_DEFAULT);
     setAccounts(current =>
       current ? {...current, current: result.data.current} : current,
     );
@@ -775,8 +886,17 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
     );
   });
 
+  // The `.app` root carries the per-account theme/background (see styles.css):
+  // the theme tokens are scoped to `.app[data-theme]`, and `.app-bg` is the
+  // fixed image + scrim layer rendered only while a background is active.
+  const backgroundActive = hasVisibleBackground(appearance);
   return (
-    <div className="app">
+    <div
+      className="app"
+      data-theme={themeIdOf(appearance)}
+      data-has-bg={backgroundActive ? 'true' : undefined}
+      style={appearanceStyle(appearance) as CSSProperties}>
+      {backgroundActive ? <div className="app-bg" aria-hidden="true" /> : null}
       {screen !== 'booking' && (
         <header className="topbar">
           <button className="brand" onClick={() => navigate('/mail')}>
@@ -826,7 +946,7 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                   background: 'var(--surface)',
                   border: '1px solid var(--line)',
                   borderRadius: 12,
-                  boxShadow: '0 12px 32px rgba(0,0,0,.10)',
+                  boxShadow: 'var(--shadow-menu)',
                   padding: 8,
                 }}>
                 <div
@@ -864,7 +984,7 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                         padding: '8px',
                         borderRadius: 8,
                         textAlign: 'left',
-                        background: active ? '#E9E9EC' : 'transparent',
+                        background: active ? 'var(--active)' : 'transparent',
                         opacity: selectable ? 1 : 0.45,
                         cursor: selectable ? 'pointer' : 'default',
                       }}>
@@ -918,7 +1038,7 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                         padding: '7px 8px',
                         borderRadius: 8,
                         border: '1px solid var(--line2)',
-                        background: '#FAFAFB',
+                        background: 'var(--table-head-bg)',
                         fontSize: 10.5,
                         color: 'var(--ink2)',
                         lineHeight: 1.45,
@@ -934,7 +1054,7 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                         padding: '7px 8px',
                         borderRadius: 8,
                         border: '1px solid var(--line2)',
-                        background: '#FAFAFB',
+                        background: 'var(--table-head-bg)',
                         fontSize: 10.5,
                         color: 'var(--ink2)',
                         lineHeight: 1.45,
@@ -1024,7 +1144,7 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
                   background: 'var(--surface)',
                   border: '1px solid var(--line)',
                   borderRadius: 12,
-                  boxShadow: '0 12px 32px rgba(0,0,0,.10)',
+                  boxShadow: 'var(--shadow-menu)',
                   padding: 8,
                 }}>
                 <div style={{padding: '6px 8px 8px'}}>
@@ -1235,7 +1355,13 @@ function Workspace({me, onLogout}: {me: Me; onLogout: () => Promise<void>}) {
             ) : (
               <AdminScreen />
             ))}
-          {screen === 'settings' && <SettingsScreen onSignOut={onLogout} />}
+          {screen === 'settings' && (
+            <SettingsScreen
+              onSignOut={onLogout}
+              onAppearanceCommitted={onAppearanceCommitted}
+              onAppearancePreview={onAppearancePreview}
+            />
+          )}
           {screen === 'accountsAdmin' && <AccountsAdminScreen />}
         </div>
       )}

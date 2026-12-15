@@ -110,12 +110,36 @@ export type AttachmentChunksResult =
   | {ok: false; error: 'not_found' | 'invalid_index' | 'parse_failed'};
 
 /** Content-Disposition header: ASCII fallback plus RFC 5987 UTF-8 filename*. */
-export function contentDisposition(filename: string): string {
+export function contentDisposition(filename: string, disposition: 'attachment' | 'inline' = 'attachment'): string {
   const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
   const encoded = encodeURIComponent(filename).replace(/['()*]/g, ch =>
     `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+  return `${disposition}; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+/**
+ * Raster image types safe to serve with `Content-Disposition: inline` on the
+ * app's own origin (used to resolve `cid:` images in the HTML reader).
+ *
+ * SVG, HTML and every other type stay download-only: served inline they could
+ * execute script in the app's origin. `?inline=1` on any other type is refused.
+ */
+const INLINE_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+/** True when an attachment may be served inline as an image (see inline route). */
+export function canServeAttachmentInline(mimeType: string): boolean {
+  return INLINE_IMAGE_MIME_TYPES.has(mimeType.trim().toLowerCase());
 }
 
 /** Collects the decoded bytes of one part regardless of the parser's encoding. */

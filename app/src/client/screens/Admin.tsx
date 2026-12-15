@@ -162,7 +162,7 @@ function AppPasswordsModal({onClose}: {onClose: () => void}) {
         <input
           id="app-password-label"
           aria-label="App password label"
-          style={{width: 240, height: 30, border: '1px solid #DBDBDE', borderRadius: 8, padding: '0 9px', fontSize: 12.5, color: 'var(--ink)', background: '#fff'}}
+          style={{width: 240, height: 30, border: '1px solid var(--control-border)', borderRadius: 8, padding: '0 9px', fontSize: 12.5, color: 'var(--ink)', background: 'var(--surface)'}}
           value={label}
           onChange={event => setLabel(event.target.value)}
           placeholder="Etichetă (ex. Apple Mail)"
@@ -175,11 +175,11 @@ function AppPasswordsModal({onClose}: {onClose: () => void}) {
           onClick={() => void create()}>
           {busy ? 'Creating…' : 'Create password'}
         </button>
-        {notice ? <span className="tiny" style={{color: '#A61E27'}}>{notice}</span> : null}
+        {notice ? <span className="tiny" style={{color: 'var(--error)'}}>{notice}</span> : null}
       </div>
 
       {created ? (
-        <div style={{marginTop: 12, border: '1px solid #E7E7E9', borderRadius: 10, padding: 12, background: '#FAFBFF'}}>
+        <div style={{marginTop: 12, border: '1px solid var(--line)', borderRadius: 10, padding: 12, background: 'var(--info-surface)'}}>
           <div className="tiny" style={{fontWeight: 700}}>Copiază parola acum — nu mai e afișată</div>
           <div style={{display: 'flex', gap: 8, alignItems: 'center', marginTop: 6}}>
             <code data-created-app-password style={{fontSize: 13, fontWeight: 700, letterSpacing: '.02em'}}>{created}</code>
@@ -346,7 +346,7 @@ function AliasesModal({mailboxes, onClose}: {mailboxes: ApiMailbox[]; onClose: (
           {busy ? 'Saving…' : 'Add alias'}
         </button>
         {notice ? (
-          <span className="tiny" style={{color: notice.tone === 'error' ? '#A61E27' : 'var(--ink3)'}}>
+          <span className="tiny" style={{color: notice.tone === 'error' ? 'var(--error)' : 'var(--ink3)'}}>
             {notice.text}
           </span>
         ) : null}
@@ -1024,7 +1024,7 @@ function SendingModal({onClose}: {onClose: () => void}) {
                 gap: 8,
                 padding: '11px 14px',
                 borderBottom: '1px solid var(--line)',
-                background: '#FAFAFB',
+                background: 'var(--table-head-bg)',
               }}>
               <span style={{fontSize: 10, letterSpacing: '.1em', textTransform: 'uppercase', color: 'var(--ink3)', fontWeight: 700}}>
                 DNS records{dns ? ` · ${dns.domain}` : ''}
@@ -1073,7 +1073,7 @@ function SendingModal({onClose}: {onClose: () => void}) {
                     gap: 10,
                     padding: '8px 14px',
                     borderBottom: '1px solid var(--line)',
-                    background: '#FAFAFB',
+                    background: 'var(--table-head-bg)',
                     fontSize: 10,
                     letterSpacing: '.1em',
                     textTransform: 'uppercase',
@@ -1162,7 +1162,7 @@ function SendingModal({onClose}: {onClose: () => void}) {
         <div style={{display: 'flex', alignItems: 'center', gap: 8, marginTop: 10}}>
           <span
             className={`badge ${notice.tone === 'ok' ? 'ok' : 'warn'}`}
-            style={noticeError ? {background: '#FDECEC', color: 'var(--error)'} : undefined}>
+            style={noticeError ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined}>
             {notice.tone === 'ok' ? 'ok' : notice.tone === 'warn' ? 'attention' : 'error'}
           </span>
           <span style={{fontSize: 12, color: 'var(--ink2)'}}>{notice.text}</span>
@@ -1567,7 +1567,7 @@ export function AdminScreen() {
                 </button>
                 <button
                   className="btn sm"
-                  style={{flex: 1, justifyContent: 'center', background: '#C9303A', color: '#fff'}}
+                  style={{flex: 1, justifyContent: 'center', background: 'var(--danger)', color: 'var(--on-danger)'}}
                   disabled={busy !== null || selected.disabled}
                   onClick={() => void softDelete(selected)}>
                   <Trash2 size={14} strokeWidth={1.7} aria-hidden />
@@ -1617,7 +1617,7 @@ export function AdminScreen() {
         <div style={{display: 'flex', alignItems: 'center', gap: 8, margin: '0 26px 12px'}}>
           <span
             className={`badge ${notice.tone === 'ok' ? 'ok' : 'warn'}`}
-            style={noticeError ? {background: '#FDECEC', color: 'var(--error)'} : undefined}>
+            style={noticeError ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined}>
             {notice.tone === 'ok' ? 'ok' : notice.tone === 'warn' ? 'attention' : 'error'}
           </span>
           <span style={{fontSize: 12, color: 'var(--ink2)'}}>{notice.text}</span>

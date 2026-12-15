@@ -1,5 +1,6 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  ACCOUNT_SWITCHED_EVENT,
   addMessageTag,
   deleteMessage,
   emptyTrash,
@@ -19,16 +20,20 @@ import {
 } from '../api';
 import {
   attachmentDownloadUrl,
+  fetchMessageAttachments,
   fetchThread,
   formatBytes,
   forwardPrefill,
   replyPrefill,
   visibleAttachments,
+  type MailAttachmentInfo,
   type ComposePrefill,
   type MailThread,
   type MailThreadMessage,
 } from '../mail-extra';
+import {IDENTITY_CHANGED_EVENT} from '../settings-api';
 import {fetchDraft, type ComposeDraftPrefill} from '../compose-api';
+import '../mail-view.css';
 import {
   Archive,
   Download,
@@ -72,6 +77,685 @@ function colorFor(id: string): string {
   let hash = 0;
   for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) % 9973;
   return COLORS[hash % COLORS.length] ?? '#E9EEF7';
+}
+
+/**
+ * Thread messages as the reader receives them: the thread endpoint adds
+ * `bodyHtml` (HTML body, null when none) and `tags`; both are optional so a
+ * server that predates HTML rendering still type-checks and falls back to text.
+ */
+type MailThreadMessageView = MailThreadMessage & {
+  bodyHtml?: string | null;
+  tags?: string[];
+};
+
+type MailThreadView = Omit<MailThread, 'messages'> & {
+  messages: MailThreadMessageView[];
+};
+
+// ---------------------------------------------------------------------------
+// Sender avatars
+//
+// `GET /api/mail/sender-avatar?email=…` resolves the sender's image server-side
+// (internal account avatar → Gravatar → domain favicon) and answers 404 when it
+// knows none. The list/reader never wait for it: initials render immediately,
+// the <img> loads asynchronously and disappears on error, so an offline or
+// unknown sender gracefully stays on initials. Resolved URLs are cached per
+// address and known misses are remembered briefly (skipped for the acting
+// account so a freshly uploaded own avatar shows on the next visit).
+// ---------------------------------------------------------------------------
+
+const AVATAR_URL_CACHE = new Map<string, string>();
+const AVATAR_MISSING_CACHE = new Map<string, number>();
+const AVATAR_MISSING_TTL_MS = 20_000;
+
+function senderAvatarUrl(email: string): string | null {
+  const normalized = email.trim().toLowerCase();
+  if (normalized.length === 0 || !normalized.includes('@')) return null;
+  const cached = AVATAR_URL_CACHE.get(normalized);
+  if (cached) return cached;
+  const url = `/api/mail/sender-avatar?email=${encodeURIComponent(normalized)}`;
+  AVATAR_URL_CACHE.set(normalized, url);
+  return url;
+}
+
+function avatarMissingRecently(email: string): boolean {
+  const at = AVATAR_MISSING_CACHE.get(email);
+  if (at === undefined) return false;
+  if (Date.now() - at > AVATAR_MISSING_TTL_MS) {
+    AVATAR_MISSING_CACHE.delete(email);
+    return false;
+  }
+  return true;
+}
+
+type AvatarVariant = 'list' | 'reader' | 'thread';
+
+/**
+ * One sender avatar: initials on a soft colour, replaced by the resolved image
+ * once it loads. `variant` picks the slot the surrounding layout expects (the
+ * list row's `.av`, the reader's `.avatar` or the compact thread-summary slot).
+ */
+function SenderAvatar({
+  name,
+  email,
+  seed,
+  variant,
+  selfEmail = null,
+}: {
+  name: string;
+  email: string;
+  seed?: string;
+  variant: AvatarVariant;
+  /** Acting account address: its misses are never cached so own uploads appear at once. */
+  selfEmail?: string | null;
+}) {
+  const normalized = email.trim().toLowerCase();
+  const isSelf =
+    selfEmail !== null &&
+    selfEmail.trim().length > 0 &&
+    selfEmail.trim().toLowerCase() === normalized;
+  const url = senderAvatarUrl(email);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [status, setStatus] = useState<'idle' | 'ok' | 'missing'>(() => {
+    if (!url) return 'missing';
+    if (!isSelf && avatarMissingRecently(normalized)) return 'missing';
+    return 'idle';
+  });
+  // Only reset when the address actually changes. A fast (cached) image can
+  // fire onLoad before passive effects run; an unconditional mount effect would
+  // then wipe the `ok` state back to `idle` and leave the initials showing.
+  const avatarKeyRef = useRef(normalized);
+
+  useEffect(() => {
+    if (avatarKeyRef.current === normalized) return;
+    avatarKeyRef.current = normalized;
+    if (!url) {
+      setStatus('missing');
+      return;
+    }
+    setStatus(!isSelf && avatarMissingRecently(normalized) ? 'missing' : 'idle');
+  }, [url, normalized, isSelf]);
+
+  // A cached image can be complete before React's onLoad fires (the same avatar
+  // URL is often already loaded by the list row): adopt an already-loaded image
+  // after commit so the initials never stay on top of an image that is ready.
+  useEffect(() => {
+    if (status !== 'idle') return;
+    const img = imgRef.current;
+    if (!img || !img.complete) return;
+    if (img.naturalWidth > 0) {
+      AVATAR_MISSING_CACHE.delete(normalized);
+      setStatus('ok');
+    } else {
+      if (!isSelf) AVATAR_MISSING_CACHE.set(normalized, Date.now());
+      setStatus('missing');
+    }
+  }, [status, normalized, isSelf]);
+
+  const showImage = url !== null && status !== 'missing';
+  const classes =
+    variant === 'list'
+      ? 'av mv-av'
+      : variant === 'thread'
+        ? 'av mv-av mv-av-thread'
+        : 'avatar av mv-av mv-av-reader';
+  return (
+    <span
+      className={`${classes}${status === 'ok' ? ' has-img' : ''}`}
+      style={{background: colorFor(seed ?? (normalized || name)), color: '#33507A'}}
+      data-avatar={status}>
+      <span className="mv-av-initials" aria-hidden="true">
+        {initialsOf(name || email)}
+      </span>
+      {showImage ? (
+        <img
+          ref={imgRef}
+          className="mv-av-img"
+          src={url}
+          alt=""
+          decoding="async"
+          onLoad={() => {
+            AVATAR_MISSING_CACHE.delete(normalized);
+            setStatus('ok');
+          }}
+          onError={() => {
+            if (!isSelf) AVATAR_MISSING_CACHE.set(normalized, Date.now());
+            setStatus('missing');
+          }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Safe HTML email rendering
+//
+// HTML mail is untrusted input from the internet. It is never injected into the
+// app DOM: a client-side sanitizer rebuilds it from an allowlist of tags and
+// attributes into a fresh document, and the result is rendered inside a
+// sandboxed iframe with its own stylesheet.
+//
+//   sanitizer   scripts, event handlers (on*), forms/inputs, nested frames,
+//               objects/embeds, SVG/MathML, <link>/<meta>/<base>, javascript:
+//               and other non-http(s) links are dropped; links become
+//               target=_blank rel="noopener noreferrer nofollow"; remote images
+//               are kept (so signature logos show by default); `cid:` images
+//               resolve to the message's inline attachment endpoint; CSS is
+//               stripped of @import/expression/behavior/javascript:/non-http
+//               url(); HTML comments are dropped.
+//   sandbox     sandbox="allow-same-origin allow-popups
+//               allow-popups-to-escape-sandbox": no allow-scripts, no
+//               allow-forms, no allow-top-navigation. Scripts cannot execute
+//               even if one slipped through; links open in a new tab; the
+//               parent can measure the frame for auto-height and the inline
+//               cid images can use the session cookie.
+//   isolation   Every email renders in its own document, so its CSS cannot
+//               touch the app shell. Our base stylesheet keeps body text on
+//               the theme tokens (--mv-* copied from the parent's CSS vars) and
+//               sits after the email's own CSS, keeping base typography/colors
+//               readable in light and dark themes.
+// ---------------------------------------------------------------------------
+
+/** Inline raster image types the server will serve with `?inline=1` (keep in sync). */
+const INLINE_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+/** Tags kept in the sanitized email body (a conservative email-HTML allowlist). */
+const ALLOWED_EMAIL_TAGS = new Set([
+  'a', 'abbr', 'address', 'article', 'aside', 'b', 'bdi', 'bdo', 'blockquote', 'br',
+  'caption', 'center', 'cite', 'code', 'col', 'colgroup', 'dd', 'del', 'details', 'dfn',
+  'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'font', 'footer', 'h1', 'h2', 'h3',
+  'h4', 'h5', 'h6', 'header', 'hr', 'i', 'img', 'ins', 'kbd', 'li', 'main', 'mark', 'ol',
+  'p', 'pre', 'q', 's', 'samp', 'section', 'small', 'span', 'strike', 'strong', 'sub',
+  'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'time', 'tr', 'tt',
+  'u', 'ul', 'var', 'wbr',
+]);
+
+/**
+ * Tags removed together with their content. Unknown/inline tags outside this
+ * list are unwrapped (their text survives); these are the ones that execute,
+ * embed, navigate or submit something.
+ */
+const DROPPED_EMAIL_TAGS = new Set([
+  'script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+  'form', 'input', 'button', 'select', 'option', 'optgroup', 'textarea', 'svg', 'math',
+  'template', 'noscript', 'link', 'meta', 'base', 'title', 'head', 'audio', 'video',
+  'source', 'track', 'canvas', 'dialog', 'portal', 'map', 'area', 'param', 'xmp',
+]);
+
+/**
+ * Attributes copied onto allowed elements. There is no `on*`, no `href`/`src`
+ * here (handled per tag) and no `srcdoc`/`formaction`/`action`: an attribute
+ * outside this set can never survive sanitization.
+ */
+const GLOBAL_EMAIL_ATTRS = new Set([
+  'align', 'alt', 'bgcolor', 'border', 'cellpadding', 'cellspacing', 'class', 'color',
+  'colspan', 'datetime', 'dir', 'face', 'height', 'id', 'lang', 'nowrap', 'role',
+  'rowspan', 'scope', 'size', 'start', 'style', 'title', 'valign', 'width',
+]);
+
+const MAIL_THEME_VARS = [
+  ['--bg', '--mv-bg'],
+  ['--surface', '--mv-surface'],
+  ['--muted', '--mv-muted'],
+  ['--line', '--mv-line'],
+  ['--line2', '--mv-line2'],
+  ['--ink', '--mv-ink'],
+  ['--ink2', '--mv-ink2'],
+  ['--ink3', '--mv-ink3'],
+  ['--ink4', '--mv-ink4'],
+  ['--accent', '--mv-accent'],
+  ['--on-accent', '--mv-on-accent'],
+  ['--info', '--mv-info'],
+  ['--success', '--mv-success'],
+  ['--warning', '--mv-warning'],
+  ['--error', '--mv-error'],
+] as const;
+
+/** Base styles inside the iframe: theme-driven, readable, no hard-coded white. */
+const MAIL_FRAME_BASE_CSS = [
+  'html,body{margin:0;padding:0;background:transparent;}',
+  // `display:flow-root` establishes a block formatting context, so child
+  // margins cannot collapse out of the body: `scrollHeight` then measures the
+  // real content height the auto-height observer relies on.
+  'body{display:flow-root;font-family:Figtree,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-size:13.5px;line-height:1.65;color:var(--mv-ink,#141414);overflow-wrap:anywhere;word-break:break-word;}',
+  '.mv-email-root{display:flow-root;}',
+  'a{color:var(--mv-info,#0074E2);}',
+  'img{max-width:100%;height:auto;}',
+  'table{max-width:100%;}',
+  'pre{white-space:pre-wrap;overflow-wrap:anywhere;}',
+  'blockquote{margin:8px 0;padding:0 0 0 10px;border-left:2px solid var(--mv-line,#E7E7E9);color:var(--mv-ink2,#5C5C5C);}',
+  'hr{border:0;border-top:1px solid var(--mv-line,#E7E7E9);margin:10px 0;}',
+].join('\n');
+
+function isSafeInlineImageMime(mimeType: string): boolean {
+  return INLINE_IMAGE_MIMES.has(mimeType.trim().toLowerCase());
+}
+
+/** Canonical form of a Content-ID / `cid:` reference for map lookups. */
+function normalizeContentId(value: string): string {
+  let normalized = value.trim();
+  if (normalized.startsWith('<') && normalized.endsWith('>')) {
+    normalized = normalized.slice(1, -1);
+  }
+  try {
+    normalized = decodeURIComponent(normalized);
+  } catch {
+    // Not percent-encoded; keep as-is.
+  }
+  return normalized.trim().toLowerCase();
+}
+
+/** `cid:` reference → session-guarded inline attachment URL (raster images only). */
+function buildCidMap(
+  messageId: string,
+  attachments: readonly MailAttachmentInfo[],
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const attachment of attachments) {
+    if (!attachment.contentId) continue;
+    if (!isSafeInlineImageMime(attachment.mimeType)) continue;
+    const key = normalizeContentId(attachment.contentId);
+    if (key.length === 0) continue;
+    map.set(
+      key,
+      `/api/mail/message/${encodeURIComponent(messageId)}/attachments/${attachment.index}?inline=1`,
+    );
+  }
+  return map;
+}
+
+/**
+ * Removes active content from inline/embedded CSS while keeping layout rules.
+ * `url()` is kept only for http(s) and raster data images (remote images are
+ * already allowed in HTML); everything else becomes `none`.
+ */
+function sanitizeCss(css: string): string {
+  let out = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
+  out = out.replace(/@import[^;]*(?:;|$)/gi, '');
+  out = out.replace(/expression\s*\(/gi, 'blocked(');
+  out = out.replace(/javascript\s*:/gi, 'blocked:');
+  out = out.replace(/vbscript\s*:/gi, 'blocked:');
+  out = out.replace(/-moz-binding\s*:[^;}]*/gi, '');
+  out = out.replace(/behavior\s*:[^;}]*/gi, '');
+  out = out.replace(
+    /url\s*\(\s*(['"]?)([\s\S]*?)\1\s*\)/gi,
+    (match, _quote: string, inner: string) => {
+      const cleaned = inner.trim();
+      if (/^https?:\/\//i.test(cleaned)) return match;
+      if (/^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(cleaned)) return match;
+      return 'none';
+    },
+  );
+  return out;
+}
+
+/** Absolute http(s)/mailto/tel link, or null (drops javascript:, data:, relative…). */
+function safeLinkUrl(raw: string): string | null {
+  const value = raw.trim();
+  if (value.length === 0) return null;
+  let url: URL;
+  try {
+    url = new URL(value.startsWith('//') ? `https:${value}` : value);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'http:' &&
+    url.protocol !== 'https:' &&
+    url.protocol !== 'mailto:' &&
+    url.protocol !== 'tel:'
+  ) {
+    return null;
+  }
+  return url.href;
+}
+
+/** Image src: remote http(s), raster data URL, or a resolved `cid:` reference. */
+function safeImageSrc(raw: string, cidMap: ReadonlyMap<string, string>): string | null {
+  const value = raw.trim();
+  if (value.length === 0) return null;
+  if (/^cid:/i.test(value)) {
+    const key = normalizeContentId(value.slice(4));
+    if (key.length === 0) return null;
+    return cidMap.get(key) ?? null;
+  }
+  if (/^data:/i.test(value)) {
+    if (!/^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(value)) return null;
+    if (value.length > 4_000_000) return null;
+    return value;
+  }
+  let url: URL;
+  try {
+    url = new URL(value.startsWith('//') ? `https:${value}` : value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  return url.href;
+}
+
+function copySafeEmailAttributes(source: Element, target: Element): void {
+  for (const attribute of Array.from(source.attributes)) {
+    const name = attribute.name.toLowerCase();
+    if (name === 'href' || name === 'src') continue; // validated per tag
+    if (name.startsWith('on')) continue; // never copied; belt and braces
+    // `data-*` attributes are inert; keeping them preserves brand markers such
+    // as `data-dino-mail-signature` (used for styling the signature block).
+    if (!name.startsWith('data-') && !GLOBAL_EMAIL_ATTRS.has(name)) continue;
+    if (name === 'style') {
+      const style = sanitizeCss(attribute.value);
+      if (style.trim().length > 0) target.setAttribute('style', style);
+      continue;
+    }
+    target.setAttribute(name, attribute.value);
+  }
+}
+
+interface SanitizedMail {
+  /** Sanitized body markup (safe to place in the frame document). */
+  html: string;
+  /** Sanitized email `<style>` blocks kept for layout/typography. */
+  styles: string;
+  /** True when anything visible survives (text, image, table or rule). */
+  hasContent: boolean;
+}
+
+/**
+ * Rebuilds untrusted email HTML from the allowlist above into a fresh document.
+ * Never returns original markup: every element/attribute is recreated, text is
+ * copied as text nodes (so no raw HTML can be smuggled back in), and links,
+ * images and CSS go through their validators.
+ */
+function sanitizeMailHtml(
+  html: string,
+  messageId: string,
+  attachments: readonly MailAttachmentInfo[],
+): SanitizedMail {
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const styles = Array.from(parsed.querySelectorAll('style'))
+    .map(style => sanitizeCss(style.textContent ?? ''))
+    .filter(css => css.trim().length > 0)
+    .join('\n');
+  const cidMap = buildCidMap(messageId, attachments);
+  const output = document.implementation.createHTMLDocument('');
+  const container = output.createElement('div');
+
+  const walkChildren = (source: Node, target: Node): void => {
+    for (const child of Array.from(source.childNodes)) walkNode(child, target);
+  };
+
+  const walkNode = (source: Node, target: Node): void => {
+    if (source.nodeType === Node.TEXT_NODE) {
+      target.appendChild(output.createTextNode(source.nodeValue ?? ''));
+      return;
+    }
+    if (source.nodeType !== Node.ELEMENT_NODE) return; // comments etc. dropped
+    const element = source as Element;
+    const tag = element.tagName.toLowerCase();
+    if (tag === 'style') return; // collected above and sanitized
+    if (DROPPED_EMAIL_TAGS.has(tag)) return;
+    if (!ALLOWED_EMAIL_TAGS.has(tag)) {
+      // Unknown/inline elements (e.g. <o:p> from Outlook) are unwrapped: their
+      // text survives without the untrusted wrapper.
+      walkChildren(element, target);
+      return;
+    }
+
+    if (tag === 'img') {
+      const src = safeImageSrc(element.getAttribute('src') ?? '', cidMap);
+      if (src === null) return; // unsafe/broken src: drop the image, not the alt text
+      const image = output.createElement('img');
+      image.setAttribute('src', src);
+      copySafeEmailAttributes(element, image);
+      if (!image.hasAttribute('alt')) image.setAttribute('alt', '');
+      target.appendChild(image);
+      return;
+    }
+
+    if (tag === 'a') {
+      const href = safeLinkUrl(element.getAttribute('href') ?? '');
+      if (href === null) {
+        walkChildren(element, target); // inert text, not a link
+        return;
+      }
+      const anchor = output.createElement('a');
+      anchor.setAttribute('href', href);
+      anchor.setAttribute('target', '_blank');
+      anchor.setAttribute('rel', 'noopener noreferrer nofollow');
+      copySafeEmailAttributes(element, anchor);
+      walkChildren(element, anchor);
+      target.appendChild(anchor);
+      return;
+    }
+
+    const node = output.createElement(tag);
+    copySafeEmailAttributes(element, node);
+    walkChildren(element, node);
+    target.appendChild(node);
+  };
+
+  if (parsed.body) walkChildren(parsed.body, container);
+  const safeHtml = container.innerHTML;
+  const text = (container.textContent ?? '').trim();
+  const hasContent = text.length > 0 || container.querySelector('img,table,hr') !== null;
+  return {html: safeHtml, styles, hasContent};
+}
+
+/**
+ * Element whose computed style carries the shell's theme tokens.
+ *
+ * Theme tokens are scoped to `.app[data-theme=…]` (the login/setup shells have
+ * no `.app` and stay on `:root` light defaults), so reading `documentElement`
+ * alone would always yield the light palette. The reader lives inside `.app`.
+ */
+function mailThemeSource(): Element {
+  return document.querySelector('.app') ?? document.documentElement;
+}
+
+function readMailThemeCss(): string {
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return '';
+  const computed = getComputedStyle(mailThemeSource());
+  const declarations = MAIL_THEME_VARS.map(([source, target]) => {
+    const value = computed.getPropertyValue(source).trim();
+    return value.length > 0 ? `${target}:${value};` : '';
+  }).join('');
+  return declarations.length > 0 ? `:root{${declarations}}` : '';
+}
+
+/** Copies the shell's current theme values into the iframe's `--mv-*` variables. */
+function applyMailThemeVars(doc: Document): void {
+  if (typeof getComputedStyle !== 'function') return;
+  const computed = getComputedStyle(mailThemeSource());
+  for (const [source, target] of MAIL_THEME_VARS) {
+    const value = computed.getPropertyValue(source).trim();
+    if (value.length > 0) doc.documentElement.style.setProperty(target, value);
+  }
+}
+
+function buildMailFrameDocument(body: string, styles: string, themeCss: string): string {
+  // Email CSS first, our base second (keeps base body/link typography on the
+  // theme), theme variables last (an email's own :root rules cannot override
+  // the shell's theme). `</style` inside a CSS string is escaped.
+  const emailCss = styles.replace(/<\/style/gi, '<\\/style');
+  return (
+    '<!doctype html><html><head><meta charset="utf-8">' +
+    `<style id="mv-email-css">${emailCss}</style>` +
+    `<style id="mv-base-css">${MAIL_FRAME_BASE_CSS}</style>` +
+    `<style id="mv-theme-css">${themeCss}</style>` +
+    `</head><body><div class="mv-email-root">${body}</div></body></html>`
+  );
+}
+
+/**
+ * Body of one message: sanitized HTML in a sandboxed, auto-height iframe with
+ * images shown by default, plus a "Plain text"/"HTML" toggle; messages without
+ * HTML (or whose HTML sanitizes to nothing) render the plain-text body exactly
+ * as before.
+ */
+function MailBody({message}: {message: MailThreadMessageView}) {
+  const rawHtml =
+    typeof message.bodyHtml === 'string' && message.bodyHtml.trim().length > 0
+      ? message.bodyHtml
+      : null;
+  const [mode, setMode] = useState<'html' | 'plain'>(rawHtml ? 'html' : 'plain');
+  const [frameHeight, setFrameHeight] = useState(140);
+  const [frameReady, setFrameReady] = useState(0);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    setMode(rawHtml ? 'html' : 'plain');
+  }, [message.id, rawHtml]);
+
+  const sanitized = useMemo(
+    () => (rawHtml ? sanitizeMailHtml(rawHtml, message.id, message.attachments) : null),
+    [rawHtml, message.id, message.attachments],
+  );
+  const canHtml = sanitized !== null && sanitized.hasContent;
+  const showHtml = canHtml && mode === 'html';
+  const srcDoc = useMemo(
+    () =>
+      showHtml && sanitized
+        ? buildMailFrameDocument(sanitized.html, sanitized.styles, readMailThemeCss())
+        : '',
+    [showHtml, sanitized],
+  );
+
+  const handleFrameLoad = useCallback(() => {
+    setFrameReady(value => value + 1);
+  }, []);
+
+  // Auto-height + live theme: the frame is same-origin (no allow-scripts), so
+  // the parent can measure its content, follow image loads and copy theme vars
+  // into it when the shell's theme changes.
+  useEffect(() => {
+    if (!showHtml) return;
+    const frame = iframeRef.current;
+    if (!frame) return;
+    const doc = frame.contentDocument;
+    if (!doc || !doc.body) return;
+    let cancelled = false;
+    let resizeObserver: ResizeObserver | null = null;
+    const imageCleanups: Array<() => void> = [];
+
+    const syncHeight = (): void => {
+      if (cancelled) return;
+      const body = doc.body;
+      if (!body) return;
+      const root = doc.querySelector('.mv-email-root');
+      const height = Math.ceil(Math.max(body.scrollHeight, root ? root.scrollHeight : 0));
+      if (height <= 0) return;
+      const next = Math.max(60, Math.min(height + 2, 6000));
+      // 2px tolerance (= the frame's 1px borders): content whose height depends
+      // on the viewport cannot ratchet the frame taller on every measure.
+      setFrameHeight(current => (Math.abs(next - current) <= 2 ? current : next));
+    };
+
+    applyMailThemeVars(doc);
+    syncHeight();
+
+    for (const image of Array.from(doc.images)) {
+      if (image.complete) continue;
+      const onImageSettled = (): void => syncHeight();
+      image.addEventListener('load', onImageSettled);
+      image.addEventListener('error', onImageSettled);
+      imageCleanups.push(() => {
+        image.removeEventListener('load', onImageSettled);
+        image.removeEventListener('error', onImageSettled);
+      });
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => syncHeight());
+      resizeObserver.observe(doc.body);
+    }
+    const settleTimer = window.setTimeout(syncHeight, 300);
+    const fonts = (doc as Document & {fonts?: FontFaceSet}).fonts;
+    void fonts?.ready?.then(() => syncHeight()).catch(() => undefined);
+
+    const themeObserver =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            if (!cancelled) applyMailThemeVars(doc);
+          })
+        : null;
+    themeObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme', 'data-has-bg'],
+    });
+    themeObserver?.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme', 'data-has-bg'],
+    });
+    // The theme itself lives on `.app[data-theme]` (plus its inline `--app-bg-*`
+    // style); watch it too so a theme switch refreshes the iframe tokens.
+    const appRoot = document.querySelector('.app');
+    if (appRoot) {
+      themeObserver?.observe(appRoot, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme', 'data-has-bg'],
+      });
+    }
+    const media =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const onMediaChange = (): void => applyMailThemeVars(doc);
+    media?.addEventListener?.('change', onMediaChange);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(settleTimer);
+      resizeObserver?.disconnect();
+      themeObserver?.disconnect();
+      media?.removeEventListener?.('change', onMediaChange);
+      for (const cleanup of imageCleanups) cleanup();
+    };
+  }, [showHtml, srcDoc, frameReady]);
+
+  return (
+    <div className="mv-body" data-mv-mode={showHtml ? 'html' : 'plain'}>
+      {canHtml ? (
+        <div className="mv-bodybar">
+          <button
+            type="button"
+            className="mv-viewtoggle"
+            aria-pressed={showHtml}
+            title={showHtml ? 'Show the plain-text version instead' : 'Show the formatted HTML version'}
+            onClick={() => setMode(showHtml ? 'plain' : 'html')}>
+            {showHtml ? 'Plain text' : 'HTML'}
+          </button>
+        </div>
+      ) : null}
+      {showHtml ? (
+        <iframe
+          ref={iframeRef}
+          className="mv-html-frame"
+          title={`Message body from ${message.sender}`}
+          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+          referrerPolicy="no-referrer"
+          srcDoc={srcDoc}
+          style={{height: `${frameHeight}px`}}
+          onLoad={handleFrameLoad}
+        />
+      ) : (
+        <div className="rbody mv-plain">
+          {message.body.trim().length > 0 ? message.body : '(This message has no plain-text body.)'}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -134,19 +818,27 @@ async function loadThread(
   threadId: string,
   fallbackId: string,
   restricted: boolean,
-): Promise<MailThread | null> {
+): Promise<MailThreadView | null> {
   if (!restricted) {
     const thread = await fetchThread(threadId);
     if (thread) return thread;
   }
 
-  const detail = await fetchMessage(fallbackId);
+  // Single-message fallback (folder-scoped grants): the message detail carries
+  // `bodyHtml` and the attachments endpoint supplies the cid: metadata; both
+  // are merged into the thread-shaped payload the reader renders.
+  const [detail, attachments] = await Promise.all([
+    fetchMessage(fallbackId),
+    fetchMessageAttachments(fallbackId),
+  ]);
   if (!detail) return null;
+  const detailHtml = (detail as typeof detail & {bodyHtml?: unknown}).bodyHtml;
+  const bodyHtml = typeof detailHtml === 'string' && detailHtml.trim().length > 0 ? detailHtml : null;
   return {
     requested: threadId,
     threadId,
     count: 1,
-    messages: [{...detail, attachments: []}],
+    messages: [{...detail, bodyHtml, attachments: attachments ?? []}],
     attachments: [],
   };
 }
@@ -280,7 +972,7 @@ export function MailScreen({
 }: MailScreenProps) {
   const [items, setItems] = useState<ApiMail[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [thread, setThread] = useState<MailThread | null>(null);
+  const [thread, setThread] = useState<MailThreadView | null>(null);
   const [activeSearch, setActiveSearch] = useState<string | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [threadLoading, setThreadLoading] = useState(false);
@@ -302,6 +994,7 @@ export function MailScreen({
   // A different acting account means different mail: drop everything cached and
   // let the effects below load the new account's folder.
   useEffect(() => {
+    AVATAR_MISSING_CACHE.clear();
     setItems([]);
     setSelectedId(null);
     setThread(null);
@@ -310,6 +1003,20 @@ export function MailScreen({
     setError(null);
     setFolderAccess(null);
   }, [accountId]);
+
+  // Identity edits can make a sender avatar appear (or change): forget cached
+  // misses so the next mount/row retries instead of staying on initials.
+  useEffect(() => {
+    const clearAvatarMisses = (): void => {
+      AVATAR_MISSING_CACHE.clear();
+    };
+    window.addEventListener(IDENTITY_CHANGED_EVENT, clearAvatarMisses);
+    window.addEventListener(ACCOUNT_SWITCHED_EVENT, clearAvatarMisses);
+    return () => {
+      window.removeEventListener(IDENTITY_CHANGED_EVENT, clearAvatarMisses);
+      window.removeEventListener(ACCOUNT_SWITCHED_EVENT, clearAvatarMisses);
+    };
+  }, []);
 
   // Folder visibility/permissions drive the write actions and the restricted
   // reader. A folder-only grantee gets a shorter folder list from the server.
@@ -764,9 +1471,13 @@ export function MailScreen({
                   }
                   setSelectedId(item.id);
                 }}>
-                <div className="av" style={{background: colorFor(group.threadId)}}>
-                  {initialsOf(item.sender)}
-                </div>
+                <SenderAvatar
+                  variant="list"
+                  name={item.sender}
+                  email={item.email}
+                  seed={group.threadId}
+                  selfEmail={accountEmail}
+                />
                 <div className="meta">
                   <div className="who">
                     <span>{item.sender}</span>
@@ -914,6 +1625,13 @@ export function MailScreen({
               {lastMessage ? (
                 <>
                   <span>·</span>
+                  <SenderAvatar
+                    variant="thread"
+                    name={lastMessage.sender}
+                    email={lastMessage.email}
+                    seed={thread.threadId}
+                    selfEmail={accountEmail}
+                  />
                   <span>
                     last from <b>{lastMessage.sender}</b>
                   </span>
@@ -931,9 +1649,13 @@ export function MailScreen({
             {thread.messages.map((message, index) => (
               <div key={message.id}>
                 <div className="rmeta" style={{flexWrap: 'wrap'}}>
-                  <div className="avatar" style={{width: 24, height: 24, fontSize: 10}}>
-                    {initialsOf(message.sender)}
-                  </div>
+                  <SenderAvatar
+                    variant="reader"
+                    name={message.sender}
+                    email={message.email}
+                    seed={message.threadId || message.id}
+                    selfEmail={accountEmail}
+                  />
                   <b>{message.sender}</b>
                   {message.email && message.email !== message.sender ? (
                     <span>{`<${message.email}>`}</span>
@@ -1010,11 +1732,7 @@ export function MailScreen({
                     </span>
                   ) : null}
                 </div>
-                <div className="rbody">
-                  {message.body.trim().length > 0
-                    ? message.body
-                    : '(This message has no plain-text body.)'}
-                </div>
+                <MailBody message={message} />
                 <AttachmentChips message={message} />
                 {index < thread.messages.length - 1 ? <div className="hr" /> : null}
               </div>

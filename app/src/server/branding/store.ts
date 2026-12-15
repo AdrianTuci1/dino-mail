@@ -230,3 +230,22 @@ export function getPublicAvatar(): PublicAvatar | null {
   if (!(AVATAR_MIME_TYPES as readonly string[]).includes(mime)) return null;
   return {mime: mime as AvatarMimeType, bytes, updatedAt: row.updated_at ?? Date.now()};
 }
+
+/**
+ * One specific account's uploaded profile image, or null when it has none.
+ *
+ * Used by the session-guarded sender-avatar endpoint (`GET
+ * /api/mail/sender-avatar`): internal senders show their own per-account
+ * identity image, fresh from the row, instead of the installation-wide default
+ * that the public `/api/branding/avatar` serves for email signatures. Only the
+ * image bytes/mime/version are returned; no other identity data leaves here.
+ */
+export function getAccountAvatar(accountId: string): PublicAvatar | null {
+  const row = readRow(accountId);
+  if (!hasStoredAvatar(row)) return null;
+  const bytes = toBytes(row?.avatar_bytes);
+  const mime = row?.avatar_mime ?? null;
+  if (!bytes || bytes.byteLength === 0 || !mime) return null;
+  if (!(AVATAR_MIME_TYPES as readonly string[]).includes(mime)) return null;
+  return {mime: mime as AvatarMimeType, bytes, updatedAt: row?.updated_at ?? Date.now()};
+}

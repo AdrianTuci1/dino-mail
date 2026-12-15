@@ -17,6 +17,7 @@ import {randomUUID} from 'node:crypto';
 import {db, defaultAccount, ensureMailbox, nextUid} from './db.js';
 import {normalizeTag} from './routing.js';
 import {findDomainByHostname} from '../domains/schema.js';
+import {bodyHtmlValue} from './html.js';
 
 /** Canonical folder keys used by the API and the client. */
 export const FOLDER_KEYS = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'starred'] as const;
@@ -204,7 +205,14 @@ export interface MailListItem {
 
 export interface MailDetail extends MailListItem {
   to: string[];
+  /** Plain-text body (what reply/forward/quote use). */
   body: string;
+  /**
+   * HTML body of the message, or null when it has none. Populated on ingest/send;
+   * legacy rows are extracted from the stored raw MIME by the detail route and
+   * cached back into `messages.body_html` (see mail/html.ts).
+   */
+  bodyHtml: string | null;
 }
 
 export interface FolderCount {
@@ -251,6 +259,7 @@ interface MessageRow {
 interface MessageDetailRow extends MessageRow {
   to_json: string;
   body_text: string | null;
+  body_html: string | null;
 }
 
 function shortTime(timestamp: number): string {
@@ -612,12 +621,19 @@ export function countsByFolder(accountId: string, allowedMailboxIds: MailboxScop
   return {items, starred: Number(starredRow?.count ?? 0)};
 }
 
-/** One message with its plain-text body. */
+/**
+ * One message with its plain-text and HTML bodies.
+ *
+ * Synchronous for the store's callers: `bodyHtml` comes from the stored column
+ * (null for a legacy row that has not been extracted yet). The detail route
+ * calls `bodyHtmlForMessage()` afterwards to parse+cache the raw MIME fallback
+ * and returns the enriched payload.
+ */
 export function getMessage(accountId: string, id: string): MailDetail | null {
   const row = db
     .prepare(
       `SELECT m.id, m.thread_id, m.from_name, m.from_email, m.to_json, m.subject,
-              m.preview, m.body_text, m.received_at, m.seen, m.flagged,
+              m.preview, m.body_text, m.body_html, m.received_at, m.seen, m.flagged,
               mb.role AS mailbox_role
          FROM messages m
          JOIN mailboxes mb ON mb.id = m.mailbox_id
@@ -638,6 +654,7 @@ export function getMessage(accountId: string, id: string): MailDetail | null {
     ...toItem(row),
     to,
     body: row.body_text ?? '',
+    bodyHtml: bodyHtmlValue(row.body_html),
     tags: tagsForMessages(accountId, [row.id]).get(row.id) ?? [],
   };
 }

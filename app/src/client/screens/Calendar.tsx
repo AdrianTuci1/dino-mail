@@ -275,7 +275,7 @@ const PANEL: CSSProperties = {
   background: 'var(--surface)',
   borderRadius: 16,
   border: '1px solid var(--line)',
-  boxShadow: '0 24px 60px rgba(0,0,0,.22)',
+  boxShadow: 'var(--shadow-xl)',
   padding: 18,
 };
 

@@ -581,6 +581,19 @@ function firstTextPart(part: MimePart): MimePart | null {
   return null;
 }
 
+/** First inline `text/html` part (attachments with an HTML type are ignored). */
+function firstHtmlPart(part: MimePart): MimePart | null {
+  if (part.disposition?.type === 'attachment') return null;
+  if (part.type === 'TEXT' && part.subtype === 'HTML') return part;
+  if (part.children) {
+    for (const child of part.children) {
+      const found = firstHtmlPart(child);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function stripHtml(value: string): string {
   return value
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -602,6 +615,8 @@ interface DraftMetadata {
   inReplyTo: string | null;
   threadId: string;
   bodyText: string;
+  /** HTML body of the appended message, null when it has no HTML part. */
+  html: string | null;
 }
 
 function draftMetadata(raw: Buffer): DraftMetadata {
@@ -617,6 +632,9 @@ function draftMetadata(raw: Buffer): DraftMetadata {
   const inReplyTo = findHeader(root, 'in-reply-to') ?? null;
   const messageId =
     findHeader(root, 'message-id') ?? findHeader(root, 'message-id'.toUpperCase()) ?? `<${randomUUID()}@localhost>`;
+  const htmlPart = firstHtmlPart(root);
+  const htmlRaw = htmlPart ? decodedText(htmlPart) : '';
+  const html = htmlRaw.trim().length > 0 ? htmlRaw : null;
 
   const toHeader = findHeader(root, 'to') ?? '';
   const to = toHeader
@@ -642,6 +660,7 @@ function draftMetadata(raw: Buffer): DraftMetadata {
     inReplyTo,
     threadId: references.length > 0 ? (references[references.length - 1] as string) : messageId,
     bodyText,
+    html,
   };
 }
 
@@ -666,9 +685,9 @@ function insertMessage({accountId, mailboxId, raw, flags, receivedAt}: InsertOpt
   db.prepare(
     `INSERT INTO messages (
        id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
-       from_name, from_email, to_json, subject, preview, body_text, raw, size,
+       from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
        received_at, seen, flagged
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     accountId,
@@ -683,6 +702,7 @@ function insertMessage({accountId, mailboxId, raw, flags, receivedAt}: InsertOpt
     metadata.subject,
     previewOf(metadata.bodyText),
     metadata.bodyText,
+    metadata.html ?? '',
     raw.toString('utf8'),
     raw.length,
     receivedAt,
@@ -2542,11 +2562,11 @@ class ImapConnection {
       db.prepare(
         `INSERT INTO messages (
            id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
-           from_name, from_email, to_json, subject, preview, body_text, raw, size,
+           from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
            received_at, seen, flagged
          )
          SELECT ?, account_id, ?, ?, message_id, thread_id, in_reply_to,
-                from_name, from_email, to_json, subject, preview, body_text, raw, size,
+                from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
                 received_at, seen, flagged
          FROM messages WHERE id = ?`,
       ).run(id, target.id, targetUid, row.id);

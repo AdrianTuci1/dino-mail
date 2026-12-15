@@ -17,6 +17,7 @@ import {authRoutes} from './auth/routes.js';
 import {accountRoutes} from './auth/account-routes.js';
 import {appPasswordRoutes} from './auth/app-password-routes.js';
 import {brandingRoutes} from './branding/routes.js';
+import {appearanceRoutes} from './appearance/routes.js';
 import {bookingRoutes} from './calendar/booking.js';
 import {calendarRoutes} from './calendar/routes.js';
 import type {AppVariables} from './roles.js';
@@ -129,6 +130,13 @@ app.route('/', appPasswordRoutes);
 // their <img> at. Backed by the lazily created account_identity table; applied
 // to every outbound message by mail/send/identity.ts. See docs/send.md.
 app.route('/', brandingRoutes);
+
+// Per-account appearance (Settings → Appearance): GET/PUT
+// /api/settings/appearance and the session-protected background bytes at
+// /api/settings/appearance/background. Backed by the lazily created
+// account_appearance table; themes/background follow the acting account (the
+// topbar mailbox switcher). See docs/appearance.md.
+app.route('/', appearanceRoutes);
 
 // Agent access: per-account bearer tokens (mm_…) for MCP servers and other HTTP
 // agents. Mounted under /api/agent, cookie-free by design: the token resolves to

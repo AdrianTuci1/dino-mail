@@ -50,6 +50,7 @@ import {
 import {bumpMessageModseq} from './imap/condstore.js';
 import {defaultAccount} from './db.js';
 import {createAlias, deleteAliasRow, listAliases} from './aliases.js';
+import {bodyHtmlForMessage} from './html.js';
 import {normalizeTag} from './routing.js';
 import {sendMail, sendStatus, sendTestEmail} from './send/index.js';
 import {
@@ -867,17 +868,20 @@ mailRoutes.get('/api/mail/search', c => {
 });
 
 /**
- * GET /api/mail/message/:id — full message including the plain-text body.
+ * GET /api/mail/message/:id — full message including its text and HTML bodies.
  * A folder-only grantee can only read messages that live in a granted folder.
+ * Legacy rows without a stored `body_html` get the HTML extracted from the raw
+ * MIME on this read and cached back into the row (see mail/html.ts).
  */
-mailRoutes.get('/api/mail/message/:id', c => {
+mailRoutes.get('/api/mail/message/:id', async c => {
   try {
     const context = mailAccess(c);
     const access = messageAccess(c, context, c.req.param('id'), 'read');
     if (!access.ok) return access.response;
     const item = getMessage(context.account.id, c.req.param('id'));
     if (!item) return c.json({error: 'not_found'}, 404);
-    return c.json(item);
+    const bodyHtml = item.bodyHtml ?? (await bodyHtmlForMessage(context.account.id, item.id));
+    return c.json({...item, bodyHtml});
   } catch (error) {
     console.error('[mail] message failed', error);
     return c.json({error: 'mail_store_error', message: 'Could not read the message.'}, 500);
@@ -1488,14 +1492,15 @@ mailRoutes.delete('/api/aliases/:id', guard('mailboxes.write'), c => {
 // ---------------------------------------------------------------------------
 
 /** GET /api/mail/:id — kept for clients of the original API (folder-scoped). */
-mailRoutes.get('/api/mail/:id', c => {
+mailRoutes.get('/api/mail/:id', async c => {
   try {
     const context = mailAccess(c);
     const access = messageAccess(c, context, c.req.param('id'), 'read');
     if (!access.ok) return access.response;
     const item = getMessage(context.account.id, c.req.param('id'));
     if (!item) return c.json({error: 'not_found'}, 404);
-    return c.json(item);
+    const bodyHtml = item.bodyHtml ?? (await bodyHtmlForMessage(context.account.id, item.id));
+    return c.json({...item, bodyHtml});
   } catch (error) {
     console.error('[mail] message failed', error);
     return c.json({error: 'mail_store_error', message: 'Could not read the message.'}, 500);

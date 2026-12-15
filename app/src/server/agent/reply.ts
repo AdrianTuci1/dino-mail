@@ -26,6 +26,7 @@ import {assertAttachmentLimits, type OutgoingAttachment} from '../mail/send/atta
 import {SendApiError} from '../mail/send/errors.js';
 import {prepareOutgoing, resolveIdentityForSend} from '../mail/send/identity.js';
 import {buildRawMessage} from '../mail/send/mime.js';
+import {normalizeHtml} from '../mail/html.js';
 import type {ReplySource} from './messages.js';
 
 /** Result of POST /api/agent/reply. */
@@ -115,6 +116,7 @@ function storeReplyCopy(input: {
   const mailboxId = ensureMailbox(input.accountId, 'Sent', 'sent');
   const id = randomUUID();
   const to = splitRecipients(input.to);
+  const html = normalizeHtml(input.html);
   const raw = withThreadingHeaders(
     buildRawMessage({
       from: input.from,
@@ -133,9 +135,9 @@ function storeReplyCopy(input: {
   db.prepare(
     `INSERT INTO messages (
        id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
-       from_name, from_email, to_json, subject, preview, body_text, raw, size,
+       from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
        received_at, seen, flagged
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
   ).run(
     id,
     input.accountId,
@@ -150,6 +152,7 @@ function storeReplyCopy(input: {
     input.subject,
     input.text.replace(/\s+/g, ' ').trim().slice(0, 160),
     input.text,
+    html,
     raw,
     Buffer.byteLength(raw),
     Date.now(),

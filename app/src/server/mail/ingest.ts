@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {authDisabled} from '../auth/session.js';
 import {db, defaultAccount, inboxMailboxId, nextUid} from './db.js';
 import {normalizeTag} from './routing.js';
+import {normalizeHtml} from './html.js';
 import {
   MAX_ATTACHMENTS,
   attachmentPartsFromMime,
@@ -102,6 +103,7 @@ export async function ingestRaw(
 
   const from = email.from ?? {address: '', name: ''};
   const text = (email.text ?? stripHtml(email.html ?? '')).trim();
+  const html = normalizeHtml(email.html);
   const messageId = email.messageId ?? `<${id}@localhost>`;
   // postal-mime 4.x exposes References/In-Reply-To as raw header strings, not
   // arrays: pull the Message-IDs out so thread_id matches the root's own id and
@@ -115,9 +117,9 @@ export async function ingestRaw(
   db.prepare(
     `INSERT INTO messages (
        id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
-       from_name, from_email, to_json, subject, preview, body_text, raw, size,
+       from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
        received_at, seen, flagged
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`,
   ).run(
     ...([
       id,
@@ -133,6 +135,7 @@ export async function ingestRaw(
       String(email.subject ?? '(no subject)'),
       previewOf(text),
       String(text),
+      html,
       raw.toString('utf8'),
       raw.length,
       Date.now(),

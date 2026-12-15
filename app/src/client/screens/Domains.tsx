@@ -177,7 +177,7 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 function noticeBadge(tone: Notice['tone']): {className: string; style?: CSSProperties; label: string} {
   if (tone === 'ok') return {className: 'badge ok', label: 'ok'};
   if (tone === 'warn') return {className: 'badge warn', label: 'attention'};
-  return {className: 'badge warn', style: {background: '#FDECEC', color: 'var(--error)'}, label: 'error'};
+  return {className: 'badge warn', style: {background: 'var(--err-bg)', color: 'var(--error)'}, label: 'error'};
 }
 
 export function DomainsScreen() {
@@ -492,7 +492,7 @@ export function DomainsScreen() {
 
       {loadError ? (
         <div style={{display: 'flex', alignItems: 'center', gap: 8, margin: '0 26px 12px'}}>
-          <span className="badge warn" style={{background: '#FDECEC', color: 'var(--error)'}}>
+          <span className="badge warn" style={{background: 'var(--err-bg)', color: 'var(--error)'}}>
             error
           </span>
           <span style={{fontSize: 12, color: 'var(--ink2)'}}>{loadError}</span>
@@ -606,7 +606,7 @@ export function DomainsScreen() {
                     <div
                       style={{
                         borderBottom: '1px solid var(--line2)',
-                        background: '#FCFCFD',
+                        background: 'var(--muted-cell)',
                         padding: '10px 14px 12px',
                       }}
                       onClick={event => event.stopPropagation()}>
@@ -890,7 +890,7 @@ export function DomainsScreen() {
             {canWrite ? (
               <button
                 className="btn sm"
-                style={{width: '100%', justifyContent: 'center', marginTop: 8, background: '#C9303A', color: '#fff'}}
+                style={{width: '100%', justifyContent: 'center', marginTop: 8, background: 'var(--danger)', color: 'var(--on-danger)'}}
                 disabled={busy !== null}
                 onClick={() => void removeDomain(selectedDomain.id)}>
                 {busy?.id === selectedDomain.id && busy.action === 'delete' ? 'Deleting…' : 'Delete domain'}

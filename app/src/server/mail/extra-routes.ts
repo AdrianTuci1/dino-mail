@@ -9,7 +9,9 @@
  * Reader endpoints (mounted under /api):
  *   GET /api/mail/message/:id/attachments             metadata list
  *   GET /api/mail/message/:id/attachments/:index      JSON base64, or raw bytes with ?download=1
+ *                                                     (?inline=1 serves raster images inline for cid:)
  *   GET /api/mail/thread/:threadId                    ordered messages + flattened attachments
+ *   GET /api/mail/sender-avatar?email=                resolved avatar bytes for a sender (404 when none)
  *
  * Drafts (stored as regular messages in the account's Drafts mailbox, role
  * `draft`, so the folder list / IMAP see them):
@@ -28,9 +30,13 @@ import type {AppVariables} from '../roles.js';
 import {db, ensureMailbox, nextUid} from './db.js';
 import {actingAccount} from './routes.js';
 import {buildRawMessage} from './send/mime.js';
+import {bodyHtmlForRow, normalizeHtml} from './html.js';
+import {normalizeAddress} from './aliases.js';
+import {resolveSenderAvatar} from './sender-avatar.js';
 import {
   MAX_JSON_ATTACHMENT_BYTES,
   attachmentInfosFor,
+  canServeAttachmentInline,
   contentDisposition,
   listAttachments,
   readAttachment,
@@ -129,6 +135,10 @@ extraRoutes.get('/mail/message/:id/attachments/:index', requireRole('mailboxes.r
   const index = Number(rawIndex);
   const messageId = c.req.param('id');
   const accountId = actingAccount(c).id;
+  // `?inline=1` renders a raster image in the reader (cid: parts of the HTML
+  // body): same bytes as a download, but `Content-Disposition: inline` with a
+  // short private cache so the browser can show it in the sandboxed frame.
+  const wantsInline = ['1', 'true', 'yes'].includes((c.req.query('inline') ?? '').toLowerCase());
   const wantsRaw =
     ['1', 'true', 'raw'].includes((c.req.query('download') ?? '').toLowerCase()) ||
     c.req.query('format') === 'raw';
@@ -167,12 +177,24 @@ extraRoutes.get('/mail/message/:id/attachments/:index', requireRole('mailboxes.r
 
   const {info, bytes} = result.attachment;
 
-  if (wantsRaw) {
+  if (wantsRaw || wantsInline) {
+    // A download always wins; otherwise only raster images may be inline.
+    const inline = !wantsRaw && wantsInline;
+    if (inline && !canServeAttachmentInline(info.mimeType)) {
+      return c.json(
+        {
+          error: 'inline_not_allowed',
+          message: 'Only raster images can be served inline; download this attachment instead.',
+        },
+        415,
+      );
+    }
     return c.body(new Uint8Array(bytes), 200, {
       'content-type': info.mimeType,
       'content-length': String(info.size),
-      'content-disposition': contentDisposition(info.filename),
-      'cache-control': 'private, no-store',
+      'content-disposition': contentDisposition(info.filename, inline ? 'inline' : 'attachment'),
+      'cache-control': inline ? 'private, max-age=300' : 'private, no-store',
+      ...(inline ? {'x-content-type-options': 'nosniff'} : {}),
     });
   }
 
@@ -200,6 +222,55 @@ extraRoutes.get('/mail/message/:id/attachments/:index', requireRole('mailboxes.r
 });
 
 // ---------------------------------------------------------------------------
+// GET /api/mail/sender-avatar?email= — resolved sender image (see sender-avatar.ts)
+//
+// Session-guarded like every other mail route: the response is a sender's
+// avatar, not public data. 200 returns raw image bytes (raster only) with a
+// private cache policy; 404 means "no avatar known" (the client shows initials);
+// 400 is a malformed address. Internal account images are read fresh and
+// cached briefly; external Gravatar/favicon lookups have a server-side TTL.
+// ---------------------------------------------------------------------------
+
+extraRoutes.on(
+  ['GET', 'HEAD'],
+  '/mail/sender-avatar',
+  requireRole('mailboxes.read'),
+  async c => {
+    const rawEmail = c.req.query('email') ?? '';
+    if (rawEmail.length === 0 || rawEmail.length > 320 || normalizeAddress(rawEmail) === null) {
+      return c.json(
+        {error: 'invalid_email', message: 'email must be a valid sender address.'},
+        400,
+      );
+    }
+    let resolved;
+    try {
+      resolved = await resolveSenderAvatar(rawEmail, c.env);
+    } catch (error) {
+      console.error('[mail] sender-avatar lookup failed', error);
+      resolved = null;
+    }
+    if (!resolved) {
+      return c.json({error: 'not_found', message: 'No avatar is known for this sender.'}, 404, {
+        // Misses are not browser-cached: uploading a logo or the sender getting
+        // a Gravatar should show on the next load; the server caches misses.
+        'cache-control': 'no-store',
+      });
+    }
+    const headers: Record<string, string> = {
+      'content-type': resolved.mime,
+      'content-length': String(resolved.bytes.byteLength),
+      // The endpoint is session-guarded, so never public; external results can
+      // be cached longer than a fresh per-account identity image.
+      'cache-control': resolved.cacheable ? 'private, max-age=86400' : 'private, max-age=60',
+      'x-content-type-options': 'nosniff',
+    };
+    if (c.req.method === 'HEAD') return c.body(null, 200, headers);
+    return c.body(new Uint8Array(resolved.bytes), 200, headers);
+  },
+);
+
+// ---------------------------------------------------------------------------
 // GET /api/mail/thread/:threadId
 // ---------------------------------------------------------------------------
 
@@ -212,6 +283,7 @@ interface ThreadRow {
   subject: string | null;
   preview: string | null;
   body_text: string | null;
+  body_html: string | null;
   raw: string | null;
   received_at: number;
   seen: number;
@@ -228,6 +300,8 @@ interface ThreadMessage {
   subject: string;
   preview: string;
   body: string;
+  /** HTML body of the message, or null when it has none (see mail/html.ts). */
+  bodyHtml: string | null;
   time: string;
   receivedAt: number;
   unread: boolean;
@@ -286,7 +360,7 @@ extraRoutes.get('/mail/thread/:threadId', requireRole('mailboxes.read'), async c
     const rows = db
       .prepare(
         `SELECT m.id, m.thread_id, m.from_name, m.from_email, m.to_json, m.subject,
-                m.preview, m.body_text, m.raw, m.received_at, m.seen, m.flagged,
+                m.preview, m.body_text, m.body_html, m.raw, m.received_at, m.seen, m.flagged,
                 mb.role AS mailbox_role
            FROM messages m
            JOIN mailboxes mb ON mb.id = m.mailbox_id
@@ -314,6 +388,7 @@ extraRoutes.get('/mail/thread/:threadId', requireRole('mailboxes.read'), async c
     }
     for (const row of rows) {
       const attachments = await attachmentInfosFor(row.id, row.raw);
+      const bodyHtml = await bodyHtmlForRow(actingAccount(c).id, row);
       const sender = row.from_name || row.from_email || 'Unknown';
       const subject = row.subject ?? '(no subject)';
       messages.push({
@@ -325,6 +400,7 @@ extraRoutes.get('/mail/thread/:threadId', requireRole('mailboxes.read'), async c
         subject,
         preview: row.preview ?? '',
         body: row.body_text ?? '',
+        bodyHtml,
         time: shortTime(row.received_at),
         receivedAt: row.received_at,
         unread: row.seen === 0,
@@ -642,9 +718,9 @@ function createDraft(accountId: string, fromAddress: string, fields: DraftFields
   db.prepare(
     `INSERT INTO messages (
        id, account_id, mailbox_id, uid, message_id, thread_id, in_reply_to,
-       from_name, from_email, to_json, subject, preview, body_text, raw, size,
+       from_name, from_email, to_json, subject, preview, body_text, body_html, raw, size,
        received_at, seen, flagged
-     ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
   ).run(
     id,
     accountId,
@@ -658,6 +734,7 @@ function createDraft(accountId: string, fromAddress: string, fields: DraftFields
     fields.subject,
     previewOf(fields.text),
     fields.text,
+    normalizeHtml(fields.html),
     raw,
     Buffer.byteLength(raw),
     Date.now(),
@@ -676,7 +753,7 @@ function updateDraft(
   const raw = renderDraftRaw(fromAddress, row.id, fields);
   db.prepare(
     `UPDATE messages
-        SET to_json = ?, subject = ?, preview = ?, body_text = ?, raw = ?, size = ?,
+        SET to_json = ?, subject = ?, preview = ?, body_text = ?, body_html = ?, raw = ?, size = ?,
             received_at = ?
       WHERE id = ? AND account_id = ?`,
   ).run(
@@ -684,6 +761,7 @@ function updateDraft(
     fields.subject,
     previewOf(fields.text),
     fields.text,
+    normalizeHtml(fields.html),
     raw,
     Buffer.byteLength(raw),
     Date.now(),

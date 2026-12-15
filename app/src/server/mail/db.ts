@@ -44,6 +44,7 @@ db.exec(`
     subject TEXT,
     preview TEXT,
     body_text TEXT,
+    body_html TEXT,
     raw TEXT,
     size INTEGER NOT NULL DEFAULT 0,
     received_at INTEGER NOT NULL,
@@ -66,6 +67,19 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS message_tags_account_tag ON message_tags(account_id, tag);
 `);
+
+// Schema evolution without a migration step: `messages.body_html` stores the
+// HTML body of a message for the reader (see mail/html.ts). It was added after
+// the first release, so existing store files get the column lazily here, the
+// first time the process opens the database. New files already have it from the
+// CREATE TABLE above. `NULL` means "not extracted yet" (legacy row), `''` means
+// "known to have no HTML part" and a non-empty string is the HTML body.
+const messageColumns = db.prepare('PRAGMA table_info(messages)').all() as unknown as Array<{
+  name: string;
+}>;
+if (!messageColumns.some(column => column.name === 'body_html')) {
+  db.exec('ALTER TABLE messages ADD COLUMN body_html TEXT');
+}
 
 export interface Account {
   id: string;

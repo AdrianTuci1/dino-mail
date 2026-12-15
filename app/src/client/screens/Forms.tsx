@@ -504,7 +504,7 @@ export function FormsScreen() {
           <div style={{display: 'flex', alignItems: 'center', gap: 8, margin: '0 26px 10px'}}>
             <span
               className={`badge ${notice.tone === 'ok' ? 'ok' : notice.tone === 'warn' ? 'warn' : ''}`}
-              style={notice.tone === 'error' ? {background: '#FDECEC', color: 'var(--error)'} : undefined}>
+              style={notice.tone === 'error' ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined}>
               {notice.tone === 'ok' ? 'ok' : notice.tone === 'warn' ? 'attention' : 'error'}
             </span>
             <span style={{fontSize: 12, color: 'var(--ink2)'}}>{notice.text}</span>
@@ -784,7 +784,7 @@ export function FormsScreen() {
                         <button
                           id="mm-form-delete-confirm"
                           className="btn sm"
-                          style={{background: '#C9303A', color: '#fff'}}
+                          style={{background: 'var(--danger)', color: 'var(--on-danger)'}}
                           disabled={busyAction !== null || saving}
                           onClick={() => void removeForm()}>
                           <Trash2 size={13} strokeWidth={1.7} aria-hidden />
@@ -798,7 +798,7 @@ export function FormsScreen() {
                       <button
                         id="mm-form-delete"
                         className="btn ghost sm"
-                        style={{color: '#A61E27'}}
+                        style={{color: 'var(--error)'}}
                         disabled={busyAction !== null || saving}
                         onClick={() => setConfirmDelete(true)}>
                         <Trash2 size={13} strokeWidth={1.7} aria-hidden />
@@ -850,7 +850,7 @@ export function FormsScreen() {
                         fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace',
                         fontSize: 11,
                         color: 'var(--ink2)',
-                        background: '#FAFAFB',
+                        background: 'var(--table-head-bg)',
                       }}
                     />
                     <div style={{display: 'flex', alignItems: 'center', gap: 8, margin: '14px 0 6px'}}>
@@ -1215,7 +1215,7 @@ export function FormsScreen() {
                     <div style={{display: 'flex', alignItems: 'center', gap: 8, marginTop: 8}}>
                       <span
                         className={`badge ${replyNotice.tone === 'ok' ? 'ok' : ''}`}
-                        style={replyNotice.tone === 'error' ? {background: '#FDECEC', color: 'var(--error)'} : undefined}>
+                        style={replyNotice.tone === 'error' ? {background: 'var(--err-bg)', color: 'var(--error)'} : undefined}>
                         {replyNotice.tone === 'ok' ? 'ok' : 'error'}
                       </span>
                       <span style={{fontSize: 12, color: 'var(--ink2)'}}>{replyNotice.text}</span>
@@ -1278,8 +1278,8 @@ export function FormsScreen() {
                 fontWeight: 700,
                 padding: '1px 5px',
                 borderRadius: 5,
-                background: tab === 'submissions' ? 'rgba(255,255,255,.2)' : '#F0F0F1',
-                color: tab === 'submissions' ? '#fff' : 'var(--ink2)',
+                background: tab === 'submissions' ? 'transparent' : 'var(--chip-bg)',
+                color: tab === 'submissions' ? 'var(--on-accent)' : 'var(--ink2)',
               }}>
               {unreadTotal}
             </span>
