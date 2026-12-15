@@ -10,8 +10,11 @@
  *     provider path, which also stores the Sent copy.
  *
  * Auth goes through `auth/app-passwords.verify()`, so an account password or a
- * revocable app password works. There is no STARTTLS yet (AUTH runs over
- * plaintext on localhost/private networks — documented limitation).
+ * revocable app password works. TLS: with certificates configured the plain
+ * listener offers STARTTLS (587) and a second listener speaks implicit TLS
+ * (465), so Apple Mail and other MUAs can authenticate safely; without
+ * certificates the listener keeps the old plaintext behaviour for localhost and
+ * private networks. See listener-tls.ts for the env variables.
  *
  * Attachments: the submitted MIME is decoded by postal-mime, so its attachment
  * parts are passed to `sendMail()` as `OutgoingAttachment`s (the providers must
@@ -35,6 +38,12 @@ import {loadDkimConfig, signRawMessage} from './dkim.js';
 import {SendApiError} from './send/errors.js';
 import {sendMail, type Outgoing, type SendResult} from './send/index.js';
 import type {OutgoingAttachment} from './send/attachments.js';
+import {
+  implicitTlsEnabled,
+  loadListenerTls,
+  startTlsEnabled,
+  type ListenerTlsConfig,
+} from './listener-tls.js';
 
 const DEFAULT_PORT = 2587;
 const DEFAULT_MAX_SIZE = 25 * 1024 * 1024;
@@ -163,9 +172,20 @@ async function handleSubmission(
     ...(attachments.length > 0 ? {attachments} : {}),
   };
 
+  // The authenticated account owns the Sent copy and is the From identity, so
+  // sends from Apple Mail land in the right Sent folder and the From address is
+  // the account's own address (what Resend expects for a verified domain).
+  const authAccountId = typeof session.user === 'string' && session.user.length > 0 ? session.user : null;
+  const authAccount = authAccountId
+    ? (db.prepare('SELECT id, email FROM accounts WHERE id = ?').get(authAccountId) as unknown as
+        | {id: string; email: string}
+        | undefined)
+    : undefined;
+  const identity = authAccount ? {accountId: authAccount.id, fromAddress: authAccount.email} : undefined;
+
   let result: SendResult;
   try {
-    result = await sendMail(message);
+    result = await sendMail(message, identity);
   } catch (error) {
     // The send caps (10 files / 5 MiB total) and provider rejections are
     // SendApiErrors. Turn them into an SMTP reply instead of a generic
@@ -233,71 +253,106 @@ export function startSubmissionServer({
   port = Number(process.env.SUBMISSION_PORT ?? DEFAULT_PORT),
   host = '0.0.0.0',
   maxSize = DEFAULT_MAX_SIZE,
-}: SubmissionOptions = {}): SMTPServer {
-  const server = new SMTPServer({
-    name: 'morrow-submission',
-    // Plaintext listener: allow AUTH without TLS on localhost/private networks.
-    // STARTTLS is not implemented yet, so do not advertise it.
-    secure: false,
-    allowInsecureAuth: true,
-    disabledCommands: ['STARTTLS'],
-    hideSTARTTLS: true,
-    authMethods: ['PLAIN', 'LOGIN'],
-    // Submission must never accept a message from an unauthenticated client.
-    authOptional: false,
-    authRequiredMessage: '5.7.0 Authentication required',
-    size: maxSize,
-    onAuth(auth, _session, callback) {
-      const username = typeof auth.username === 'string' ? auth.username : '';
-      const password = typeof auth.password === 'string' ? auth.password : '';
-      if (!username || !password) {
-        callback(smtpError(535, '5.7.8 Authentication credentials invalid'));
-        return;
-      }
-      verify(username, password, 'smtp')
-        .then(account => {
-          if (!account) {
-            console.warn(`[submission] failed ${auth.method} auth for ${username} from ${_session.remoteAddress}`);
-            callback(smtpError(535, '5.7.8 Authentication credentials invalid'));
-            return;
-          }
-          console.log(`[submission] ${auth.method} auth ok for ${account.email} from ${_session.remoteAddress}`);
-          callback(null, {user: account.id});
-        })
-        .catch(error => {
-          console.error('[submission] auth error', error);
-          callback(smtpError(454, '4.7.0 Temporary authentication failure'));
-        });
-    },
-    onData(stream, session, callback) {
-      if (!session.user) {
-        // Defense in depth: authOptional is false, so smtp-server already rejects
-        // MAIL/RCPT/DATA before this point.
-        callback(smtpError(530, '5.7.0 Authentication required'));
-        return;
-      }
-      handleSubmission(stream, session, maxSize)
-        .then(result => {
-          const to = session.envelope.rcptTo.map(recipient => recipient.address).join(', ');
-          console.log(`[submission] accepted ${result.provider} message ${result.id} for ${to}`);
-          callback(null, `Message accepted as ${result.id}`);
-        })
-        .catch(error => {
-          console.error('[submission] submission failed', error);
-          callback(error instanceof Error ? error : new Error(String(error)));
-        });
-    },
-  });
+}: SubmissionOptions = {}): SMTPServer[] {
+  const tls = loadListenerTls('SUBMISSION');
+  const useStartTls = startTlsEnabled(tls);
+  const useImplicit = implicitTlsEnabled(tls);
+  const servers: SMTPServer[] = [];
 
-  server.on('error', error => console.error('[submission] server error', error.message));
-  server.listen(port, host, () => {
-    const dkim = loadDkimConfig();
-    console.log(
-      `[submission] listening on ${host}:${port} (AUTH PLAIN/LOGIN required, no STARTTLS, DKIM ${dkim ? 'enabled' : 'disabled'})`,
-    );
-    if (dkim) console.log(`[submission] DKIM signing as ${dkim.selector}._domainkey.${dkim.domain}`);
-  });
-  return server;
+  const createServer = (opts: {port: number; implicit: boolean; tls: ListenerTlsConfig | null}): SMTPServer => {
+    const server = new SMTPServer({
+      name: 'morrow-submission',
+      // Implicit TLS is secure from the first byte; the plain listener starts in
+      // clear text and upgrades with STARTTLS when a certificate is configured.
+      secure: opts.implicit,
+      ...(opts.tls ? {key: opts.tls.key, cert: opts.tls.cert} : {}),
+      // With TLS available AUTH must happen after the upgrade. Without a
+      // certificate we keep plaintext AUTH for localhost/private networks.
+      allowInsecureAuth: opts.implicit || opts.tls === null,
+      ...(opts.tls ? {} : {disabledCommands: ['STARTTLS'], hideSTARTTLS: true}),
+      authMethods: ['PLAIN', 'LOGIN'],
+      // Submission must never accept a message from an unauthenticated client.
+      authOptional: false,
+      authRequiredMessage: '5.7.0 Authentication required',
+      size: maxSize,
+      onAuth(auth, session, callback) {
+        const username = typeof auth.username === 'string' ? auth.username : '';
+        const password = typeof auth.password === 'string' ? auth.password : '';
+        if (!username || !password) {
+          callback(smtpError(535, '5.7.8 Authentication credentials invalid'));
+          return;
+        }
+        verify(username, password, 'smtp')
+          .then(account => {
+            if (!account) {
+              console.warn(`[submission] failed ${auth.method} auth for ${username} from ${session.remoteAddress}`);
+              callback(smtpError(535, '5.7.8 Authentication credentials invalid'));
+              return;
+            }
+            console.log(`[submission] ${auth.method} auth ok for ${account.email} from ${session.remoteAddress}`);
+            callback(null, {user: account.id});
+          })
+          .catch(error => {
+            console.error('[submission] auth error', error);
+            callback(smtpError(454, '4.7.0 Temporary authentication failure'));
+          });
+      },
+      onData(stream, session, callback) {
+        if (!session.user) {
+          // Defense in depth: authOptional is false, so smtp-server already rejects
+          // MAIL/RCPT/DATA before this point.
+          callback(smtpError(530, '5.7.0 Authentication required'));
+          return;
+        }
+        handleSubmission(stream, session, maxSize)
+          .then(result => {
+            const to = session.envelope.rcptTo.map(recipient => recipient.address).join(', ');
+            console.log(`[submission] accepted ${result.provider} message ${result.id} for ${to}`);
+            callback(null, `Message accepted as ${result.id}`);
+          })
+          .catch(error => {
+            console.error('[submission] submission failed', error);
+            callback(error instanceof Error ? error : new Error(String(error)));
+          });
+      },
+    });
+
+    server.on('error', error => console.error('[submission] server error', error.message));
+    server.listen(opts.port, host, () => {
+      const dkim = loadDkimConfig();
+      const tlsText = opts.implicit
+        ? 'implicit TLS'
+        : opts.tls
+          ? 'STARTTLS available'
+          : 'no STARTTLS';
+      console.log(
+        `[submission] listening on ${host}:${opts.port} (${tlsText}; AUTH PLAIN/LOGIN required; DKIM ${
+          dkim ? 'enabled' : 'disabled'
+        })`,
+      );
+      if (dkim) console.log(`[submission] DKIM signing as ${dkim.selector}._domainkey.${dkim.domain}`);
+    });
+    servers.push(server);
+    return server;
+  };
+
+  // Plain submission listener: 587 in production (2587 in dev). With a
+  // certificate and mode starttls/both it offers STARTTLS; in implicit-only or
+  // off mode it keeps the pre-TLS plaintext behaviour.
+  createServer({port, implicit: false, tls: useStartTls ? tls : null});
+
+  if (useImplicit && tls) {
+    const tlsPort = Number(process.env.SUBMISSION_TLS_PORT ?? 465);
+    if (tlsPort === port) {
+      console.error(
+        `[submission] SUBMISSION_TLS_PORT equals SUBMISSION_PORT (${port}); the implicit TLS listener is disabled`,
+      );
+    } else {
+      createServer({port: tlsPort, implicit: true, tls});
+    }
+  }
+
+  return servers;
 }
 
 export {DEFAULT_PORT as SUBMISSION_DEFAULT_PORT};

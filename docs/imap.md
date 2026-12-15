@@ -116,6 +116,54 @@ IMAP_TLS_CERT=/etc/morrow/imap.crt
 IMAP_TLS_MODE=both
 ```
 
+## Submission TLS (SMTP for Apple Mail)
+
+The authenticated submission listener (`submission.ts`) uses the same certificate
+model as IMAP. With a certificate configured it offers STARTTLS on
+`SUBMISSION_PORT` (587 in production) and a second implicit-TLS listener on
+`SUBMISSION_TLS_PORT` (465), which is what Apple Mail expects for outgoing mail.
+Without a certificate it keeps the old plaintext behaviour for localhost/private
+networks.
+
+| Variable | Meaning |
+| --- | --- |
+| `SUBMISSION_PORT` | plain/STARTTLS submission listener (dev `2587`; production `587`) |
+| `SUBMISSION_TLS_KEY` / `SUBMISSION_TLS_CERT` | PEM pair; fall back to `IMAP_TLS_KEY`/`IMAP_TLS_CERT` so one mail-hostname certificate covers IMAP and submission |
+| `SUBMISSION_TLS_MODE` | `both` (default with a cert: STARTTLS on `SUBMISSION_PORT` + implicit TLS on `SUBMISSION_TLS_PORT`), `starttls`, `implicit`, `off` |
+| `SUBMISSION_TLS_PORT` | implicit-TLS port used by `both`/`implicit` (default `465`) |
+| `SMTP_TLS_KEY` / `SMTP_TLS_CERT` | optional cert for the inbound listener on port 25; it advertises STARTTLS but never requires it (fall back to IMAP certs too) |
+
+Notes:
+
+- When TLS is available, AUTH is refused before the upgrade (`allowInsecureAuth`
+  is off), so credentials never cross the network in clear text. Clients that
+  skip STARTTLS get a `53x` reply instead of a login prompt.
+- Without certificates the listener allows plaintext AUTH, as before, and logs
+  `no STARTTLS`. A configured but unreadable certificate is treated as absent
+  and logged; the listener stays plain rather than failing startup.
+- Submitted mail is sent through the configured outbound provider (`resend`,
+  `smtp`, `local`) and the Sent copy is stored in the **authenticated account's**
+  Sent folder, with the account's email as From — so Resend sees the account
+  address as sender, and multi-account Apple Mail installations keep their own
+  Sent.
+
+Example — 587 STARTTLS + 465 implicit TLS, reusing the IMAP certificate:
+
+```bash
+IMAP_PORT=143
+IMAP_TLS_PORT=993
+IMAP_TLS_MODE=both
+IMAP_TLS_KEY=/etc/morrow/mail.key
+IMAP_TLS_CERT=/etc/morrow/mail.crt
+
+SUBMISSION_PORT=587
+SUBMISSION_TLS_PORT=465
+SUBMISSION_TLS_MODE=both        # SUBMISSION_TLS_KEY/CERT fall back to IMAP_TLS_*
+SMTP_IN_PORT=25
+SMTP_TLS_KEY=/etc/morrow/mail.key
+SMTP_TLS_CERT=/etc/morrow/mail.crt
+```
+
 ## Apple Mail / iPhone settings
 
 Create an app password first: open `/admin` (Admin → **App passwords**), label
@@ -139,9 +187,12 @@ without changing the login.
    | Port | `993` with **Use TLS/SSL** checked (implicit TLS) — or `143` with STARTTLS |
 
    The SMTP (outgoing) side uses the authenticated submission listener, not the
-   inbound SMTP port: host = same host, port `587`/`2587`, **Use TLS/SSL**
-   unchecked with STARTTLS if your deployment terminates TLS in front of it.
-   See `docs/send.md` / `submission.ts` for the outbound side.
+   inbound SMTP port: host = same host, **port `465` with TLS/SSL checked**
+   (implicit TLS) or **port `587` with STARTTLS** (TLS/SSL unchecked, "Use
+   STARTTLS" / automatic). The server needs a certificate for submission
+   (`SUBMISSION_TLS_*`, falling back to `IMAP_TLS_*`); see "Submission TLS"
+   above. The listener relays through the configured outbound provider (Resend,
+   SMTP relay or local) and saves the Sent copy in your account.
 4. Save. The INBOX should appear; Drafts/Sent/Trash/Archive are matched by
    special-use attributes advertised in `LIST`.
 
@@ -149,13 +200,15 @@ without changing the login.
 
 **Settings → Mail → Accounts → Add Account → Other → Add Mail Account**, then
 under **Incoming Mail Server**: Host Name = the server, User Name = full
-address, Password = app password; Outgoing likewise. IMAP port 993 with SSL for
-implicit TLS (or 143 with STARTTLS). iOS enables IDLE automatically.
+address, Password = app password; **Outgoing Mail Server**: same host, port
+`465` (SSL) or `587` (STARTTLS), same user/app password. IMAP port 993 with SSL
+for implicit TLS (or 143 with STARTTLS). iOS enables IDLE automatically.
 
 ### Thunderbird (reference)
 
 Incoming: IMAP, host, port 993 (SSL/TLS) or 143 (STARTTLS), normal password
-(with app password), user = full address. Outgoing: the submission listener.
+(with app password), user = full address. Outgoing: SMTP, same host, port 587
+(STARTTLS) or 465 (SSL/TLS), normal password with the app password.
 
 ## CONDSTORE (RFC 7162) behaviour
 
@@ -400,7 +453,8 @@ against port `1144`.
 
 ## Operational notes
 
-- `IMAP_PORT`, `SMTP_IN_PORT` and `SUBMISSION_PORT` are read by
+- `IMAP_PORT`, `SMTP_IN_PORT`, `SUBMISSION_PORT`, `SUBMISSION_TLS_PORT`, the
+  `*_TLS_*` certificate variables and `SMTP_TLS_*` are read by
   `mail/imap.ts`, `mail/smtp.ts` and `mail/submission.ts` respectively;
   `MAIL_DB_PATH` points at the SQLite file.
 - The selected mailbox is polled once per second for `IDLE`; there is no push

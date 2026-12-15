@@ -12,8 +12,9 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 
 - **Mail** — inbox/threads, folders, search, attachments, drafts, compose,
   forwarding, plus-addressing categories (`you+news@`), manual tags.
-- **Postbox, not just a client** — real SMTP inbound, IMAP4rev1 (STARTTLS,
-  QRESYNC, SORT/THREAD, keywords), SMTP submission, DKIM, aliases and catch-all.
+- **Postbox, not just a client** — real SMTP inbound (+STARTTLS), IMAP4rev1
+  (STARTTLS/TLS, QRESYNC, SORT/THREAD, keywords), SMTP submission with
+  STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
 - **Multiple accounts** — account switcher, per-folder sharing with
   `read` / `read_write` / `manage` grants, invites and password resets.
 - **Calendar + booking** — month view, recurrence with exceptions and per

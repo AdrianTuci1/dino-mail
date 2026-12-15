@@ -55,6 +55,17 @@ Open `/admin` and scroll to **Sending**.
 provider. `local` records a Sent copy; `resend`/`smtp` really deliver it, so you
 should receive the mail at `ADMIN_EMAIL`.
 
+## Sending from Apple Mail
+
+Apple Mail (and any MUA) sends through the authenticated submission listener,
+not through Resend directly: the client authenticates with an app password over
+TLS (`SUBMISSION_PORT` 587 + STARTTLS, or `SUBMISSION_TLS_PORT` 465 implicit),
+and the server relays the message through the provider selected in Admin →
+Sending. With `resend`, the From address must be on a Resend-verified domain —
+the submission listener uses the authenticated account's address, so make sure
+the account domain is the one verified in Resend. Sent copies are filed in that
+account's Sent folder. See `docs/imap.md#submission-tls-smtp-for-apple-mail`.
+
 ## Resend setup
 
 1. Create an account at <https://resend.com> and add your sending domain under

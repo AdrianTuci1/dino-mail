@@ -14,7 +14,7 @@ app/src/server/worker.ts    Worker target assets + API in a Durable Object + Ema
 | Store | SQLite file on a volume | Durable Object SQLite |
 | Mail inbound | your SMTP listener (MX → your IP, port 25) | Cloudflare Email Routing → Worker |
 | Mail outbound | SMTP relay or Resend | Resend |
-| IMAP / SMTP submission (Apple Mail) | ✅ ports 143/587 | ❌ no TCP listeners on Workers |
+| IMAP / SMTP submission (Apple Mail) | ✅ 993/143 IMAP + 465/587 submission (TLS) | ❌ no TCP listeners on Workers |
 | Phone | native Mail apps via IMAP | the web app (PWA) |
 | Scaling | one process | single DO serializes API traffic (fine for one team) |
 | Cost | VPS | Free plan friendly (Workers + DO SQLite + Email Routing) |
@@ -66,8 +66,22 @@ Requirements: Docker + Compose on the host, a domain with DNS control.
    - A/AAAA for the web UI and for `imap.`/`smtp.` if you use those hostnames
    - Publish the DKIM/SPF/DMARC records the Admin → Domains screen shows
 4. First visit: open `https://…` and create the owner account (setup screen).
-5. Native clients: IMAP 143 (or 993 with `IMAP_TLS_MODE=implicit`), submission
-   587, password from Admin → App passwords. Details in `docs/imap.md`.
+5. Native clients (Apple Mail, iPhone, Thunderbird): IMAP 993 (implicit TLS) /
+   143 (STARTTLS), submission 465 (implicit TLS) / 587 (STARTTLS), password
+   from Admin → App passwords. For TLS you need a certificate for the mail
+   hostname, e.g. Let's Encrypt DNS-01:
+
+   ```bash
+   # on the host (or once locally, then copy the PEM pair next to the stack)
+   certbot certonly --dns-cloudflare --dns-cloudflare-credentials ~/.secrets/cloudflare.ini \
+     -d mail.example.com --config-dir ./certs --work-dir ./certs/work --logs-dir ./certs/logs
+   ```
+
+   Mount `fullchain.pem`/`privkey.pem` and set `IMAP_TLS_KEY`/`IMAP_TLS_CERT`
+   (submission and inbound SMTP reuse that pair via `*_TLS_*` fallback; see
+   [`imap.md`](imap.md#submission-tls-smtp-for-apple-mail)). `docker-compose.yml`
+   publishes 25/143/993/587/465 and sets `IMAP_TLS_MODE=both`,
+   `SUBMISSION_TLS_MODE=both`. Details in `docs/imap.md`.
 
 Data lives in the `mail-data` volume (`/app/data/mail.db`). Back it up by copying
 the file (stop the container first, or use SQLite's backup API).
@@ -134,3 +148,7 @@ target locally when you need to test that runtime.
   (it creates it from `.env.example`) or copy it manually.
 - Worker returns `node_runtime_required` or a 502 on send: that path needs the
   Node runtime (SMTP provider) or a Resend key. Use the VPS target for IMAP/SMTP.
+- Apple Mail says the outgoing server "cannot be verified" / refuses login on
+  port 587: no certificate is configured for submission, or the client is forced
+  to plaintext. Set `IMAP_TLS_KEY`/`IMAP_TLS_CERT` (or `SUBMISSION_TLS_*`) and use
+  port 465 with TLS/SSL or 587 with STARTTLS.

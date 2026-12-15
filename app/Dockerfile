@@ -32,7 +32,7 @@ COPY --from=build /app/dist ./dist
 RUN mkdir -p /app/data
 VOLUME ["/app/data"]
 
-EXPOSE 3000 25 143 587
+EXPOSE 3000 25 143 993 587 465
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s \
   CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 

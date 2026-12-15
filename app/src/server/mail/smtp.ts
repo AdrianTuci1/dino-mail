@@ -24,6 +24,7 @@ import {SMTPServer, type SMTPServerSession} from 'smtp-server';
 import {authDisabled} from '../auth/session.js';
 import {ingestForTargets} from './ingest.js';
 import {resolveRecipient, resolveRecipients, type ResolvedTarget} from './routing.js';
+import {loadListenerTls} from './listener-tls.js';
 
 export interface SmtpInOptions {
   port: number;
@@ -67,9 +68,15 @@ function legacyDefault(): boolean {
 }
 
 export function startSmtpIn({port, host = '0.0.0.0', maxSize = 25 * 1024 * 1024}: SmtpInOptions) {
+  // STARTTLS on the inbound listener is optional: with a certificate (SMTP_TLS_*
+  // or the shared IMAP_TLS_* fallback) smtp-server advertises STARTTLS, which
+  // sending MTAs use opportunistically; without one the listener stays plain.
+  // Inbound mail must never require TLS (many senders still speak plain SMTP).
+  const tls = loadListenerTls('SMTP');
   const server = new SMTPServer({
     authOptional: true,
     disabledCommands: ['AUTH'],
+    ...(tls ? {key: tls.key, cert: tls.cert} : {}),
     size: maxSize,
     maxRecipients: MAX_RECIPIENTS,
     onRcptTo(address, _session, callback) {
@@ -132,6 +139,8 @@ export function startSmtpIn({port, host = '0.0.0.0', maxSize = 25 * 1024 * 1024}
   });
 
   server.on('error', error => console.error('[smtp] server error', error.message));
-  server.listen(port, host, () => console.log(`[smtp] listening on ${host}:${port}`));
+  server.listen(port, host, () =>
+    console.log(`[smtp] listening on ${host}:${port}${tls ? ' (STARTTLS available)' : ''}`),
+  );
   return server;
 }

@@ -13,10 +13,14 @@ services:
       SMTP_IN_PORT: "25"
       IMAP_PORT: "143"
       SUBMISSION_PORT: "587"
+      IMAP_TLS_MODE: "both"
+      SUBMISSION_TLS_MODE: "both"
     ports:
       - "25:25" # inbound SMTP (MX)
-      - "143:143" # IMAP (put TLS in front, or set IMAP_TLS_MODE in .env)
-      - "587:587" # SMTP submission for Apple Mail
+      - "143:143" # IMAP STARTTLS (set IMAP_TLS_MODE=both for this + 993)
+      - "993:993" # IMAP implicit TLS
+      - "587:587" # SMTP submission STARTTLS
+      - "465:465" # SMTP submission implicit TLS
       - "3000:3000" # app (put Caddy in front for TLS)
     volumes:
       - mail-data:/app/data
