@@ -4000,8 +4000,8 @@ export function SettingsScreen({
                 note="Automatic encrypted host backups, archives and export."
               />
               <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
-                DinoMail runs an encrypted backup on the host every{' '}
-                <b style={{color: 'var(--ink2)'}}>{backupStatus?.schedule ?? 'day'}</b>. The app
+                DinoMail runs an encrypted backup on the host{' '}
+                <b style={{color: 'var(--ink2)'}}>{backupStatus?.schedule ?? 'daily'}</b>. The app
                 lists those archives, lets you download them, and can ask the host to take one now.
                 The encryption key never leaves the host.
               </div>

@@ -354,7 +354,7 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 ## Docs
 
 - [`SECURITY.md`](SECURITY.md) — security posture, applied hardening, open risks, incident checklist
-- [`CHANGELOG.md`](CHANGELOG.md) — release history · [v1.1.0](docs/release-notes/1.1.0.md) / [v1.0.0](docs/release-notes/1.0.0.md) release notes
+- [`CHANGELOG.md`](CHANGELOG.md) — release history · [v1.1.1](docs/release-notes/1.1.1.md) / [v1.1.0](docs/release-notes/1.1.0.md) / [v1.0.0](docs/release-notes/1.0.0.md) release notes
 - [`docs/deploy.md`](docs/deploy.md) — VPS vs Workers, installer, env, DNS, troubleshooting
 - [`docs/workers.md`](docs/workers.md) — Workers target, Durable Object SQLite, Email Routing, Deploy-to-Cloudflare
 - [`docs/security.md`](docs/security.md) — headers/CSP, CSRF, body/rate limits, 2FA design, verification

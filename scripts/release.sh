@@ -26,6 +26,8 @@ ls -lh "$OUT"
 (cd "$OUT" && cat SHA256SUMS)
 if [ "$MODE" = "--publish" ]; then
   if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then echo "tag $TAG already exists" >&2; exit 1; fi
+  BRANCH=$(git branch --show-current)
+  git push origin "$BRANCH"
   git tag -a "$TAG" -m "DinoMail $TAG"
   git push origin "$TAG"
   gh release create "$TAG" "$OUT/dino-mail.tar.gz" "$OUT/dino-mail-$VERSION.tar.gz" "$OUT/install.sh" "$OUT/SHA256SUMS" \

@@ -2,6 +2,15 @@
 
 All notable changes to DinoMail. Dates are UTC.
 
+## [1.1.1] — 2026-12-16
+
+### Fixed
+
+- Settings → Backup intro copy no longer reads "every daily at 03:17 server time".
+- `scripts/release.sh --publish` now pushes the current branch before tagging, so
+  a release tag and `main` always point at the same commit (v1.1.0's tag was
+  correct, but `main` had to be pushed separately).
+
 ## [1.1.0] — 2026-12-16
 
 ### Added
