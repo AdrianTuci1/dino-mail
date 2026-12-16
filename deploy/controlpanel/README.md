@@ -215,8 +215,13 @@ On this host we applied:
 - UFW active (default deny incoming): 22 (rate-limited), 25, 80, 143, 443, 465,
   587, 993. Swarm 2377/7946, app 3000 and Caddy 2019 are not internet-reachable.
 - fail2ban `sshd` jail (5 failures / 10 min -> 1 h ban, systemd backend).
-- App + Caddy `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]`,
-  `security_opt: [no-new-privileges:true]` (in `morrow.yml`).
+- App + Caddy `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` from `morrow.yml`,
+  plus `NoNewPrivileges=true`: Docker Swarm ignores compose `security_opt`, so
+  run `deploy/controlpanel/harden-services.sh` (installed as
+  `/usr/local/bin/morrow-harden-services.sh`) after every `docker stack deploy`.
+  Verify with
+  `docker exec $(docker ps -q -f name=morrow_app | head -1) grep NoNewPrivs /proc/1/status`
+  → `NoNewPrivs: 1` and `CapEff: 0000000000000400` (only `CAP_NET_BIND_SERVICE`).
 - `/etc/morrow/Caddyfile` sets HSTS, CSP, X-Frame-Options, nosniff,
   Referrer-Policy, Permissions-Policy and `request_body { max_size 128MB }`;
   the app also sets headers/body limits per route.

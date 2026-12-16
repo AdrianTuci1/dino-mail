@@ -74,9 +74,12 @@ services:
       SUBMISSION_TLS_KEY: /letsencrypt/live/mail.staticlabs.ro/privkey.pem
       SUBMISSION_TLS_CERT: /letsencrypt/live/mail.staticlabs.ro/fullchain.pem
     # Least privilege: the app only needs to bind the low mail ports; drop every
-    # other capability and block privilege escalation. (The process still runs
-    # as root because it writes the root-owned data volume and reads the TLS
-    # key; a non-root image user is a follow-up that needs a volume chown.)
+    # other capability. (The process still runs as root because it writes the
+    # root-owned data volume and reads the TLS key; a non-root image user is a
+    # follow-up that needs a volume chown.)
+    # NOTE: Docker Swarm ignores compose `security_opt`; run
+    # deploy/controlpanel/harden-services.sh after `docker stack deploy` to also
+    # set NoNewPrivileges=true (and re-assert the capability drops).
     cap_drop:
       - ALL
     cap_add:

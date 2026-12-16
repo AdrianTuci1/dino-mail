@@ -40,9 +40,13 @@ Infrastructure (production `controlpanel`):
 - **fail2ban** (`sshd` jail: 5 failures / 10 min → 1 h ban, systemd backend).
   The host had seen ~134k failed SSH attempts in a week before this.
 - **Container capabilities**: `app` and `caddy` run with `cap_drop: [ALL]`,
-  `cap_add: [NET_BIND_SERVICE]`, `security_opt: [no-new-privileges:true]`.
-  They still run as root (needed for the root-owned data volume/TLS key);
-  running as a non-root user is a follow-up.
+  `cap_add: [NET_BIND_SERVICE]` and `NoNewPrivileges=true`. Docker Swarm ignores
+  compose `security_opt`, so the repo ships
+  `deploy/controlpanel/harden-services.sh` (installed as
+  `/usr/local/bin/morrow-harden-services.sh`) and it is run after every stack
+  deploy; `CapEff` is `0000000000000400` (only `CAP_NET_BIND_SERVICE`). They
+  still run as root (root-owned data volume/TLS key); a non-root image user is
+  a follow-up.
 - **Data volume** is `0700` (database/WAL/SHM `0600`), root-owned.
 - **Backups**: `/usr/local/bin/morrow-backup.sh` runs daily at 03:17 from
   `/etc/cron.d/morrow-backup` and writes encrypted archives to
