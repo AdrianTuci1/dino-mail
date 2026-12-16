@@ -9,7 +9,7 @@
  * Cloudflare dashboard, never to a broken URL.
  */
 
-import {ArrowUpRight, Cloud, KeyRound, Send} from 'lucide-react';
+import {ArrowUpRight, Cloud, KeyRound, Rocket, Send} from 'lucide-react';
 
 export const RESEND_DOMAINS_URL = 'https://resend.com/domains';
 export const RESEND_API_KEYS_URL = 'https://resend.com/api-keys';
@@ -34,6 +34,19 @@ export function cloudflareDnsUrl(
 /** True when the URL is the exact zone page rather than the generic fallback. */
 export function isExactCloudflareUrl(url: string): boolean {
   return url !== CLOUDFLARE_DASHBOARD_URL;
+}
+
+/**
+ * Cloudflare Workers & Pages URL for the account, or the generic dashboard when
+ * CLOUDFLARE_ACCOUNT_ID is not configured. The account id is a public
+ * identifier already present in every Cloudflare dashboard URL.
+ */
+export function cloudflareWorkersUrl(cloudflareAccountId: string | null | undefined): string {
+  const account =
+    typeof cloudflareAccountId === 'string' ? cloudflareAccountId.trim() : '';
+  return account.length > 0
+    ? `https://dash.cloudflare.com/${account}/workers-and-pages`
+    : CLOUDFLARE_DASHBOARD_URL;
 }
 
 export function ResendDomainsLink() {
@@ -99,7 +112,38 @@ export function CloudflareDnsLink({
   );
 }
 
-/** Quicklinks row: Cloudflare DNS + Resend domains + Resend API keys. */
+/**
+ * Cloudflare Workers quicklink: opens Workers & Pages for the account so a
+ * Worker deployment (or its logs/settings) is one click from Admin. Falls back
+ * to the generic dashboard without CLOUDFLARE_ACCOUNT_ID.
+ */
+export function CloudflareWorkersLink({
+  accountId,
+}: {
+  accountId: string | null | undefined;
+}) {
+  const url = cloudflareWorkersUrl(accountId);
+  const exact = url !== CLOUDFLARE_DASHBOARD_URL;
+  const title = exact
+    ? 'Open Cloudflare Workers & Pages (dino-mail Worker)'
+    : 'Open Cloudflare (set CLOUDFLARE_ACCOUNT_ID for the exact Workers & Pages page)';
+  return (
+    <a
+      className={`qlink${exact ? '' : ' fallback'}`}
+      data-qlink="workers"
+      data-exact={exact ? 'true' : 'false'}
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      title={title}>
+      <Rocket size={13} strokeWidth={1.7} aria-hidden />
+      Cloudflare Workers
+      <ArrowUpRight size={12} strokeWidth={1.7} className="ql-ext" aria-hidden />
+    </a>
+  );
+}
+
+/** Quicklinks row: Cloudflare DNS + Workers + Resend domains + Resend API keys. */
 export function Quicklinks({
   cloudflareAccountId,
   cloudflareZoneId,
@@ -117,6 +161,7 @@ export function Quicklinks({
         zoneId={cloudflareZoneId}
         zoneHostname={zoneHostname}
       />
+      <CloudflareWorkersLink accountId={cloudflareAccountId} />
       <ResendDomainsLink />
       <ResendKeysLink />
     </div>

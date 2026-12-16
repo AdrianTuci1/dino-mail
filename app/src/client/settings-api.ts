@@ -16,6 +16,12 @@
  *   GET    /api/app-passwords
  *   POST   /api/app-passwords                      {label, protocols?}
  *   DELETE /api/app-passwords/:id
+ *   GET    /api/auth/2fa/status
+ *   POST   /api/auth/2fa/setup                     {password}
+ *   POST   /api/auth/2fa/enable                    {code}
+ *   POST   /api/auth/2fa/disable                   {password, code}
+ *   POST   /api/auth/2fa/recovery-codes            {password, code}
+ *   POST   /api/admin/accounts/:id/2fa/reset
  *   PATCH  /api/admin/mailboxes/:id                {disabled}
  *   GET    /api/calendar/settings
  *   GET    /api/send/status
@@ -41,6 +47,8 @@ export interface AccountSummary {
   counts: {messages: number; unread: number};
   /** Effective permission of this session on the account (manage = full). */
   permission: MailboxPermission;
+  /** True when the account has a confirmed TOTP enrolment (Admin → Accounts). */
+  twoFactorEnabled?: boolean;
 }
 
 export interface AccountsList {
@@ -100,6 +108,32 @@ export interface CreatedAppPassword extends AppPasswordSummary {
 export interface CreateAppPasswordInput {
   label: string;
   protocols?: string[];
+}
+
+/** GET /api/auth/2fa/status: the session account's own 2FA state. */
+export interface TwoFactorStatus {
+  enabled: boolean;
+  /** A setup was started but not confirmed yet. */
+  pending: boolean;
+  recoveryCodesRemaining: number;
+  confirmedAt: number | null;
+}
+
+/** POST /api/auth/2fa/setup: the secret + recovery codes are shown exactly once. */
+export interface TwoFactorSetup {
+  secret: string;
+  otpauthUri: string;
+  recoveryCodes: string[];
+}
+
+/** POST /api/admin/accounts/:id/2fa/reset: audit-friendly result. */
+export interface TwoFactorResetResult {
+  ok: true;
+  id?: string;
+  email?: string;
+  hadTwoFactor?: boolean;
+  wasEnabled?: boolean;
+  sessionsRevoked?: number;
 }
 
 /** Admin mailbox row: accounts and mailboxes are the same rows in this store. */
@@ -191,6 +225,16 @@ const FRIENDLY_MESSAGE: Record<string, string> = {
   weak_password: 'New password must be between 8 and 1024 characters.',
   old_password_required: 'Enter your current password.',
   invalid_credentials: 'The current password is incorrect.',
+  invalid_password: 'The current password is incorrect.',
+  invalid_code: 'That code is not valid. Check your authenticator app and try again.',
+  invalid_challenge: 'The sign-in attempt expired. Sign in again.',
+  too_many_attempts: 'Too many attempts. Wait a minute and try again.',
+  already_enabled: 'Two-factor authentication is already enabled.',
+  not_enabled: 'Two-factor authentication is not enabled.',
+  setup_required: 'Start two-factor setup first.',
+  self_reset_forbidden:
+    'Use Settings → Two-factor authentication to disable 2FA on your own account.',
+  owner_protected: 'Only an owner may change, invite, reset, disable or delete the owner account.',
   invalid_token: 'The link is invalid or has expired.',
   not_found: 'That item no longer exists.',
   network_error: 'Could not reach the server.',
@@ -286,6 +330,59 @@ export function createPasswordReset(accountId: string): Promise<ApiResult<Accoun
     `/api/admin/accounts/${encodeURIComponent(accountId)}/password-reset`,
     {method: 'POST', ...jsonBody({})},
   );
+}
+
+/** POST /api/admin/accounts/:id/2fa/reset — owner/admin recovery for a lost device. */
+export function resetAccountTwoFactor(
+  accountId: string,
+): Promise<ApiResult<TwoFactorResetResult>> {
+  return request<TwoFactorResetResult>(
+    `/api/admin/accounts/${encodeURIComponent(accountId)}/2fa/reset`,
+    {method: 'POST', ...jsonBody({})},
+  );
+}
+
+/** GET /api/auth/2fa/status — the session account's two-factor state. */
+export function fetchTwoFactorStatus(): Promise<ApiResult<TwoFactorStatus>> {
+  return request<TwoFactorStatus>('/api/auth/2fa/status');
+}
+
+/** POST /api/auth/2fa/setup — starts a pending enrolment (current password required). */
+export function setupTwoFactor(password: string): Promise<ApiResult<TwoFactorSetup>> {
+  return request<TwoFactorSetup>('/api/auth/2fa/setup', {
+    method: 'POST',
+    ...jsonBody({password}),
+  });
+}
+
+/** POST /api/auth/2fa/enable — confirms the pending secret with a TOTP code. */
+export function enableTwoFactor(code: string): Promise<ApiResult<{ok: true}>> {
+  return request<{ok: true}>('/api/auth/2fa/enable', {
+    method: 'POST',
+    ...jsonBody({code}),
+  });
+}
+
+/** POST /api/auth/2fa/disable — password + current TOTP or unused recovery code. */
+export function disableTwoFactor(
+  password: string,
+  code: string,
+): Promise<ApiResult<{ok: true}>> {
+  return request<{ok: true}>('/api/auth/2fa/disable', {
+    method: 'POST',
+    ...jsonBody({password, code}),
+  });
+}
+
+/** POST /api/auth/2fa/recovery-codes — replace the 10 codes (password + code). */
+export function regenerateRecoveryCodes(
+  password: string,
+  code: string,
+): Promise<ApiResult<{ok: true; recoveryCodes: string[]}>> {
+  return request<{ok: true; recoveryCodes: string[]}>('/api/auth/2fa/recovery-codes', {
+    method: 'POST',
+    ...jsonBody({password, code}),
+  });
 }
 
 /** GET /api/app-passwords — the session account's mail-client credentials. */

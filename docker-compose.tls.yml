@@ -1,0 +1,21 @@
+# TLS overlay for the VPS install: mount the Let's Encrypt directory into the
+# app (IMAP 993/143, submission 465/587, inbound SMTP 25) and Caddy, and point
+# every listener at the certificate issued for APP_DOMAIN. Used by
+# scripts/install.sh; enable manually with:
+#   docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+# (requires /etc/letsencrypt/live/$APP_DOMAIN/{fullchain,privkey}.pem).
+services:
+  app:
+    environment:
+      SMTP_TLS_KEY: /etc/letsencrypt/live/${APP_DOMAIN}/privkey.pem
+      SMTP_TLS_CERT: /etc/letsencrypt/live/${APP_DOMAIN}/fullchain.pem
+      IMAP_TLS_KEY: /etc/letsencrypt/live/${APP_DOMAIN}/privkey.pem
+      IMAP_TLS_CERT: /etc/letsencrypt/live/${APP_DOMAIN}/fullchain.pem
+      SUBMISSION_TLS_KEY: /etc/letsencrypt/live/${APP_DOMAIN}/privkey.pem
+      SUBMISSION_TLS_CERT: /etc/letsencrypt/live/${APP_DOMAIN}/fullchain.pem
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+  caddy:
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./deploy/vps/Caddyfile:/etc/caddy/Caddyfile:ro

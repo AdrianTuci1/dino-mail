@@ -233,8 +233,22 @@ On this host we applied:
   Referrer-Policy, Permissions-Policy and `request_body { max_size 128MB }`;
   the app also sets headers/body limits per route.
 - DNS: apex SPF (`include:_spf.forge.rmta.net ~all`), DMARC
-  `p=quarantine; pct=100; ...`, TLS-RPT `_smtp._tls`. Keep `send.staticlabs.ro`
-  SPF/DKIM and `resend._domainkey` untouched.
+  `p=quarantine; pct=100; ...`, TLS-RPT `_smtp._tls`, CAA on
+  `mail.staticlabs.ro` only (issue/issuewild `letsencrypt.org`, iodef). Keep
+  `send.staticlabs.ro` SPF/DKIM and `resend._domainkey` untouched.
+- Monitoring: `/usr/local/bin/morrow-healthcheck.sh` (from
+  `deploy/controlpanel/healthcheck.sh`, cron every 10 min) checks
+  health/replicas/mail TLS/backup age/cert days/disk/UFW/fail2ban and emails
+  `hello@staticlabs.ro` through Resend on new/persistent failures and recovery.
+  Pair it with an external uptime check (host-down cannot self-report).
+- OS: 74 pending packages (kernel 6.8.0-155, Docker 29.10.2) were installed and
+  the host rebooted on 2026-12-16; `pending=0`. The reboot rolls Swarm tasks; if
+  a non-Morrow service exits on boot (`Complete`, 0/1), force-restart it with
+  `docker service update --force <stack>_<service>` and verify 1/1.
+- Certificate renewal: `/usr/local/bin/morrow-cert-renew.sh` (from
+  `deploy/controlpanel/cert-renew.sh`, cron 04:17) restarts app + Caddy only
+  when `fullchain.pem` actually changes; verify with
+  `tail /var/log/morrow-cert-renew.log` (expect "certificate not due").
 
 ## Backups
 
@@ -269,6 +283,19 @@ rm -f /var/lib/docker/volumes/morrow_morrow-data/_data/mail.db-wal /var/lib/dock
 chmod 600 /var/lib/docker/volumes/morrow_morrow-data/_data/mail.db
 docker service scale morrow_app=1
 ```
+
+## Health monitoring
+
+`/etc/cron.d/morrow-healthcheck` runs `/usr/local/bin/morrow-healthcheck.sh`
+every 10 minutes (`/var/log/morrow-healthcheck.log`). It sends via Resend and
+dedupes state in `/var/lib/morrow-healthcheck/state`:
+
+- new failure → email; same failure → silent for 6 h, then re-alert;
+- recovery → "RECOVERED" email and state cleared;
+- manual test: `HEALTHCHECK_TEST=1 /usr/local/bin/morrow-healthcheck.sh`
+  (sends a TEST alert without touching the state file);
+- simulated failure: `HEALTHCHECK_INSECURE=1 ...` (alerts; exit 1).
+- optional external ping: export `HEALTHCHECK_PING_URL=...` (currently unset).
 
 ## Operational notes
 

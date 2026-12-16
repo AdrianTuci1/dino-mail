@@ -2,7 +2,9 @@
  * Auth schema: accounts grow password/role/disabled/first_login columns, sessions
  * get their own table. Invite/reset tokens live in a lazily created
  * `password_tokens` table (see password-tokens.ts) so an installation that never
- * invites anyone never pays for it.
+ * invites anyone never pays for it. The 2FA tables (`account_totp`,
+ * `totp_challenges`) come from auth/two-factor.ts and are created here as well so
+ * a boot always has them (see two-factor.ts for the schema comment).
  *
  * Runs on import, right after `mail/db.ts` has created the base tables, and is
  * safe to run on every boot: every DDL statement is guarded so a second (or
@@ -12,6 +14,7 @@
  */
 
 import {db} from '../mail/db.js';
+import {ensureTwoFactorSchema} from './two-factor.js';
 
 /** Columns added to the pre-existing `accounts` table. */
 const ACCOUNT_COLUMNS: ReadonlyArray<readonly [name: string, definition: string]> = [
@@ -76,6 +79,10 @@ export function migrateAuthSchema(): void {
 
   // Lazy cleanup; expired rows would be rejected anyway.
   db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(Date.now());
+
+  // The 2FA tables are owned by auth/two-factor.ts; migrating them at boot means
+  // a backup/restore always sees them and expired login challenges are cleared.
+  ensureTwoFactorSchema();
   migrated = true;
 }
 

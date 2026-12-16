@@ -93,6 +93,7 @@ const CF_ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 const CF_ZONE_ID = 'fedcba9876543210fedcba9876543210';
 const CF_API_TOKEN = 'cf-token-secret-must-not-leak-9f8e7d';
 const CF_EXACT_URL = `https://dash.cloudflare.com/${CF_ACCOUNT_ID}/${CF_ZONE_ID}/dns/records`;
+const CF_WORKERS_URL = `https://dash.cloudflare.com/${CF_ACCOUNT_ID}/workers-and-pages`;
 const RESEND_DOMAINS_URL = 'https://resend.com/domains';
 const RESEND_KEYS_URL = 'https://resend.com/api-keys';
 const CLOUDFLARE_FALLBACK_URL = 'https://dash.cloudflare.com/';
@@ -988,9 +989,11 @@ async function main() {
       JSON.stringify({tableWidth: root.tableWidth, adminWidth: root.adminWidth}),
     );
     check(
-      'Admin quicklinks: exact Cloudflare zone DNS URL, Resend domains and Resend API keys',
+      'Admin quicklinks: exact Cloudflare DNS + Workers URLs, Resend domains and Resend API keys',
       root.links.cloudflare?.href === CF_EXACT_URL &&
         root.links.cloudflare?.exact === 'true' &&
+        root.links.workers?.href === CF_WORKERS_URL &&
+        root.links.workers?.exact === 'true' &&
         root.links['resend-domains']?.href === RESEND_DOMAINS_URL &&
         root.links['resend-keys']?.href === RESEND_KEYS_URL,
       JSON.stringify(root.links),
@@ -1245,6 +1248,8 @@ async function main() {
         domainsEmpty.view === 'domains' &&
         domainsEmpty.links.cloudflare?.href === CF_EXACT_URL &&
         domainsEmpty.links.cloudflare?.exact === 'true' &&
+        domainsEmpty.links.workers?.href === CF_WORKERS_URL &&
+        domainsEmpty.links.workers?.exact === 'true' &&
         domainsEmpty.links['resend-domains']?.href === RESEND_DOMAINS_URL &&
         domainsEmpty.links['resend-keys']?.href === RESEND_KEYS_URL &&
         domainsEmpty.hasDrawer === false &&
@@ -2927,9 +2932,11 @@ async function main() {
       return links;
     })()`);
     check(
-      'without Cloudflare env the Admin quicklink falls back to https://dash.cloudflare.com/ (Resend links stay exact)',
+      'without Cloudflare env the Admin quicklinks fall back to https://dash.cloudflare.com/ (Resend links stay exact)',
       fallbackLinks.cloudflare?.href === CLOUDFLARE_FALLBACK_URL &&
         fallbackLinks.cloudflare?.exact === 'false' &&
+        fallbackLinks.workers?.href === CLOUDFLARE_FALLBACK_URL &&
+        fallbackLinks.workers?.exact === 'false' &&
         fallbackLinks['resend-domains']?.href === RESEND_DOMAINS_URL &&
         fallbackLinks['resend-keys']?.href === RESEND_KEYS_URL,
       JSON.stringify(fallbackLinks),

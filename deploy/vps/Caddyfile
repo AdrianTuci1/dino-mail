@@ -1,0 +1,32 @@
+# DinoMail Caddyfile for the one-command VPS install with a Let's Encrypt
+# certificate issued by certbot (HTTP-01 standalone) and shared with the app's
+# IMAP/SMTP STARTTLS listeners. `docker-compose.tls.yml` mounts /etc/letsencrypt
+# read-only into Caddy and the app and enables this file.
+#
+# The development/default Caddyfile (auto HTTPS for the web only) stays at the
+# repository root.
+
+{$APP_DOMAIN} {
+	tls /etc/letsencrypt/live/{$APP_DOMAIN}/fullchain.pem /etc/letsencrypt/live/{$APP_DOMAIN}/privkey.pem
+
+	request_body {
+		max_size 128MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		-Server
+	}
+
+	encode zstd gzip
+	reverse_proxy app:3000
+}
+
+http://{$APP_DOMAIN} {
+	redir https://{$APP_DOMAIN}{uri} permanent
+}

@@ -10,6 +10,32 @@ export interface Me {
   role: string;
 }
 
+/** The password step of a 2FA login: no session exists until verify succeeds. */
+export interface LoginChallenge {
+  twoFactorRequired: true;
+  challenge: string;
+}
+
+/**
+ * POST /api/auth/login answer. With 2FA off this is the classic account
+ * payload; with 2FA on it is a short-lived challenge (no session cookie).
+ */
+export type LoginResponse =
+  | (Me & {
+      twoFactorRequired?: false;
+      id?: string;
+      mustChangePassword?: boolean;
+    })
+  | LoginChallenge;
+
+/** POST /api/auth/2fa/verify answer: the same payload as a successful login. */
+export interface VerifiedLogin {
+  id?: string;
+  email: string;
+  role: string;
+  mustChangePassword?: boolean;
+}
+
 export interface SetupStatus {
   needsSetup: boolean;
 }
@@ -22,6 +48,9 @@ export type AuthErrorCode =
   | 'setup_complete'
   | 'email_taken'
   | 'invalid_credentials'
+  | 'invalid_password'
+  | 'invalid_code'
+  | 'invalid_challenge'
   | 'account_disabled'
   | 'too_many_attempts'
   | 'unauthenticated'
@@ -30,7 +59,7 @@ export type AuthErrorCode =
 
 export type ApiResult<T> =
   | {ok: true; data: T}
-  | {ok: false; status: number; error: AuthErrorCode};
+  | {ok: false; status: number; error: AuthErrorCode; attemptsLeft?: number};
 
 const ERROR_CODES = new Set<string>([
   'invalid_request',
@@ -39,6 +68,9 @@ const ERROR_CODES = new Set<string>([
   'setup_complete',
   'email_taken',
   'invalid_credentials',
+  'invalid_password',
+  'invalid_code',
+  'invalid_challenge',
   'account_disabled',
   'too_many_attempts',
   'unauthenticated',
@@ -63,7 +95,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<ApiResult<T
       error?: unknown;
     } & T;
     if (!response.ok) {
-      return {ok: false, status: response.status, error: asErrorCode(body.error)};
+      const rawAttemptsLeft = (body as {attemptsLeft?: unknown}).attemptsLeft;
+      const attemptsLeft = typeof rawAttemptsLeft === 'number' ? rawAttemptsLeft : undefined;
+      return {
+        ok: false,
+        status: response.status,
+        error: asErrorCode(body.error),
+        ...(attemptsLeft !== undefined ? {attemptsLeft} : {}),
+      };
     }
     return {ok: true, data: body as T};
   } catch {
@@ -89,10 +128,24 @@ export function setupAccount(input: {email: string; password: string; name?: str
   });
 }
 
-export function login(input: {email: string; password: string}): Promise<ApiResult<Me>> {
-  return request<Me>('/api/auth/login', {
+export function login(input: {email: string; password: string}): Promise<ApiResult<LoginResponse>> {
+  return request<LoginResponse>('/api/auth/login', {
     method: 'POST',
     body: JSON.stringify(input),
+  });
+}
+
+/**
+ * Completes a 2FA login challenge with a TOTP or single-use recovery code.
+ * Success creates the session and returns the same payload as a password login.
+ */
+export function verifyTwoFactor(
+  challenge: string,
+  code: string,
+): Promise<ApiResult<VerifiedLogin>> {
+  return request<VerifiedLogin>('/api/auth/2fa/verify', {
+    method: 'POST',
+    body: JSON.stringify({challenge, code}),
   });
 }
 

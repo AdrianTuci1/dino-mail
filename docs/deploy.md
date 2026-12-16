@@ -25,7 +25,39 @@ owns the data.
 
 ---
 
-## One command
+## One-command install from a GitHub Release
+
+The [release page](https://github.com/AdrianTuci1/dino-mail/releases/latest)
+ships the source archives, `install.sh` and `SHA256SUMS`. `install.sh` is the
+recommended way to stand up a new install:
+
+```bash
+# VPS (root, Docker Compose v2, domain pointing at this host, ports 25/80/143/443/465/587/993 free)
+curl -fsSL https://github.com/AdrianTuci1/dino-mail/releases/latest/download/install.sh \
+  | sudo bash -s -- --domain mail.example.com --email you@example.com --admin-email you@example.com
+
+# Cloudflare Workers (Node 22+, pnpm, wrangler login or CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID)
+curl -fsSL https://github.com/AdrianTuci1/dino-mail/releases/latest/download/install.sh \
+  | bash -s -- worker
+
+install.sh --dry-run   # print the plan without changing anything
+install.sh --help      # all flags (--no-tls, --local, --no-start, --dir, --version, ...)
+```
+
+The VPS flow verifies the release checksum, writes `.env` (generated
+`SESSION_SECRET`/`INGEST_SECRET`), obtains a Let's Encrypt certificate with
+certbot HTTP-01 and mounts `/etc/letsencrypt` into Caddy + the app
+(`docker-compose.tls.yml` + `deploy/vps/Caddyfile`) so IMAP/SMTP share it,
+starts the stack, installs encrypted daily backups (`/var/backups/dino-mail`,
+key `/etc/dino-mail/backup.key`) and certificate-renewal cron, runs a first
+backup and prints the DNS steps. Use `--no-tls` for a web-only/HTTP-test host or
+`--local` for a localhost test. On Workers, `install.sh worker` builds and
+deploys the Worker, writes `SESSION_SECRET`/`INGEST_SECRET` (and
+`RESEND_API_KEY` when provided) with `wrangler secret put`, and prints the URL
+plus Email Routing steps. The **Deploy to Cloudflare** button in the README is
+the dashboard equivalent.
+
+## One command (manual)
 
 From the repository root:
 
@@ -90,9 +122,17 @@ the file (stop the container first, or use SQLite's backup API).
 
 ## Worker target
 
-Requirements: a Cloudflare account, `wrangler login`, a domain on Cloudflare.
+Requirements: a Cloudflare account, `wrangler login` (or
+`CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` with Workers Scripts:Edit), a
+domain on Cloudflare.
 
-1. `cd app && pnpm install && pnpm exec vite build`
+Fastest path: the **Deploy to Cloudflare** button in the README
+([`deploy.workers.cloudflare.com`](https://deploy.workers.cloudflare.com/?url=https://github.com/AdrianTuci1/dino-mail/tree/main/app))
+or `install.sh worker`. Manual steps:
+
+1. `cd app && pnpm install` (wrangler runs `pnpm build` from
+   `wrangler.jsonc`'s `build.command` before bundling; `pnpm exec vite build`
+   alone is not needed)
 2. Secrets:
    ```bash
    pnpm exec wrangler secret put SESSION_SECRET   # openssl rand -hex 32
@@ -106,7 +146,12 @@ Requirements: a Cloudflare account, `wrangler login`, a domain on Cloudflare.
    ingest endpoint authenticated with `INGEST_SECRET`; no MX/TCP server needed.
 5. Outbound mail: Resend (HTTP). Configure the API key and `MAIL_FROM` in
    `app/wrangler.jsonc` vars or with `wrangler secret put`.
-6. First visit: `https://<worker-url>` → setup screen.
+6. First visit: `https://<worker-url>` → setup screen. When `APP_URL` is left
+   at the localhost default, the Worker derives the public origin from each
+   request (`*.workers.dev` or custom domain); set it to the canonical origin in
+   `app/wrangler.jsonc` if you want links to use a custom domain. Admin →
+   Quicklinks has a **Cloudflare Workers** shortcut (exact account URL when
+   `CLOUDFLARE_ACCOUNT_ID` is set).
 
 Local Worker dev:
 
@@ -124,6 +169,15 @@ migration tool from a Node `mail.db` into the Durable Object.
 
 ---
 
+## Security and operations
+
+Security posture, applied hardening and open risks: [`SECURITY.md`](../SECURITY.md)
+and [`security.md`](security.md). 2FA (TOTP + recovery codes) is in Settings →
+Two-factor. Release/version history: [`CHANGELOG.md`](../CHANGELOG.md). For the
+reference Swarm host, `deploy/controlpanel/` contains the hardened stack file,
+`backup.sh`, `cert-renew.sh`, `healthcheck.sh` (on-host alerts via Resend) and
+`harden-services.sh` (capability drop + NoNewPrivileges after deploy).
+
 ## Security defaults (both targets)
 
 The Hono app sets the security headers itself (CSP, HSTS over HTTPS only,
@@ -135,8 +189,12 @@ exempt). The Worker applies the same headers to static assets it serves. Caddy
 mirrors the header block and adds a coarse `request_body` cap; note the
 production Caddyfile's 128 MB cap is below the 2 GiB `RESTORE_MAX_BYTES` default,
 so very large restores need it raised. The booking endpoint is rate limited per
-IP+slug and capped at 180 days ahead. Details, exemptions and verification
-commands: [`security.md`](security.md).
+IP+slug and capped at 180 days ahead. Two-factor authentication (TOTP +
+single-use recovery codes) is available per account from Settings → Two-factor;
+it needs no extra env var or secret (the TOTP secret and challenge rows live in
+the same `mail.db` / Durable Object SQLite storage, so protect DB backups), and
+Admin → Accounts → Reset 2FA is the lost-device recovery. Details, exemptions
+and verification commands: [`security.md`](security.md).
 
 ---
 

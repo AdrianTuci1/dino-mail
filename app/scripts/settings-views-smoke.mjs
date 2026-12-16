@@ -3,8 +3,8 @@
  * Headless-Chrome end-to-end test for the split Settings views (deep links).
  *
  * Settings is no longer one long scroll: `/settings?view=<id>` opens one focused
- * view (Profile · Mail · Appearance · Signature · Password · App passwords ·
- * Agent tokens · Advanced) with a pinned, mobile-scrollable tab strip. This
+ * view (Profile · Mail · Appearance · Signature · Password · Two-factor · App
+ * passwords · Agent tokens · Advanced) with a pinned, mobile-scrollable tab strip. This
  * smoke starts a DISPOSABLE server (own ports + own SQLite file, real auth) on
  * the freshly built client (`pnpm build`, served from dist/client) and drives
  * the real React UI in headless Chrome:
@@ -90,6 +90,7 @@ const VIEW_IDS = [
   'appearance',
   'signature',
   'password',
+  'two-factor',
   'app-passwords',
   'agent-tokens',
   'advanced',
@@ -100,6 +101,7 @@ const VIEW_LABELS = {
   appearance: 'Appearance',
   signature: 'Signature',
   password: 'Password',
+  'two-factor': 'Two-factor',
   'app-passwords': 'App passwords',
   'agent-tokens': 'Agent tokens',
   advanced: 'Advanced',
@@ -110,6 +112,7 @@ const SECTION_IDS = {
   appearance: ['appearance'],
   signature: ['sender-identity'],
   password: ['change-password', 'session'],
+  'two-factor': ['two-factor'],
   'app-passwords': ['app-passwords'],
   'agent-tokens': ['agent-tokens'],
   advanced: ['advanced'],
@@ -824,7 +827,7 @@ async function main() {
     // =========================================================================
     // 1. Default `/settings` = Profile only + tab strip structure
     // =========================================================================
-    console.log('\n[1] default /settings → Profile view only, 8 view tabs, navigation cards');
+    console.log('\n[1] default /settings → Profile view only, 9 view tabs, navigation cards');
     {
       const info = await cdp.evaluate(`(() => {
         const tabs = [...document.querySelectorAll('[data-settings-tab]')];
@@ -846,6 +849,7 @@ async function main() {
           hasAppearance: !!document.querySelector('#appearance'),
           hasIdentity: !!document.querySelector('#sender-identity'),
           hasPassword: !!document.querySelector('#change-password') || !!document.querySelector('#mm-password-current'),
+          hasTwoFactor: !!document.querySelector('#two-factor'),
           hasAppPasswords: !!document.querySelector('#app-passwords'),
           hasAgentTokens: !!document.querySelector('#agent-tokens'),
           hasAdvanced: !!document.querySelector('#advanced'),
@@ -859,7 +863,7 @@ async function main() {
         };
       })()`);
       check(
-        'settings has 8 view tabs in order: Profile, Mail, Appearance, Signature, Password, App passwords, Agent tokens, Advanced',
+        'settings has 9 view tabs in order: Profile, Mail, Appearance, Signature, Password, Two-factor, App passwords, Agent tokens, Advanced',
         JSON.stringify(info.tabs.map(tab => tab.id)) === JSON.stringify(VIEW_IDS) &&
           JSON.stringify(info.tabs.map(tab => tab.label)) ===
             JSON.stringify(VIEW_IDS.map(id => VIEW_LABELS[id])),
@@ -885,11 +889,12 @@ async function main() {
         JSON.stringify({role: info.panelRole, labelledBy: info.panelLabelledBy}),
       );
       check(
-        'default /settings renders Profile only — Appearance, Signature, Password, App passwords, Agent tokens, Mail and Advanced are NOT in the DOM',
+        'default /settings renders Profile only — Appearance, Signature, Password, Two-factor, App passwords, Agent tokens, Mail and Advanced are NOT in the DOM',
         info.hasProfile === true &&
           info.hasAppearance === false &&
           info.hasIdentity === false &&
           info.hasPassword === false &&
+          info.hasTwoFactor === false &&
           info.hasAppPasswords === false &&
           info.hasAgentTokens === false &&
           info.hasAdvanced === false &&
@@ -1073,6 +1078,30 @@ async function main() {
     );
     await expectView(cdp, 'password', 'reload keeps Password view');
 
+    // Two-factor deep link: disabled status + setup form only (no password /
+    // profile sections), and the `2fa` alias canonicalises to `two-factor`.
+    await navigateTo(
+      cdp,
+      `${appUrl}/settings?view=two-factor`,
+      `!!document.querySelector('#two-factor') && !!document.querySelector('[data-two-factor-section]') && !!document.querySelector('[data-two-factor-setup-form]') && !!document.querySelector('#mm-2fa-setup-password') && document.querySelector('[data-settings-panel]')?.dataset.settingsPanel === 'two-factor'`,
+      'deep link /settings?view=two-factor',
+    );
+    await expectView(cdp, 'two-factor', 'deep link ?view=two-factor');
+    {
+      const info = await cdp.evaluate(`(() => ({
+        status: document.querySelector('[data-two-factor-status]')?.getAttribute('data-two-factor-status') ?? null,
+        setupForm: !!document.querySelector('[data-two-factor-setup-form]'),
+        password: !!document.querySelector('#mm-2fa-setup-password'),
+        noProfile: !document.querySelector('#profile'),
+        noPassword: !document.querySelector('#change-password'),
+      }))()`);
+      check(
+        'Two-factor deep link renders the disabled status + setup form only',
+        info.status === 'disabled' && info.setupForm && info.password && info.noProfile && info.noPassword,
+        JSON.stringify(info),
+      );
+    }
+
     // Unknown `?view=` → Profile, canonicalised to ?view=profile.
     await navigateTo(
       cdp,
@@ -1098,6 +1127,15 @@ async function main() {
       'alias ?view=identity → signature',
     );
     await expectView(cdp, 'signature', 'alias ?view=identity → signature');
+
+    // Alias: 2fa → two-factor (canonicalised to the real id).
+    await navigateTo(
+      cdp,
+      `${appUrl}/settings?view=2fa`,
+      `!!document.querySelector('#two-factor') && new URLSearchParams(location.search).get('view') === 'two-factor'`,
+      'alias ?view=2fa → two-factor',
+    );
+    await expectView(cdp, 'two-factor', 'alias ?view=2fa → two-factor');
 
     // Legacy hash: /settings#appearance → appearance view + canonical ?view=.
     await navigateTo(
@@ -2170,9 +2208,9 @@ async function main() {
     };
 
     // =========================================================================
-    // 12. Tablet 768x900: no overflow on all 8 views, tabs scroll, stacks
+    // 12. Tablet 768x900: no overflow on all 9 views, tabs scroll, stacks
     // =========================================================================
-    console.log('\n[12] Tablet 768x900: no horizontal overflow on all 8 views, tabs scroll, forms/cards/tables stack');
+    console.log('\n[12] Tablet 768x900: no horizontal overflow on all 9 views, tabs scroll, forms/cards/tables stack');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 768,
       height: 900,
@@ -2198,8 +2236,8 @@ async function main() {
         };
       })()`);
       check(
-        'tablet 768px: the 8-chip strip is wider than the pane and scrolls horizontally',
-        info.tabCount === 8 &&
+        'tablet 768px: the 9-chip strip is wider than the pane and scrolls horizontally',
+        info.tabCount === 9 &&
           info.overflowX === 'auto' &&
           info.scrollWidth > info.clientWidth + 20,
         JSON.stringify(info),
@@ -2319,8 +2357,8 @@ async function main() {
         };
       })()`);
       check(
-        'mobile: 8 tabs overflow the 390px strip and scroll horizontally (overflow-x auto, strip pinned under the header)',
-        info.tabCount === 8 &&
+        'mobile: 9 tabs overflow the 390px strip and scroll horizontally (overflow-x auto, strip pinned under the header)',
+        info.tabCount === 9 &&
           info.overflowX === 'auto' &&
           info.scrollWidth > info.clientWidth + 30 &&
           info.tabsScrollable === true &&
@@ -2705,8 +2743,8 @@ async function main() {
         };
       })()`);
       check(
-        'a member still sees all 8 views and the Delivery & booking / Manage sections, but only Calendar + Booking page shortcuts with the admin-gating note',
-        info.tabs.length === 8 &&
+        'a member still sees all 9 views and the Delivery & booking / Manage sections, but only Calendar + Booking page shortcuts with the admin-gating note',
+        info.tabs.length === 9 &&
           info.hasDelivery &&
           info.hasManage &&
           info.gatingNote === true &&

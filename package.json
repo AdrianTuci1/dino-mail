@@ -1,9 +1,9 @@
 {
   "name": "dino-mail",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
-  "description": "DinoMail: self-hosted mail, calendar, booking and admin — one codebase, deployed to a VPS or to Cloudflare Workers.",
+  "description": "DinoMail: self-hosted mail, calendar, booking and admin \u2014 one codebase, deployed to a VPS or to Cloudflare Workers.",
   "type": "module",
   "scripts": {
     "ship": "node scripts/ship.mjs",

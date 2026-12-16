@@ -24,6 +24,8 @@ and only control the app: what the UI shows and which `/api/*` routes answer.
 | Billing — change | yes | no | no | no |
 | Audit log — view | yes | yes | no | no |
 | Accounts — set password / invite / reset | yes | yes, but never the `owner` account | own password only (current password required) | own password only (current password required) |
+| Two-factor authentication — enrol / disable / regenerate codes (own account) | yes (current password + code) | yes (current password + code) | yes (current password + code) | yes (current password + code) |
+| Accounts — Reset 2FA (lost device) | yes for non-owner accounts (self via Settings; self-reset endpoint refused) | yes for non-owner accounts, never the `owner` account | no | no |
 | Owner account — manage / disable / delete | yes (owner account; the last enabled owner cannot be disabled or deleted) | no | no | no |
 | Backup export / restore (`GET /api/admin/backup`, `POST /api/admin/restore`) | yes | no | no | no |
 
@@ -77,6 +79,22 @@ and only control the app: what the UI shows and which `/api/*` routes answer.
   `owner` can manage their own account (self password change, reset link,
   re-enable); disabling or deleting the last enabled `owner` — by anyone,
   including the owner — answers `409 last_owner`.
+- **Password changes never bypass 2FA.** A password set, invite redemption or
+  reset-link redemption keeps an existing TOTP enrolment; the target's next
+  login still needs the second factor (reset/invite redemption returns a
+  `twoFactorRequired` challenge instead of starting a session). Recovering a
+  user whose authenticator is lost is a separate action: **Reset 2FA** in
+  Admin → Accounts (`POST /api/admin/accounts/:id/2fa/reset`).
+- **Reset 2FA** requires `admin.access` and honours owner protection: an `admin`
+  may reset any non-owner account, the `owner` may reset non-owner accounts, and
+  the owner account stays `403 owner_protected` for non-owner admins. There is
+  no self-reset through the admin endpoint (`403 self_reset_forbidden`): a
+  signed-in owner/admin disables their own 2FA from Settings with the current
+  password + a TOTP/recovery code, so a stolen session cookie alone cannot strip
+  the second factor. Reset deletes the enrolment + challenges and signs the
+  target out everywhere; the password and app passwords are kept. A single
+  owner who loses both the authenticator and recovery codes needs the operator
+  break-glass in [`security.md`](security.md#lost-device-recovery-reset-2fa).
 - **Password changes revoke derived credentials.** A self-service change
   (`POST /api/admin/accounts/:id/password` for your own account) always requires
   the current password (`oldPassword`), for `owner`/`admin` as well as
@@ -91,7 +109,11 @@ and only control the app: what the UI shows and which `/api/*` routes answer.
 - A `?reset=` / `?invite=` link always opens the password form even when the
   browser already has a session (e.g. an admin opening the reset link for
   their own account); redeeming it replaces the password and signs that
-  account in.
+  account in — when the account has 2FA enabled, it signs in only after the
+  second step (never a session straight from the link).
+- **2FA coverage:** TOTP gates app sign-in only. App passwords (IMAP/SMTP) and
+  agent bearer tokens are separate credentials and keep working when 2FA is
+  enabled or reset; revoke them separately if a device is lost.
 
 ## Mailbox detail view
 
@@ -125,3 +147,12 @@ always clear which mailbox an action applies to:
   `last_owner`, owner-only backup/restore, current-password enforcement for
   owner/admin self changes, and app-password/agent-token revocation on self change,
   admin password set, reset-link redemption and invite-link redemption.
+- `app/scripts/security-2fa-smoke.mjs` — disposable server, real auth: setup
+  requires session + current password, pending vs enabled enrolments, TOTP
+  login challenge/attempts/replay/IP limiter, single-use recovery codes +
+  regeneration, disable (password + TOTP or recovery code), Reset 2FA owner
+  protection/self-reset refusal/session revocation, and password set/reset/
+  invite redemption never bypassing 2FA.
+- `app/scripts/security-2fa-ui-smoke.mjs` — headless Chrome: login step-up
+  (wrong code, valid TOTP, recovery code, Back), Settings setup/QR/enable/
+  disable, Admin → Accounts 2FA badge + Reset 2FA notice and post-reset login.

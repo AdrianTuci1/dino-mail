@@ -1,10 +1,12 @@
-# Security hardening: headers, CSRF, body limits, public endpoints
+# Security hardening: headers, CSRF, body limits, 2FA, public endpoints
 
 This page describes the HTTP/API hardening applied in the security-fix wave and
-how to verify it. The implementation lives in
+the two-factor authentication design, and how to verify them. The implementation lives in
 [`app/src/server/security-middleware.ts`](../app/src/server/security-middleware.ts)
 (mounted first in [`app/src/server/app.ts`](../app/src/server/app.ts)) and in the
-route-level guards listed below. The same middleware runs for the Node/VPS and
+route-level guards listed below; 2FA lives in
+[`app/src/server/auth/two-factor.ts`](../app/src/server/auth/two-factor.ts) and
+[`two-factor-routes.ts`](../app/src/server/auth/two-factor-routes.ts). The same middleware runs for the Node/VPS and
 Workers targets; the Worker additionally applies the headers to static assets it
 serves without going through Hono (`app/src/server/worker.ts`).
 
@@ -121,12 +123,14 @@ the app already sets all of them on every response.
   fetches, so the normal browser paths are checked.
 
 **Unauthenticated credential POSTs** — `POST /api/setup`, `/api/auth/login`,
-`/api/auth/accept-invite`, `/api/auth/reset-password` — always require
+`/api/auth/2fa/verify`, `/api/auth/accept-invite`, `/api/auth/reset-password` —
+always require
 `Content-Type: application/json` (`415` otherwise), which blocks login CSRF via
 text/plain/urlencoded forms (a cross-origin JSON `fetch` needs a CORS preflight,
 which this app never grants). The admin/self password endpoints
-(`POST /api/admin/accounts/:id/password|invite|password-reset`) are covered by
-the cookie-authenticated JSON rule.
+(`POST /api/admin/accounts/:id/password|invite|password-reset`) and the 2FA
+endpoints are covered by the cookie-authenticated JSON rule; `/2fa/verify` is
+additionally listed as JSON-only because its challenge is unauthenticated.
 
 **Bearer agent API (`/api/agent/*`)** is not cookie-authenticated and has no CSRF
 surface; requests carrying a cookie are still origin-checked like any other API
@@ -155,7 +159,7 @@ real `Content-Length`, so route-level pre-checks (e.g. the agent API's 2 MB /
 
 | Surface | Limit |
 | --- | --- |
-| `POST /api/setup`, `/api/auth/*`, `/api/admin/accounts/:id/password`, `…/invite`, `…/password-reset`, `/api/book/*`, `/api/app-passwords*`, `/api/agent-tokens*` | 64 KB |
+| `POST /api/setup`, `/api/auth/*`, `/api/admin/accounts/:id/password`, `…/invite`, `…/password-reset`, `…/2fa/reset`, `/api/book/*`, `/api/app-passwords*`, `/api/agent-tokens*` | 64 KB |
 | Default API (mail send, compose attachments, drafts, agent API, settings, calendar, domains, forms admin, …) | 16 MB |
 | `POST /api/admin/restore` | exempt (route streams with `RESTORE_MAX_BYTES`, 2 GiB decoded) |
 | `POST /api/forms/:token` | exempt (router enforces its own 64 KB cap and returns its own `400 body_too_large`, preserving the documented forms contract) |
@@ -194,6 +198,199 @@ bytes.
 Unchanged: per-form CORS/Origin allow-list, 64 KB body cap, honeypot, and a
 per-form + IP 5/min + 20/hour in-memory limit with `429` + `Retry-After`. It now
 also gets the shared security headers; its own CORS headers are preserved.
+
+## Two-factor authentication (TOTP + recovery codes)
+
+Accounts can add a second sign-in factor: TOTP (RFC 6238: 6 digits, 30-second
+step, HMAC-SHA-1, ±1 step of clock tolerance) and ten single-use recovery codes.
+Implementation: [`auth/two-factor.ts`](../app/src/server/auth/two-factor.ts)
+(crypto + store), [`auth/two-factor-routes.ts`](../app/src/server/auth/two-factor-routes.ts)
+(HTTP), `auth/routes.ts` (login step-up), `auth/account-routes.ts` (reset/invite
+never bypass 2FA) and `auth/schema.ts` (boot migration). No new server
+dependency and no new environment variable or secret: only `node:crypto`
+(`createHmac`, `createHash`, `randomBytes`, `timingSafeEqual`) and the existing
+SQLite store are used, so the same code runs on Node and inside the Workers
+Durable Object.
+
+### Storage
+
+Two tables, created idempotently at boot by `migrateAuthSchema()` (and lazily on
+first use by the module, like `password_tokens`):
+
+| Table | Columns | Notes |
+| --- | --- | --- |
+| `account_totp` | `account_id` PK, `secret`, `enabled` 0/1, `created_at`, `confirmed_at`, `last_used_step`, `recovery_codes` | One row per account, pending (`enabled=0`) or confirmed (`enabled=1`). `secret` is a 160-bit base32 TOTP key (needed server-side to verify codes; never returned after setup). `last_used_step` is the last TOTP time step spent. `recovery_codes` is a JSON array of salted SHA-256 hashes (`sha256$<salt>$<hash>`, per-code random salt). |
+| `totp_challenges` | `id` PK (SHA-256 of the opaque challenge id), `account_id`, `created_at`, `expires_at`, `attempts`, `used_at` | Short-lived login challenges (5 minutes, 5 attempts). The raw challenge id handed to the client is never stored, like session tokens and password-reset links. Expired rows are purged lazily on create/verify/boot. |
+
+The TOTP secret is a shared secret stored in the database (a backup contains
+it, like password hashes), so protect `mail.db`/the Durable Object storage and
+backups accordingly. Recovery codes are stored only as salted hashes; the
+plaintext codes are shown exactly once at setup/regeneration.
+
+### Endpoints
+
+All responses are JSON; machine-readable codes are listed in the `error` field.
+
+| Method & path | Auth | Body | Success |
+| --- | --- | --- | --- |
+| `GET /api/auth/2fa/status` | Cookie session | — | `{enabled, pending, recoveryCodesRemaining, confirmedAt}` |
+| `POST /api/auth/2fa/setup` | Cookie session + **current password** | `{password}` | `{secret, otpauthUri, recoveryCodes}` (pending; not armed yet) |
+| `POST /api/auth/2fa/enable` | Cookie session | `{code}` (TOTP) | `{ok: true}` (confirms the pending secret) |
+| `POST /api/auth/2fa/disable` | Cookie session + password + code | `{password, code}` (TOTP or unused recovery code) | `{ok: true}` |
+| `POST /api/auth/2fa/recovery-codes` | Cookie session + password + code | `{password, code}` (TOTP or unused recovery code) | `{ok: true, recoveryCodes}` (10 new codes; the old set dies) |
+| `POST /api/auth/2fa/verify` | None (challenge) | `{challenge, code}` (TOTP or recovery code) | Same payload as a successful login: `{id, email, role, mustChangePassword}` + session cookie |
+| `POST /api/admin/accounts/:id/2fa/reset` | Cookie session + `admin.access` | `{}` | `{ok: true, id, email, hadTwoFactor, wasEnabled, sessionsRevoked}` |
+
+`otpauthUri` is
+`otpauth://totp/DinoMail:<email>?secret=<base32>&issuer=DinoMail&algorithm=SHA1&digits=6&period=30`.
+
+Error codes: `unauthenticated` (401), `invalid_password` (401; wrong current
+password), `invalid_code` (401; wrong TOTP/recovery code), `invalid_challenge`
+(401; unknown/expired/superseded challenge), `too_many_attempts` (429; IP
+limiter or the 5-attempt challenge cap), `already_enabled` / `not_enabled` /
+`setup_required` (409), `owner_protected` / `self_reset_forbidden` / `forbidden`
+(403), `account_not_found` (404), `invalid_request` (400). `invalid_code` and
+the 429 carry `attemptsLeft` where applicable.
+
+### Enrolment and disabling
+
+- **Setup requires the current password**, owner and admin included: a stolen
+  session cookie alone cannot enrol a new authenticator. A successful setup
+  stores a **pending** row (`enabled=0`) and returns the secret, otpauth URI and
+  ten recovery codes once. Re-running setup before confirmation replaces the
+  pending secret and codes, so nothing from an abandoned setup survives. Setup
+  on an already-enabled account answers `409 already_enabled` and never
+  replaces a live secret.
+- **Nothing is armed until a valid TOTP code confirms it** (`/2fa/enable`):
+  wrong code → `401 invalid_code`; no pending setup → `409 setup_required`;
+  already enabled → `409 already_enabled`. Confirmation records
+  `confirmed_at` and `last_used_step`.
+- **Disable requires the current password and a current TOTP code or an unused
+  recovery code.** Disabling deletes the `account_totp` row and the account's
+  challenges, **signs out every other session** and gives the current browser a
+  fresh session (the old cookie is dead; this browser stays signed in).
+  Password, app passwords and agent tokens are kept; revoke them separately.
+- **Regenerating recovery codes** requires the current password and a TOTP or
+  unused recovery code, replaces all ten hashes and invalidates the old set
+  immediately. A recovery code used to authorise regeneration is consumed.
+- TOTP replay protection: `last_used_step` is recorded on enable and after every
+  successful login. **Login** requires the matched step to be strictly newer than
+  `last_used_step`, so an observed code cannot be replayed against a second
+  challenge (the DB update is conditional, closing a concurrent race). The
+  authenticated step-up checks (enable, disable, regenerate) additionally prove
+  the password on a live session and accept the current ±1 window even if the
+  same step was already spent.
+  Because enabling records the spent step, a login started with the same
+  30-second code immediately afterwards is treated as a replay: wait for the
+  next code (the UI's setup hint says so).
+
+### Login step-up
+
+1. `POST /api/auth/login` verifies the password exactly as before. If 2FA is
+   **disabled**, the response and session are unchanged. If enabled, **no
+   session is created or cleared**: the answer is
+   `{twoFactorRequired: true, challenge}` (HTTP 200, no session cookie). Wrong
+   passwords still answer `401 invalid_credentials` and never reveal whether
+   2FA is on or off; the existing account-disabled check is unchanged.
+2. A challenge is 32 random bytes (base64url; only its SHA-256 is stored),
+   valid for **5 minutes**, and a new login supersedes the account's previous
+   unused challenge. A dead/elapsed/forged challenge answers
+   `401 invalid_challenge`.
+3. `POST /api/auth/2fa/verify` checks the challenge and then:
+   - rejects when the **existing login rate limiter** has the IP blocked
+     (`429 too_many_attempts` + `Retry-After`): `/2fa/verify` shares the
+     `rate-limit.ts` 10-failures-per-minute-per-IP window with password login,
+     so 6-digit codes cannot be brute-forced across challenges;
+   - verifies a 6-digit TOTP code (±1 step, strict `last_used_step` replay
+     guard) or a recovery code (normalised: case-insensitive, hyphens/spaces
+     ignored; salted-hash compare in constant time; the matched entry is removed
+     with a conditional UPDATE so a code works exactly once);
+   - on failure: records one login failure for the IP, increments the
+     challenge's attempts and answers `401 {error: 'invalid_code',
+     attemptsLeft}`. The 5th wrong code retires the challenge and answers
+     `429 {error: 'too_many_attempts', attemptsLeft: 0}`; further attempts on
+     that challenge answer `invalid_challenge`;
+   - on success: atomically marks the challenge used, clears the IP's login
+     failures, starts the session and returns the same payload as a password
+     login (`{id, email, role, mustChangePassword}`), including the forced
+     password-change flag when an admin handed out a temporary password.
+
+The challenge id lives only in the login component's React state (never
+`localStorage`/`sessionStorage`), so a page reload restarts the password step.
+The login UI keeps a single code field that accepts either a 6-digit TOTP code
+or a recovery code, shows `attemptsLeft` on a wrong code, and returns to the
+password form on Back or when the challenge expires/is rate-limited.
+
+### Password reset, invite and admin password set never bypass 2FA
+
+- **Admin password set** (`POST /api/admin/accounts/:id/password` for another
+  account) changes the password and ends the target's sessions, but the
+  enrolment stays; the target's next login still requires the second factor,
+  and `mustChangePassword` is only reported after a successful second step.
+- **Reset-link and invite-link redemption** (`/api/auth/reset-password`,
+  `/api/auth/accept-invite`) still replace the password, revoke outstanding
+  tokens, app passwords, agent tokens and sessions exactly as before, but when
+  the account has 2FA enabled they return
+  `{twoFactorRequired: true, challenge}` instead of a session. The login UI
+  continues to the code step. A password reset alone therefore cannot take over
+  a 2FA-protected account.
+- **Admin password reset does not remove 2FA**, so an admin recovering a user
+  whose authenticator is lost must also press **Reset 2FA** in Admin → Accounts.
+
+### Lost-device recovery (Reset 2FA)
+
+`POST /api/admin/accounts/:id/2fa/reset` is the lost-device path:
+
+- Requires `admin.access` (owner/admin) and honours `ownerProtectionError`: a
+  non-owner admin cannot reset the `owner` account (`403 owner_protected`); the
+  owner may reset any non-owner account.
+- **Self-reset through this endpoint is refused** (`403 self_reset_forbidden`):
+  a signed-in owner/admin disables their own 2FA from Settings with password +
+  code, so a stolen session cookie alone cannot strip the second factor.
+- Deletes the target's `account_totp` row and challenges, and **revokes all of
+  the target's sessions**. The password, app passwords and agent tokens are
+  kept; revoke them separately if the device is lost. The response reports
+  `hadTwoFactor`, `wasEnabled` and `sessionsRevoked`; it is idempotent.
+- The target can then sign in with the unchanged password and re-enrol.
+
+**Break-glass for a single-owner installation:** because the owner account is
+protected from non-owner admins, a sole owner who loses both the authenticator
+and the recovery codes cannot be reset from the app (by design: an admin must
+never be able to take over the owner account). An operator with direct access
+to the store can remove the enrolment/challenges and end sessions with SQL
+(or restore a backup):
+
+```sql
+DELETE FROM account_totp WHERE account_id = (SELECT id FROM accounts WHERE email = 'owner@example.com');
+DELETE FROM totp_challenges WHERE account_id = (SELECT id FROM accounts WHERE email = 'owner@example.com');
+DELETE FROM sessions WHERE account_id = (SELECT id FROM accounts WHERE email = 'owner@example.com');
+```
+
+### Limitations and runtime notes
+
+- **2FA protects app sign-in only.** IMAP/SMTP app passwords, agent bearer
+  tokens (Settings → Agent access) and API session cookies obtained before 2FA
+  was enabled are independent credentials: app passwords and agent tokens are
+  not gated by TOTP. Revoke them when a device is lost. Enabling 2FA does not
+  sign out existing sessions; disabling or resetting 2FA does.
+- **TOTP depends on the server clock.** Keep NTP enabled on the host; the ±1
+  step window tolerates ~30 seconds of client/server skew.
+- **In-memory limiter.** `/2fa/verify` uses the same process-local login limiter
+  as password login (resets on restart, per-process on Node, per-isolate in the
+  Workers Durable Object). The per-challenge 5-attempt cap is persisted in
+  SQLite and is the primary brute-force bound; the IP limiter is an additional
+  layer. See the residual notes below.
+- **No passkeys/WebAuthn** and no `remember this device` bypass: every login of
+  a 2FA-enabled account needs a code.
+- **UI QR code**: the browser generates the QR data URL locally with the small
+  `qrcode` npm package from the otpauth URI (no external service, no secret
+  leaves the page); CSP's existing `img-src data:` covers it. The manual setup
+  key and `otpauth://` link remain available if the canvas/QR fails.
+- **Worker compatibility:** the 2FA tables live in the same Durable Object
+  SQLite database as the rest of the store; no new bindings/secrets are needed.
+  `pnpm build:worker` bundles the module, the server smoke also runs the worker
+  dry-run build, and setup/enable/login/recovery/disable were exercised under
+  `wrangler dev` against the local Durable Object storage.
 
 ## Small API hardening
 
@@ -244,6 +441,8 @@ pnpm typecheck
 pnpm build
 node scripts/security-api-smoke.mjs
 node scripts/security-ui-smoke.mjs   # headless CSP/headers + screens + email iframe
+node scripts/security-2fa-smoke.mjs      # TOTP/recovery/challenge/admin-reset API + worker build
+node scripts/security-2fa-ui-smoke.mjs   # login step-up, Settings setup/disable, Admin reset (Chrome)
 ```
 
 `security-api-smoke.mjs` starts a disposable server with `APP_URL=https://…`
@@ -253,6 +452,25 @@ setup/login (415), JSON login, Origin/`Sec-Fetch-Site`/Content-Type CSRF rules,
 exemptions (forms/book/restore), 64 KB / 16 MB / chunked body limits, booking
 horizon + rate limit + atomic booking, member/viewer guards, viewer credential
 restrictions and error-message sanitization.
+
+`security-2fa-smoke.mjs` starts a disposable server and covers the whole 2FA
+surface: setup requires a session + current password (owner included); pending
+vs enabled; wrong/valid enable codes; status; password-only login for accounts
+without 2FA; challenge-not-session login; forged/expired/superseded challenges;
+wrong-code attempts + 5-code cap; shared IP limiter on `/2fa/verify`; valid TOTP
+starting a session; TOTP replay rejection; single-use recovery codes
+(normalisation); recovery-code regeneration; disable with password + TOTP and
+with a recovery code (other sessions revoked, this browser kept); admin Reset 2FA
+(owner protection, self-reset refusal, target sessions revoked, password/app
+passwords kept, idempotent); admin password set + reset/invite redemption never
+bypassing 2FA (including `mustChangePassword` surviving the second step); and
+`pnpm build:worker`. `security-2fa-ui-smoke.mjs` drives the built client in
+headless Chrome: password-only login, Settings setup (QR/manual secret/codes,
+wrong-password and wrong-code errors, enable), disable, member login step-up
+(autofocus, Enter submit, wrong code + attempts left, valid TOTP, recovery code,
+Back, no challenge in web storage), Admin → Accounts 2FA badge + Reset 2FA
+action + notice + session revocation + post-reset password-only login, with zero
+CSP violations or page errors.
 
 The existing smokes remain the regression net for the UI and features
 (`mail-select-mobile-smoke`, `admin-ui-smoke`, `settings-views-smoke`,
@@ -291,6 +509,12 @@ Run in the hardening wave (all passed on Node 26 with the built client):
   limits. Caddy overwrites/appends `X-Forwarded-For`.
 - **In-memory limiters** (login, forms, booking) reset on restart and are
   per-process; move to the store if the deployment ever runs replicas.
+  `/api/auth/2fa/verify` shares the login limiter; the per-challenge attempt cap
+  in SQLite survives restarts.
+- **2FA coverage boundary**: app passwords (IMAP/SMTP) and agent bearer tokens
+  are not gated by TOTP; Reset 2FA deliberately keeps them. Revoke them when a
+  device is lost (Settings → App passwords / Agent access). The TOTP secret is
+  stored in the DB (needed to verify codes); treat DB backups as secrets.
 - **Viewer existing credentials**: the viewer restriction applies to new app
   passwords/tokens. Password changes now revoke derived credentials (fix-authz);
   any viewer token/app password minted before this change should be revoked

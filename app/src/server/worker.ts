@@ -117,6 +117,47 @@ function readString(env: WorkerEnv, key: string): string | undefined {
   return value && value.length > 0 ? value : undefined;
 }
 
+/** Local/placeholder origins that should be replaced by the live request origin. */
+function isPlaceholderAppUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      url.hostname === 'localhost' ||
+      url.hostname === '127.0.0.1' ||
+      url.hostname === '::1' ||
+      url.hostname === 'example.com' ||
+      url.hostname.endsWith('.example.com')
+    );
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Effective public origin for a Worker request.
+ *
+ * `wrangler.jsonc` ships `APP_URL=http://localhost:8787` for local `wrangler
+ * dev`, and Deploy-to-Cloudflare creates a brand-new `*.workers.dev` hostname.
+ * Rather than making the first deploy fail (non-Secure cookies, wrong reset
+ * links, CSRF origin mismatch), derive the origin from the request when
+ * APP_URL is unset or still a localhost/example placeholder. Set APP_URL to a
+ * canonical custom domain when one is attached.
+ */
+function effectiveAppUrl(env: WorkerEnv, request: Request): string | undefined {
+  const configured = readString(env, 'APP_URL');
+  if (configured && !isPlaceholderAppUrl(configured)) return configured;
+  try {
+    const url = new URL(request.url);
+    if (url.protocol === 'https:' || isPlaceholderAppUrl(url.origin)) return url.origin;
+  } catch {
+    // fall through
+  }
+  return configured;
+}
+
+/** Internal header carrying the derived origin from the Worker to the DO. */
+const APP_URL_HEADER = 'x-dino-mail-app-url';
+
 /** Length-independent comparison for the internal shared secret. */
 function secretsMatch(given: string, expected: string): boolean {
   if (given.length !== expected.length || expected.length === 0) return false;
@@ -195,7 +236,16 @@ export class MailStore {
       waitUntil: (promise: Promise<unknown>) => this.#ctx.waitUntil?.(promise),
       passThroughOnException: () => {},
     };
-    return app.fetch(request, this.#appEnv(), executionCtx as never);
+    const derivedAppUrl = request.headers.get(APP_URL_HEADER)?.trim();
+    // Strip the private header before the shared app sees the request.
+    const cleanRequest = derivedAppUrl
+      ? (() => {
+          const headers = new Headers(request.headers);
+          headers.delete(APP_URL_HEADER);
+          return new Request(request, {headers});
+        })()
+      : request;
+    return app.fetch(cleanRequest, this.#appEnv(derivedAppUrl), executionCtx as never);
   }
 
   /**
@@ -205,14 +255,23 @@ export class MailStore {
    * `runtimeName()` uses `ASSETS` as the "this is Workers" marker. Add it so
    * `/api/health` reports the runtime truthfully instead of saying "node".
    */
-  #appEnv(): WorkerEnv {
-    if (this.#env.ASSETS) return this.#env;
-    return {
-      ...this.#env,
-      ASSETS: {
-        fetch: async () => new Response('Not found', {status: 404}),
-      },
-    };
+  #appEnv(appUrlOverride?: string): WorkerEnv {
+    const base: WorkerEnv = this.#env.ASSETS
+      ? this.#env
+      : {
+          ...this.#env,
+          ASSETS: {
+            fetch: async () => new Response('Not found', {status: 404}),
+          },
+        };
+    if (
+      appUrlOverride &&
+      /^https?:\/\/[^/\s]+/i.test(appUrlOverride) &&
+      appUrlOverride !== base.APP_URL
+    ) {
+      return {...base, APP_URL: appUrlOverride};
+    }
+    return base;
   }
 
   /**
@@ -297,7 +356,7 @@ export class MailStore {
 const worker = {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const {pathname} = new URL(request.url);
-    const appUrl = readString(env, 'APP_URL');
+    const appUrl = effectiveAppUrl(env, request);
     // Static assets and the SPA do not pass through the Hono app, so the
     // Worker applies the same security headers here (API responses to the
     // Durable Object already got them from the shared middleware).
@@ -318,7 +377,13 @@ const worker = {
           ),
         );
       }
-      return stub.fetch(request);
+      // Forward the derived origin (e.g. https://dino-mail.<sub>.workers.dev)
+      // so cookies are Secure and links use the real host even when APP_URL is
+      // left at the localhost default. Strip any client-supplied value.
+      const headers = new Headers(request.headers);
+      if (appUrl) headers.set(APP_URL_HEADER, appUrl);
+      else headers.delete(APP_URL_HEADER);
+      return stub.fetch(new Request(request, {headers}));
     }
     // Only the exact ingest hook exists under /__internal/; never serve the SPA
     // or an asset for the rest of that namespace.

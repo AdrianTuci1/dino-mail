@@ -234,6 +234,9 @@ function isNonJsonBodyExempt(path: string): boolean {
 const JSON_REQUIRED_UNAUTHENTICATED = new Set([
   '/api/setup',
   '/api/auth/login',
+  // The 2FA login step is unauthenticated (challenge-based): JSON-only too, so a
+  // form cannot probe/submit codes cross-site.
+  '/api/auth/2fa/verify',
   '/api/auth/accept-invite',
   '/api/auth/reset-password',
 ]);
@@ -407,7 +410,7 @@ const SMALL_BODY_PREFIXES = [
 ];
 
 const SMALL_BODY_PATTERNS = [
-  /^\/api\/admin\/accounts\/[^/]+\/(?:password|invite|password-reset)$/,
+  /^\/api\/admin\/accounts\/[^/]+\/(?:password|invite|password-reset|2fa\/reset)$/,
 ];
 
 /** Body limit for one path, or `null` when the global limit does not apply. */

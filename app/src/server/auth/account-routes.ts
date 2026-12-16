@@ -25,6 +25,14 @@
  * leaked credential cannot outlive a password reset. Other sessions are ended
  * as well; a self-service change re-issues the current browser's session.
  *
+ * A new password never bypasses 2FA: when the account has TOTP enabled, redeem
+ * (`/api/auth/accept-invite`, `/api/auth/reset-password`) stores the password and
+ * returns the same `{twoFactorRequired: true, challenge}` step as login instead of
+ * a session; `/api/auth/2fa/verify` then starts the session. The admin password
+ * endpoint only sets the password and ends sessions, so the target's next login
+ * still hits the second factor. Recovering a lost device is a separate action:
+ * Admin → Accounts → Reset 2FA (POST /api/admin/accounts/:id/2fa/reset).
+ *
  * Node-only (node:sqlite), like the rest of auth.
  */
 
@@ -60,6 +68,7 @@ import {
   startSession,
   type SessionUser,
 } from './session.js';
+import {createLoginChallenge, isTwoFactorEnabled} from './two-factor.js';
 
 type AccountEnv = {Bindings: AppEnv; Variables: AppVariables};
 
@@ -365,6 +374,15 @@ async function redeemPasswordToken(
   revokePasswordTokens(account.id);
   revokeDetachedCredentials(account);
   endSessionsForAccount(account.id);
+
+  // The link proved the password only. With TOTP enabled the account still has
+  // to pass the second step, so do not create a session here: hand back the same
+  // challenge login would, and let /api/auth/2fa/verify start the session.
+  if (isTwoFactorEnabled(account.id)) {
+    const challenge = createLoginChallenge(account.id);
+    return c.json({twoFactorRequired: true, challenge: challenge.challenge});
+  }
+
   clearLoginFailures(ip);
   startSession(c, account.id);
 

@@ -13,6 +13,7 @@ import {
   type OwnerActionKind,
 } from '../roles.js';
 import {authDisabled, readSession} from '../auth/session.js';
+import {isTwoFactorEnabled} from '../auth/two-factor.js';
 import {
   addMessageTag,
   BATCH_ACTIONS,
@@ -662,7 +663,10 @@ function moveMessageWithModseq(
 }
 
 /** API shape of an account (the switcher's data). */
-function toApiAccount(account: MailAccountSummary, permission: MailPermission): MailAccountSummary & {permission: MailPermission} {
+function toApiAccount(
+  account: MailAccountSummary,
+  permission: MailPermission,
+): MailAccountSummary & {permission: MailPermission; twoFactorEnabled: boolean} {
   return {
     id: account.id,
     email: account.email,
@@ -675,6 +679,9 @@ function toApiAccount(account: MailAccountSummary, permission: MailPermission): 
     // Effective permission for this session: `manage` for owner/admin and the
     // session's own account, otherwise the granted sharing permission.
     permission,
+    // Read-only signal for Admin → Accounts (badge + Reset 2FA eligibility); the
+    // two-factor endpoints enforce their own guards and never trust this flag.
+    twoFactorEnabled: isTwoFactorEnabled(account.id),
   };
 }
 

@@ -12,3 +12,6 @@ dist/
 app/data/
 backups/
 morrow-backup-*
+
+# release build output (scripts/release.sh)
+release/

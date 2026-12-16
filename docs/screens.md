@@ -80,9 +80,10 @@ See [`booking.png`](screens/booking.png) and
 
 ## Settings — `/settings`
 
-PURPOSE: per-account preferences, split into eight focused views instead of one
+PURPOSE: per-account preferences, split into nine focused views instead of one
 long scroll: **Profile** · **Mail** · **Appearance** · **Signature** ·
-**Password** · **App passwords** · **Agent tokens** · **Advanced**. Each view
+**Password** · **Two-factor** · **App passwords** · **Agent tokens** ·
+**Advanced**. Each view
 is deep-linkable as `/settings?view=<id>` (default `/settings` = Profile;
 unknown → Profile); the view chips are pinned under the header and become a
 horizontally scrollable row on phones. Back/Forward, reload and direct links
@@ -91,11 +92,12 @@ all work; the left app sidebar, Settings header + Refresh and the `Settings ›
 
 | View (`?view=`) | Purpose |
 | --- | --- |
-| Profile (`profile`, default) | account email/role/mailbox summary (read-only), "Jump to" cards (Mail layout, Appearance, Sender identity, **Change password** highlighted) + More links |
+| Profile (`profile`, default) | account email/role/mailbox summary (read-only), "Jump to" cards (Mail layout, Appearance, Sender identity, **Change password** highlighted, Two-factor authentication) + More links |
 | Mail (`mail`) | per-mailbox mail layout: **Gmail style — single column** (default; full-width list, a message opens full-width with Back) vs **Split — list + reading pane**; Save → `GET/PUT /api/settings/mail` |
 | Appearance (`appearance`) | theme cards (Light, Dark, Sand, Ocean, Midnight), optional per-account background image (PNG/JPEG/WebP ≤ 2 MiB), background opacity slider, Save; live preview is scoped to the view (leaving reverts unsaved drafts); saved per mailbox and following the topbar account switch — see [`appearance.md`](appearance.md) |
 | Signature (`signature`) | Sender identity & signature: From display name, signature/footer text, profile image (topbar avatar + HTML signature logo) |
 | Password (`password`) | **Change password** (self-service; signs out other sessions) + **Session** sign out |
+| Two-factor (`two-factor`) | TOTP enrolment: status, QR code + manual setup key, 10 single-use recovery codes (copy/download), confirm code, enable/disable, regenerate recovery codes |
 | App passwords (`app-passwords`) | Apple Mail / IMAP + SMTP credentials: create, one-time secret, list, revoke |
 | Agent tokens (`agent-tokens`) | Agent access: bearer tokens for MCP servers / HTTP agents with scopes, create/revoke + audit rows |
 | Advanced (`advanced`) | read-only Delivery & booking summary (provider, from, booking slug/timezone) + Manage shortcuts to Admin/Domains/Accounts (owner/admin only), Calendar, Booking |
@@ -105,6 +107,8 @@ Screenshots: [`settings.png`](screens/settings.png) (Profile),
 [`settings-appearance.png`](screens/settings-appearance.png) and
 [`appearance.png`](screens/appearance.png) (Appearance),
 [`settings-password.png`](screens/settings-password.png) (Password),
+[`settings-two-factor.png`](screens/settings-two-factor.png) (Two-factor setup
+panel with QR + recovery codes),
 [`settings-identity.png`](screens/settings-identity.png) (Signature + topbar
 avatar), [`settings-mobile.png`](screens/settings-mobile.png) (Profile at
 390×844). Dark/extra themes are shown on Mail/Calendar/Admin
@@ -113,6 +117,11 @@ avatar), [`settings-mobile.png`](screens/settings-mobile.png) (Profile at
 [`dark-admin.png`](screens/dark-admin.png),
 [`theme-sand.png`](screens/theme-sand.png),
 [`background.png`](screens/background.png)).
+
+The login second step (password accepted, code/recovery-code field) is
+[`login-two-factor.png`](screens/login-two-factor.png), captured by
+`app/scripts/security-2fa-ui-smoke.mjs`; see
+[`security.md`](security.md#two-factor-authentication-totp--recovery-codes).
 
 ## Admin — `/admin`
 
@@ -187,3 +196,12 @@ chips + stacked cards, and Sign out from Password → Session. It writes
 [`settings.png`](screens/settings.png), `settings-mail.png`,
 `settings-appearance.png`, `settings-identity.png`, `settings-password.png` and
 `settings-mobile.png`; see [`settings.md`](settings.md).
+
+`app/scripts/security-2fa-ui-smoke.mjs` (headless Chrome, disposable server)
+covers the 2FA UI end-to-end: password-only login unchanged, Settings
+Two-factor setup (QR/manual key/recovery codes, wrong-password and wrong-code
+errors, enable), disable with password + TOTP, member login step-up (autofocus,
+Enter submit, wrong code with attempts left, valid TOTP, recovery code, Back,
+challenge not persisted), Admin → Accounts 2FA badge + Reset 2FA + notice +
+session revocation + post-reset password-only login, with zero CSP violations
+or page errors; it writes `settings-two-factor.png` and `login-two-factor.png`.

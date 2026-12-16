@@ -49,6 +49,7 @@ Verified with `wrangler dev` and `curl` (46/46 checks on a clean first boot; see
 | --- | --- | --- |
 | SPA assets (`/`, `/mail`, `/calendar`, `/admin`, `/booking`, hashed JS/CSS) | ✅ | from the `ASSETS` binding, SPA fallback for unknown paths |
 | `/api/health`, `/api/setup`, login/logout, session cookie, `/api/me` | ✅ | scrypt hashing and HMAC-signed cookies ran in workerd |
+| 2FA: `/api/auth/2fa/*`, login step-up challenge, Admin Reset 2FA | ✅ | `node:crypto` HMAC-SHA1/SHA-256 + DO SQLite; same tables/store as Node. Setup, enable, wrong-code/valid-TOTP login, recovery code, replay rejection and disable were exercised under `wrangler dev` on the local Durable Object storage. No new secret/binding. |
 | Mail folders, lists, search, read, flags, move, delete, drafts | ✅ | same store code as Node; `changes` maps to DO `rowsWritten` |
 | Attachments metadata/read, send-with-attachments | ✅ | stored as text in SQLite |
 | Outbound `local` provider | ✅ | Sent copy written to the store |
@@ -75,7 +76,12 @@ Measured on workerd `2026-12-03` with `compatibility_date = 2026-05-20` and
   (N=16384 took ~19 ms), `createHash`/`createHmac` (SHA-256, SHA-1),
   `randomBytes`, `randomUUID`, `timingSafeEqual`, and `generateKeyPairSync('rsa')`
   for domain DKIM keys. No crypto shim is needed; existing `scrypt$...` hashes
-  verify unchanged.
+  verify unchanged. Two-factor authentication uses only these primitives
+  (`createHmac('sha1')` for RFC 6238 TOTP, `createHash('sha256')` for recovery
+  code hashes / challenge ids / reset uses, `randomBytes`, `timingSafeEqual`)
+  plus the same Durable Object SQLite tables (`account_totp`,
+  `totp_challenges`); `pnpm build:worker` bundles it and the server smoke runs
+  the worker dry-run build.
 - **`process.env` is populated from bindings** when `nodejs_compat` is on and
   `compatibility_date >= 2025-04-01`. This is required: `mail/db.ts`,
   `mail/send/config-store.ts`, `mail/dkim.ts`, `mail/send/dns.ts` read
@@ -183,6 +189,21 @@ Bundle (assets are separate): **574.48 KiB raw / 131.15 KiB gzip** — under the
 
 ## Deploy
 
+**Quicklink:** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AdrianTuci1/dino-mail/tree/main/app)
+clones `app/` with Workers Builds and creates the `dino-mail` Worker. Set
+`SESSION_SECRET`, `INGEST_SECRET` and (for outbound) `RESEND_API_KEY` in the
+dashboard or with `wrangler secret put`, then route Email Routing to the Worker.
+`wrangler.jsonc` declares `"build": {"command": "pnpm build"}` so the ASSETS
+directory is built before deploy. CLI equivalent:
+`install.sh worker` from the GitHub Release, or the manual steps below.
+
+When `APP_URL` is left at `http://localhost:8787` (the local dev default),
+`effectiveAppUrl()` in `src/server/worker.ts` derives the public origin from
+each request and passes it to the Hono app inside the Durable Object, so cookies
+are `Secure`, reset links and CSRF checks use the real `*.workers.dev` or custom
+domain. Set `APP_URL` in `wrangler.jsonc` when you want a fixed canonical origin.
+
+
 ```bash
 cd app
 pnpm install
@@ -247,13 +268,19 @@ migrated automatically (no import script yet).
   a throughput ceiling for multi-tenant scale.
 - **In-memory login rate limiter** (`auth/rate-limit.ts`) lives in the Durable
   Object isolate and resets on hibernate/restart. It is not a global edge rate
-  limit; add Cloudflare WAF/rate-limiting rules in production.
+  limit; add Cloudflare WAF/rate-limiting rules in production. The 2FA
+  `/api/auth/2fa/verify` step shares this limiter; its per-challenge 5-attempt
+  cap is stored in SQLite and survives restarts.
 - **`BEGIN`/`COMMIT` in SQL are no-ops** in the adapter (see table above); the
   affected path is a legacy schema migration that never runs on a fresh store.
 - **Node-specific features not tested on Workers**: invite/reset token
   redemption (uses the same crypto/store primitives), Resend live delivery,
   Cloudflare DNS apply, and the `email()` handler itself (only the identical
-  ingest endpoint was exercised locally).
+  ingest endpoint was exercised locally). The 2FA core (setup, TOTP/recovery
+  login, replay guard, disable) was exercised under `wrangler dev`;
+  password-reset/invite redemption with 2FA and the cross-account Admin Reset
+  2FA path were verified on Node only (same `node:crypto` + DO SQLite
+  primitives).
 - `docs/architecture.md` and the README still describe the old assets-only
   Worker; this document is the current statement for the Workers target.
 

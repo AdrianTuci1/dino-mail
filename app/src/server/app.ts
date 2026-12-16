@@ -16,6 +16,7 @@ import {findAccountById} from './auth/accounts.js';
 import {readSession} from './auth/session.js';
 import {authRoutes} from './auth/routes.js';
 import {accountRoutes} from './auth/account-routes.js';
+import {twoFactorRoutes} from './auth/two-factor-routes.js';
 import {appPasswordRoutes} from './auth/app-password-routes.js';
 import {brandingRoutes} from './branding/routes.js';
 import {appearanceRoutes} from './appearance/routes.js';
@@ -111,6 +112,13 @@ app.get('/api/me', c => {
 // Setup + login + logout. Mounted before the admin guard: login is necessarily
 // unauthenticated, and everything it touches is rate-limited in auth/routes.ts.
 app.route('/api', authRoutes);
+
+// Two-factor authentication: enrolment/disable/regenerate (cookie session),
+// the second login step (/api/auth/2fa/verify, rate-limited, challenge-based)
+// and the admin/owner Reset 2FA recovery endpoint. Backed by the lazily created
+// account_totp / totp_challenges tables; see auth/two-factor-routes.ts and
+// docs/security.md.
+app.route('/', twoFactorRoutes);
 
 // Password lifecycle: admin/self password set, invite + reset links, and their
 // public redemption endpoints (/api/auth/accept-invite, /api/auth/reset-password).

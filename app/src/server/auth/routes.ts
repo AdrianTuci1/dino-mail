@@ -9,6 +9,10 @@
  *                               mustChangePassword means an admin handed out a
  *                               temporary password and /api/me stays 403 until a
  *                               new one is chosen (see auth/account-routes.ts)
+ *                               When 2FA is enabled, no session is created:
+ *                               the answer is {twoFactorRequired: true, challenge}
+ *                               and POST /api/auth/2fa/verify completes the login
+ *                               (see auth/two-factor-routes.ts).
  *   POST /api/auth/logout    -> {ok: true}, session deleted and cookie cleared
  *
  * Errors are machine-readable codes ({error: 'invalid_credentials'}); the client
@@ -28,6 +32,7 @@ import {
   recordLoginFailure,
 } from './rate-limit.js';
 import {clientIp, endSession, startSession} from './session.js';
+import {createLoginChallenge, isTwoFactorEnabled} from './two-factor.js';
 
 /** Type every route in this file is checked against. */
 type AuthEnv = {Bindings: AppEnv; Variables: AppVariables};
@@ -146,6 +151,14 @@ authRoutes.post('/auth/login', async c => {
   if (!account) {
     // Unreachable: verifyPassword only returns true with a stored hash.
     return c.json({error: 'invalid_credentials'}, 401);
+  }
+
+  // Password accepted, but an enrolled account still needs its second factor.
+  // No session is created/cleared here: the short-lived challenge is redeemed
+  // by POST /api/auth/2fa/verify, which starts the session and clears failures.
+  if (isTwoFactorEnabled(account.id)) {
+    const challenge = createLoginChallenge(account.id);
+    return c.json({twoFactorRequired: true, challenge: challenge.challenge});
   }
 
   clearLoginFailures(ip);

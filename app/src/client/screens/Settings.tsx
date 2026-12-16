@@ -16,6 +16,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Download,
   Globe,
   KeyRound,
   KeySquare,
@@ -26,6 +27,8 @@ import {
   Palette,
   PenLine,
   RotateCw,
+  ShieldCheck,
+  ShieldOff,
   SlidersHorizontal,
   Trash2,
   Upload,
@@ -33,6 +36,7 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react';
+import * as QRCode from 'qrcode';
 import {navigate} from '../router';
 import '../settings-extra.css';
 import {
@@ -51,15 +55,20 @@ import {
 import {
   changeAccountPassword,
   createAppPassword,
+  disableTwoFactor,
+  enableTwoFactor,
   fetchAccountList,
   fetchCalendarSettings,
   fetchSendStatus,
   fetchSessionAccount,
   fetchSenderIdentity,
+  fetchTwoFactorStatus,
   listAppPasswords,
   notifyIdentityChanged,
+  regenerateRecoveryCodes,
   revokeAppPassword,
   saveSenderIdentity,
+  setupTwoFactor,
   signOut,
   type AccountSummary,
   type AppPasswordSummary,
@@ -69,6 +78,8 @@ import {
   type SenderIdentityUpdate,
   type SendStatus,
   type SessionAccount,
+  type TwoFactorSetup,
+  type TwoFactorStatus,
 } from '../settings-api';
 
 /**
@@ -92,6 +103,7 @@ type SettingsViewId =
   | 'appearance'
   | 'signature'
   | 'password'
+  | 'two-factor'
   | 'app-passwords'
   | 'agent-tokens'
   | 'advanced';
@@ -152,6 +164,13 @@ const SETTINGS_VIEWS: ReadonlyArray<SettingsViewDef> = [
     note: 'At least 8 characters.',
   },
   {
+    id: 'two-factor',
+    label: 'Two-factor',
+    icon: ShieldCheck,
+    title: 'Two-factor authentication',
+    note: 'TOTP codes + single-use recovery codes for sign-in.',
+  },
+  {
     id: 'app-passwords',
     label: 'App passwords',
     icon: KeySquare,
@@ -191,6 +210,11 @@ const SETTINGS_VIEW_ALIASES: Record<string, SettingsViewId> = {
   security: 'password',
   'change-password': 'password',
   password: 'password',
+  '2fa': 'two-factor',
+  totp: 'two-factor',
+  mfa: 'two-factor',
+  twofactor: 'two-factor',
+  'two-factor-authentication': 'two-factor',
   admin: 'advanced',
   delivery: 'advanced',
   shortcuts: 'advanced',
@@ -206,6 +230,10 @@ const SETTINGS_HASH_VIEWS: Record<string, SettingsViewId> = {
   identity: 'signature',
   password: 'password',
   'change-password': 'password',
+  'two-factor': 'two-factor',
+  '2fa': 'two-factor',
+  totp: 'two-factor',
+  mfa: 'two-factor',
   'app-passwords': 'app-passwords',
   'agent-access': 'agent-tokens',
   'agent-tokens': 'agent-tokens',
@@ -666,6 +694,26 @@ export function SettingsScreen({
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordNotice, setPasswordNotice] = useState<Notice | null>(null);
 
+  // Two-factor authentication (TOTP + recovery codes).
+  const [twoFactorStatus, setTwoFactorStatus] = useState<TwoFactorStatus | null>(null);
+  const [twoFactorLoadError, setTwoFactorLoadError] = useState<string | null>(null);
+  const [twoFactorPassword, setTwoFactorPassword] = useState('');
+  const [twoFactorCode, setTwoFactorCode] = useState('');
+  const [twoFactorSetup, setTwoFactorSetup] = useState<TwoFactorSetup | null>(null);
+  const [twoFactorQr, setTwoFactorQr] = useState<string | null>(null);
+  const [twoFactorQrError, setTwoFactorQrError] = useState(false);
+  /** Plaintext recovery codes currently on screen: from setup or a regeneration. */
+  const [twoFactorCodes, setTwoFactorCodes] = useState<{
+    kind: 'setup' | 'regenerated';
+    codes: string[];
+  } | null>(null);
+  const [twoFactorErrors, setTwoFactorErrors] = useState<{password?: string; code?: string}>({});
+  const [twoFactorBusy, setTwoFactorBusy] = useState<
+    null | 'setup' | 'enable' | 'disable' | 'regenerate'
+  >(null);
+  const [twoFactorNotice, setTwoFactorNotice] = useState<Notice | null>(null);
+  const [twoFactorCopied, setTwoFactorCopied] = useState<'secret' | 'codes' | null>(null);
+
   // App passwords.
   const [appLabel, setAppLabel] = useState('Apple Mail');
   const [appProtocols, setAppProtocols] = useState({imap: true, smtp: true});
@@ -693,7 +741,7 @@ export function SettingsScreen({
 
   const load = useCallback(async () => {
     setLoadError(null);
-    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity, appearanceState, mailPrefs] = await Promise.all([
+    const [session, list, calendarSettings, sendStatus, passwords, tokens, senderIdentity, appearanceState, mailPrefs, twoFactor] = await Promise.all([
       fetchSessionAccount(),
       fetchAccountList(),
       fetchCalendarSettings(),
@@ -703,6 +751,7 @@ export function SettingsScreen({
       fetchSenderIdentity(),
       fetchAppearance(),
       fetchMailLayoutSettings(),
+      fetchTwoFactorStatus(),
     ]);
 
     if (!session.ok) {
@@ -774,6 +823,14 @@ export function SettingsScreen({
       setMailLayoutDraft('gmail');
       setMailLayoutAvailable(false);
     }
+    if (twoFactor.ok) {
+      setTwoFactorStatus(twoFactor.data);
+      setTwoFactorLoadError(null);
+    } else {
+      // The endpoint may not exist on an older server yet: keep the view usable
+      // (status unknown) and show the failure inline in the section.
+      setTwoFactorLoadError(twoFactor.message);
+    }
     // `appearance` is only read to keep an existing state on a failed refresh;
     // excluding it keeps `load` stable for the mount effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -813,6 +870,50 @@ export function SettingsScreen({
   // Each view starts at the top of the settings pane.
   useEffect(() => {
     if (rootRef.current) rootRef.current.scrollTop = 0;
+  }, [activeView]);
+
+  // Build the QR image from the pending otpauth URI. A failure leaves the
+  // manual secret + otpauth link visible, so setup never depends on the canvas.
+  useEffect(() => {
+    if (!twoFactorSetup) {
+      setTwoFactorQr(null);
+      setTwoFactorQrError(false);
+      return;
+    }
+    let cancelled = false;
+    setTwoFactorQr(null);
+    setTwoFactorQrError(false);
+    QRCode.toDataURL(twoFactorSetup.otpauthUri, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 220,
+    })
+      .then(url => {
+        if (!cancelled) setTwoFactorQr(url);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTwoFactorQr(null);
+          setTwoFactorQrError(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [twoFactorSetup]);
+
+  // Plaintext recovery codes, the pending secret and the password field belong
+  // to the Two-factor view only: clear them when navigating away.
+  useEffect(() => {
+    if (activeView === 'two-factor') return;
+    setTwoFactorPassword('');
+    setTwoFactorCode('');
+    setTwoFactorSetup(null);
+    setTwoFactorQr(null);
+    setTwoFactorCodes(null);
+    setTwoFactorErrors({});
+    setTwoFactorNotice(null);
+    setTwoFactorCopied(null);
   }, [activeView]);
 
   const sessionAccount = accounts?.sessionAccount
@@ -1071,6 +1172,243 @@ export function SettingsScreen({
   }
 
   // -------------------------------------------------------------------------
+  // Two-factor authentication (TOTP + recovery codes)
+  // -------------------------------------------------------------------------
+
+  async function refreshTwoFactorStatus(): Promise<void> {
+    const result = await fetchTwoFactorStatus();
+    if (result.ok) {
+      setTwoFactorStatus(result.data);
+      setTwoFactorLoadError(null);
+    } else {
+      setTwoFactorLoadError(result.message);
+    }
+  }
+
+  async function copyTwoFactorText(text: string, what: 'secret' | 'codes'): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+      setTwoFactorCopied(what);
+      window.setTimeout(() => {
+        setTwoFactorCopied(current => (current === what ? null : current));
+      }, 2000);
+    } catch {
+      setTwoFactorNotice({
+        tone: 'warn',
+        text: 'Could not copy automatically. Select the text and copy it manually.',
+      });
+    }
+  }
+
+  function downloadRecoveryCodes(codes: string[]): void {
+    try {
+      const lines = [
+        'DinoMail recovery codes',
+        me?.email ? `Account: ${me.email}` : null,
+        '',
+        ...codes,
+        '',
+        'Each code works once. Store them somewhere safe; they are not shown again.',
+        '',
+      ].filter((line): line is string => line !== null);
+      const url = URL.createObjectURL(new Blob([lines.join('\n')], {type: 'text/plain;charset=utf-8'}));
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'dinomail-recovery-codes.txt';
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setTwoFactorNotice({
+        tone: 'warn',
+        text: 'Could not prepare the download. Use Copy codes instead.',
+      });
+    }
+  }
+
+  function handleTwoFactorError(
+    error: string,
+    message: string,
+    options?: {password?: boolean; code?: string},
+  ): void {
+    if (error === 'invalid_password') {
+      setTwoFactorErrors({password: 'The current password is incorrect.'});
+      return;
+    }
+    if (error === 'invalid_code') {
+      setTwoFactorErrors({
+        code:
+          options?.code ??
+          'That code is not valid. Check your authenticator app or use an unused recovery code.',
+      });
+      return;
+    }
+    if (error === 'already_enabled' || error === 'not_enabled' || error === 'setup_required') {
+      setTwoFactorNotice({tone: 'warn', text: message});
+      // The on-screen pending setup is stale (e.g. enabled in another tab, or
+      // already cleared): drop the secret/codes and re-read the real status.
+      setTwoFactorSetup(null);
+      setTwoFactorCodes(null);
+      setTwoFactorQr(null);
+      void refreshTwoFactorStatus();
+      return;
+    }
+    setTwoFactorNotice({tone: 'error', text: message});
+  }
+
+  /** Step 1: prove the current password and get a pending secret + codes. */
+  async function startTwoFactorSetup(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (twoFactorBusy) return;
+    setTwoFactorNotice(null);
+    if (twoFactorPassword.length === 0) {
+      setTwoFactorErrors({password: 'Enter your current password.'});
+      return;
+    }
+    setTwoFactorErrors({});
+    setTwoFactorBusy('setup');
+    const result = await setupTwoFactor(twoFactorPassword);
+    setTwoFactorBusy(null);
+    if (!result.ok) {
+      handleTwoFactorError(result.error, result.message);
+      return;
+    }
+    // Nothing is armed yet: the secret/codes are pending until a valid code is
+    // entered in step 3. Re-running setup replaces the previous pending pair.
+    setTwoFactorSetup(result.data);
+    setTwoFactorCodes({kind: 'setup', codes: result.data.recoveryCodes});
+    setTwoFactorCode('');
+    setTwoFactorQr(null);
+    setTwoFactorQrError(false);
+    setTwoFactorPassword('');
+    setTwoFactorCopied(null);
+    void refreshTwoFactorStatus();
+  }
+
+  /** Step 3: confirm the pending secret with a TOTP code from the app. */
+  async function confirmTwoFactor(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (twoFactorBusy || !twoFactorSetup) return;
+    setTwoFactorNotice(null);
+    const code = twoFactorCode.trim();
+    if (code.length === 0) {
+      setTwoFactorErrors({code: 'Enter the 6-digit code from your authenticator app.'});
+      return;
+    }
+    setTwoFactorErrors({});
+    setTwoFactorBusy('enable');
+    const result = await enableTwoFactor(code);
+    setTwoFactorBusy(null);
+    if (!result.ok) {
+      handleTwoFactorError(result.error, result.message, {
+        code: 'That code is not valid. Check your authenticator app and try again.',
+      });
+      return;
+    }
+    setTwoFactorSetup(null);
+    setTwoFactorCodes(null);
+    setTwoFactorQr(null);
+    setTwoFactorCode('');
+    setTwoFactorPassword('');
+    await refreshTwoFactorStatus();
+    setTwoFactorNotice({
+      tone: 'ok',
+      text: 'Two-factor authentication is enabled. Recovery codes are not shown again — generate a new set here with your password and a code if you lose them.',
+    });
+  }
+
+  /** Abandons the on-screen setup; nothing was armed (a pending row is overwritten next time). */
+  function cancelTwoFactorSetup(): void {
+    if (twoFactorBusy) return;
+    setTwoFactorSetup(null);
+    setTwoFactorCodes(null);
+    setTwoFactorQr(null);
+    setTwoFactorCode('');
+    setTwoFactorPassword('');
+    setTwoFactorErrors({});
+    setTwoFactorNotice({
+      tone: 'warn',
+      text: 'Setup cancelled. Nothing is armed; start again to get a fresh secret and recovery codes.',
+    });
+    void refreshTwoFactorStatus();
+  }
+
+  /** Enabled account: password + TOTP/recovery code removes the enrolment. */
+  async function submitDisableTwoFactor(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    if (twoFactorBusy) return;
+    setTwoFactorNotice(null);
+    const errors: {password?: string; code?: string} = {};
+    if (twoFactorPassword.length === 0) errors.password = 'Enter your current password.';
+    if (twoFactorCode.trim().length === 0) {
+      errors.code = 'Enter a current authenticator code or an unused recovery code.';
+    }
+    if (Object.keys(errors).length > 0) {
+      setTwoFactorErrors(errors);
+      return;
+    }
+    setTwoFactorErrors({});
+    setTwoFactorBusy('disable');
+    const result = await disableTwoFactor(twoFactorPassword, twoFactorCode.trim());
+    setTwoFactorBusy(null);
+    if (!result.ok) {
+      handleTwoFactorError(result.error, result.message);
+      if (result.error === 'not_enabled') {
+        setTwoFactorPassword('');
+        setTwoFactorCode('');
+        setTwoFactorSetup(null);
+        setTwoFactorCodes(null);
+        setTwoFactorQr(null);
+      }
+      return;
+    }
+    setTwoFactorPassword('');
+    setTwoFactorCode('');
+    setTwoFactorSetup(null);
+    setTwoFactorCodes(null);
+    setTwoFactorQr(null);
+    setTwoFactorCopied(null);
+    await refreshTwoFactorStatus();
+    setTwoFactorNotice({
+      tone: 'ok',
+      text: 'Two-factor authentication is disabled. Every other browser session was signed out; this browser stays signed in. Your password and app passwords are unchanged.',
+    });
+  }
+
+  /** Enabled account: replace the 10 recovery codes (password + code). */
+  async function submitRegenerateRecoveryCodes(): Promise<void> {
+    if (twoFactorBusy) return;
+    setTwoFactorNotice(null);
+    const errors: {password?: string; code?: string} = {};
+    if (twoFactorPassword.length === 0) errors.password = 'Enter your current password.';
+    if (twoFactorCode.trim().length === 0) {
+      errors.code = 'Enter a current authenticator code or an unused recovery code.';
+    }
+    if (Object.keys(errors).length > 0) {
+      setTwoFactorErrors(errors);
+      return;
+    }
+    setTwoFactorErrors({});
+    setTwoFactorBusy('regenerate');
+    const result = await regenerateRecoveryCodes(twoFactorPassword, twoFactorCode.trim());
+    setTwoFactorBusy(null);
+    if (!result.ok) {
+      handleTwoFactorError(result.error, result.message);
+      return;
+    }
+    setTwoFactorCodes({kind: 'regenerated', codes: result.data.recoveryCodes});
+    setTwoFactorPassword('');
+    setTwoFactorCode('');
+    setTwoFactorCopied(null);
+    await refreshTwoFactorStatus();
+    setTwoFactorNotice({
+      tone: 'ok',
+      text: 'New recovery codes generated. The previous codes no longer work; save the new ones now.',
+    });
+  }
+
+  // -------------------------------------------------------------------------
   // Sender identity & signature
   // -------------------------------------------------------------------------
 
@@ -1245,6 +1583,62 @@ export function SettingsScreen({
       return;
     }
     window.location.assign('/');
+  }
+
+  /**
+   * Plaintext recovery-code block shared by the setup flow and a regeneration:
+   * copy/download are the only ways to keep the codes, since only salted hashes
+   * are stored server-side.
+   */
+  function renderRecoveryCodes(kind: 'setup' | 'regenerated') {
+    const codes = twoFactorCodes?.codes ?? [];
+    return (
+      <div
+        className="settings-2fa-step"
+        data-two-factor-codes-panel
+        data-two-factor-codes-kind={kind}>
+        <h3>{kind === 'setup' ? '2. Save your recovery codes' : 'New recovery codes'}</h3>
+        <p>
+          Each code works <b>once</b> and is the way back in if you lose your authenticator.
+          They are shown only now — the server keeps just salted hashes. Copy or download them
+          before continuing.
+        </p>
+        <div
+          className="settings-recovery-codes"
+          data-two-factor-codes
+          data-two-factor-codes-kind={kind}>
+          {codes.map(code => (
+            <code key={code} className="settings-recovery-code">
+              {code}
+            </code>
+          ))}
+        </div>
+        <div className="settings-actions-row">
+          <button
+            type="button"
+            className="btn secondary sm"
+            data-two-factor-copy-codes
+            disabled={codes.length === 0}
+            onClick={() => void copyTwoFactorText(codes.join('\n'), 'codes')}>
+            {twoFactorCopied === 'codes' ? (
+              <Check size={14} strokeWidth={1.7} aria-hidden />
+            ) : (
+              <Copy size={14} strokeWidth={1.7} aria-hidden />
+            )}
+            {twoFactorCopied === 'codes' ? 'Copied' : 'Copy codes'}
+          </button>
+          <button
+            type="button"
+            className="btn secondary sm"
+            data-two-factor-download-codes
+            disabled={codes.length === 0}
+            onClick={() => downloadRecoveryCodes(codes)}>
+            <Download size={14} strokeWidth={1.7} aria-hidden />
+            Download .txt
+          </button>
+        </div>
+      </div>
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -1627,6 +2021,30 @@ export function SettingsScreen({
                 </span>
                 <span className="settings-linkcard-desc">
                   Update your password; every other browser session is signed out.
+                </span>
+              </span>
+              <ChevronRight
+                size={15}
+                strokeWidth={1.7}
+                aria-hidden="true"
+                className="settings-linkcard-arrow"
+              />
+            </a>
+            <a
+              className="settings-linkcard"
+              data-settings-link="two-factor"
+              href={settingsViewHref('two-factor')}
+              onClick={event => onViewLinkClick(event, 'two-factor')}>
+              <span className="settings-linkcard-icon" aria-hidden="true">
+                <ShieldCheck size={16} strokeWidth={1.7} />
+              </span>
+              <span className="settings-linkcard-body">
+                <span className="settings-linkcard-title">
+                  Two-factor authentication
+                  <span className="badge info">security</span>
+                </span>
+                <span className="settings-linkcard-desc">
+                  A 6-digit authenticator code at sign-in, plus single-use recovery codes.
                 </span>
               </span>
               <ChevronRight
@@ -2332,6 +2750,359 @@ export function SettingsScreen({
           </div>
         </section>
         </>
+        ) : null}
+
+        {/* ------------------------------------------------------------- */}
+        {/* Two-factor authentication (TOTP + recovery codes)              */}
+        {/* ------------------------------------------------------------- */}
+        {activeView === 'two-factor' ? (
+        <section
+          id="two-factor"
+          data-section="two-factor"
+          data-two-factor-section
+          className="settings-view"
+          style={SECTION}>
+          <SectionHead
+            title="Two-factor authentication"
+            note="TOTP codes + single-use recovery codes for sign-in."
+          />
+          <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
+            Add a second step to sign-in: a 6-digit code from an authenticator app (Google
+            Authenticator, 1Password, Apple Passwords…) or one of ten single-use recovery codes.
+            <b style={{color: 'var(--ink2)'}}> App passwords for IMAP/SMTP are not covered by 2FA</b>{' '}
+            — they are a separate credential; revoke them below if a device is lost.
+          </div>
+
+          {twoFactorLoadError ? (
+            <div className="settings-inline-hint" data-two-factor-load-error>
+              Could not load the two-factor status: {twoFactorLoadError}{' '}
+              <button
+                className="btn secondary sm"
+                type="button"
+                data-two-factor-retry
+                onClick={() => void refreshTwoFactorStatus()}>
+                Retry
+              </button>
+            </div>
+          ) : null}
+          {twoFactorStatus === null && !twoFactorLoadError ? (
+            <div className="settings-inline-hint" data-two-factor-loading>
+              Loading two-factor status…
+            </div>
+          ) : null}
+
+          {twoFactorStatus ? (
+            <div
+              className="settings-saved-line"
+              data-two-factor-status={
+                twoFactorStatus.enabled ? 'enabled' : twoFactorStatus.pending ? 'pending' : 'disabled'
+              }
+              data-two-factor-enabled={twoFactorStatus.enabled ? 'true' : 'false'}
+              data-two-factor-recovery-count={twoFactorStatus.recoveryCodesRemaining}>
+              <b>Status:</b>{' '}
+              <span
+                className={`badge ${
+                  twoFactorStatus.enabled ? 'ok' : twoFactorStatus.pending ? 'warn' : ''
+                }`}
+                data-two-factor-state>
+                {twoFactorStatus.enabled
+                  ? 'enabled'
+                  : twoFactorStatus.pending
+                    ? 'setup not finished'
+                    : 'disabled'}
+              </span>
+              {twoFactorStatus.enabled ? (
+                <>
+                  {' '}
+                  · {twoFactorStatus.recoveryCodesRemaining} recovery{' '}
+                  {twoFactorStatus.recoveryCodesRemaining === 1 ? 'code' : 'codes'} left
+                  {twoFactorStatus.confirmedAt
+                    ? ` · enabled ${fmtDateTime(twoFactorStatus.confirmedAt)}`
+                    : ''}
+                </>
+              ) : twoFactorStatus.pending ? (
+                <> · a setup was started but not confirmed — nothing is armed yet</>
+              ) : (
+                <> · sign-in currently uses only your password</>
+              )}
+            </div>
+          ) : null}
+
+          {twoFactorNotice ? (
+            <div
+              className="settings-inline-hint"
+              data-two-factor-notice
+              data-tone={twoFactorNotice.tone}
+              role={twoFactorNotice.tone === 'error' ? 'alert' : 'status'}>
+              <span
+                className={noticeBadge(twoFactorNotice.tone).className}
+                style={noticeBadgeStyle(twoFactorNotice.tone)}>
+                {noticeBadge(twoFactorNotice.tone).label}
+              </span>{' '}
+              <span style={{color: 'var(--ink2)'}}>{twoFactorNotice.text}</span>
+            </div>
+          ) : null}
+
+          {/* ---- Enabled: disable + regenerate recovery codes ------------- */}
+          {twoFactorStatus === null ? null : twoFactorStatus.enabled ? (
+            <>
+              <form
+                className="settings-2fa-form"
+                data-two-factor-disable-form
+                onSubmit={event => void submitDisableTwoFactor(event)}
+                noValidate>
+                <label>
+                  <span style={LABEL}>Current password</span>
+                  <input
+                    id="mm-2fa-password"
+                    data-two-factor-password
+                    type="password"
+                    autoComplete="current-password"
+                    style={FIELD}
+                    value={twoFactorPassword}
+                    onChange={event => {
+                      setTwoFactorPassword(event.target.value);
+                      setTwoFactorErrors(errors => ({...errors, password: undefined}));
+                    }}
+                  />
+                  {twoFactorErrors.password ? (
+                    <div style={FIELD_ERROR} data-two-factor-error="password">
+                      {twoFactorErrors.password}
+                    </div>
+                  ) : null}
+                </label>
+                <label>
+                  <span style={LABEL}>Authenticator code or recovery code</span>
+                  <input
+                    id="mm-2fa-code"
+                    data-two-factor-code
+                    type="text"
+                    inputMode="text"
+                    autoComplete="one-time-code"
+                    placeholder="123456 sau XXXXX-XXXXX"
+                    style={FIELD}
+                    value={twoFactorCode}
+                    onChange={event => {
+                      setTwoFactorCode(event.target.value);
+                      setTwoFactorErrors(errors => ({...errors, code: undefined}));
+                    }}
+                  />
+                  {twoFactorErrors.code ? (
+                    <div style={FIELD_ERROR} data-two-factor-error="code">
+                      {twoFactorErrors.code}
+                    </div>
+                  ) : null}
+                </label>
+                <div className="settings-form-actions" style={{gridColumn: '1 / -1'}}>
+                  <button
+                    className="btn primary sm"
+                    type="submit"
+                    id="mm-2fa-disable"
+                    data-two-factor-disable
+                    disabled={twoFactorBusy !== null}>
+                    <ShieldOff size={14} strokeWidth={1.7} aria-hidden />
+                    {twoFactorBusy === 'disable' ? 'Disabling…' : 'Disable 2FA'}
+                  </button>
+                  <button
+                    className="btn secondary sm"
+                    type="button"
+                    id="mm-2fa-regenerate"
+                    data-two-factor-regenerate
+                    disabled={twoFactorBusy !== null}
+                    onClick={() => void submitRegenerateRecoveryCodes()}>
+                    <RotateCw size={14} strokeWidth={1.7} aria-hidden />
+                    {twoFactorBusy === 'regenerate'
+                      ? 'Generating…'
+                      : 'Generate new recovery codes'}
+                  </button>
+                  <span style={NOTE}>
+                    {twoFactorStatus.recoveryCodesRemaining <= 2
+                      ? 'Running low on recovery codes — generate a new set.'
+                      : 'Generating new codes invalidates the old set immediately.'}
+                  </span>
+                </div>
+              </form>
+              <div className="settings-inline-hint">
+                Disabling signs out every other browser session; this browser stays signed in with
+                a fresh session. Your password and app passwords stay as they are. Lost your
+                device? An owner or admin can use <b>Admin → Accounts → Reset 2FA</b>, and you can
+                still sign in with an unused recovery code.
+              </div>
+              {twoFactorCodes?.kind === 'regenerated' ? renderRecoveryCodes('regenerated') : null}
+            </>
+          ) : (
+            <>
+              {/* ---- Disabled (or pending): start setup ------------------- */}
+              {twoFactorStatus?.pending && !twoFactorSetup ? (
+                <div className="settings-inline-hint" data-two-factor-pending-hint>
+                  A setup was started earlier but never confirmed. Starting again replaces the
+                  pending secret and recovery codes with a fresh pair; nothing is armed until you
+                  enter a valid code.
+                </div>
+              ) : null}
+
+              {!twoFactorSetup ? (
+                <form
+                  className="settings-2fa-form"
+                  data-two-factor-setup-form
+                  onSubmit={event => void startTwoFactorSetup(event)}
+                  noValidate>
+                  <label>
+                    <span style={LABEL}>Current password</span>
+                    <input
+                      id="mm-2fa-setup-password"
+                      data-two-factor-password
+                      type="password"
+                      autoComplete="current-password"
+                      style={FIELD}
+                      value={twoFactorPassword}
+                      onChange={event => {
+                        setTwoFactorPassword(event.target.value);
+                        setTwoFactorErrors(errors => ({...errors, password: undefined}));
+                      }}
+                    />
+                    {twoFactorErrors.password ? (
+                      <div style={FIELD_ERROR} data-two-factor-error="password">
+                        {twoFactorErrors.password}
+                      </div>
+                    ) : null}
+                  </label>
+                  <div className="settings-form-actions">
+                    <button
+                      className="btn primary sm"
+                      type="submit"
+                      id="mm-2fa-setup"
+                      data-two-factor-setup
+                      disabled={twoFactorBusy !== null}>
+                      <ShieldCheck size={14} strokeWidth={1.7} aria-hidden />
+                      {twoFactorBusy === 'setup' ? 'Preparing…' : 'Set up 2FA'}
+                    </button>
+                    <span style={NOTE}>
+                      Your current password is required (owner/admin included); nothing is armed
+                      until you confirm a code.
+                    </span>
+                  </div>
+                </form>
+              ) : (
+                <div className="settings-2fa-setup" data-two-factor-setup-panel>
+                  <div className="settings-2fa-step">
+                    <h3>1. Scan the QR code</h3>
+                    <p>
+                      Use an authenticator app, or enter the setup key manually. The code is valid
+                      for 30 seconds and the server tolerates one step of clock skew.
+                    </p>
+                    <div className="settings-2fa-qr-row">
+                      {twoFactorQr ? (
+                        <img
+                          className="settings-2fa-qr"
+                          data-two-factor-qr
+                          src={twoFactorQr}
+                          width={200}
+                          height={200}
+                          alt="QR code for DinoMail two-factor setup"
+                        />
+                      ) : (
+                        <div
+                          className="settings-2fa-qr settings-2fa-qr-pending"
+                          data-two-factor-qr-fallback>
+                          {twoFactorQrError
+                            ? 'Could not draw the QR code here — use the setup key or the otpauth link below.'
+                            : 'Generating QR code…'}
+                        </div>
+                      )}
+                      <div className="settings-2fa-manual">
+                        <span style={LABEL}>Setup key (manual entry)</span>
+                        <div className="settings-2fa-secret">
+                          <code data-two-factor-secret>{twoFactorSetup.secret}</code>
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            data-two-factor-copy-secret
+                            onClick={() =>
+                              void copyTwoFactorText(twoFactorSetup.secret, 'secret')
+                            }>
+                            {twoFactorCopied === 'secret' ? (
+                              <Check size={13} strokeWidth={1.7} aria-hidden />
+                            ) : (
+                              <Copy size={13} strokeWidth={1.7} aria-hidden />
+                            )}
+                            {twoFactorCopied === 'secret' ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                        <a
+                          className="settings-2fa-uri"
+                          data-two-factor-uri
+                          href={twoFactorSetup.otpauthUri}>
+                          Open in authenticator app (otpauth link)
+                        </a>
+                        <span style={NOTE}>
+                          DinoMail · 6 digits · 30 seconds · SHA-1
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {renderRecoveryCodes('setup')}
+
+                  <form
+                    className="settings-2fa-step"
+                    data-two-factor-enable-form
+                    onSubmit={event => void confirmTwoFactor(event)}
+                    noValidate>
+                    <h3>3. Confirm with a code</h3>
+                    <p>
+                      Enter the current 6-digit code from the app to arm the enrolment. Until this
+                      succeeds, sign-in still uses only your password. Codes are single-use: if a
+                      login right after enabling is rejected, wait for the next 30-second code.
+                    </p>
+                    <label>
+                      <span style={LABEL}>6-digit code from the app</span>
+                      <input
+                        id="mm-2fa-enable-code"
+                        data-two-factor-enable-code
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        placeholder="123456"
+                        maxLength={6}
+                        style={FIELD}
+                        value={twoFactorCode}
+                        onChange={event => {
+                          setTwoFactorCode(event.target.value);
+                          setTwoFactorErrors(errors => ({...errors, code: undefined}));
+                        }}
+                      />
+                      {twoFactorErrors.code ? (
+                        <div style={FIELD_ERROR} data-two-factor-error="code">
+                          {twoFactorErrors.code}
+                        </div>
+                      ) : null}
+                    </label>
+                    <div className="settings-form-actions">
+                      <button
+                        className="btn primary sm"
+                        type="submit"
+                        id="mm-2fa-enable"
+                        data-two-factor-enable
+                        disabled={twoFactorBusy !== null}>
+                        <ShieldCheck size={14} strokeWidth={1.7} aria-hidden />
+                        {twoFactorBusy === 'enable' ? 'Enabling…' : 'Enable 2FA'}
+                      </button>
+                      <button
+                        className="btn ghost sm"
+                        type="button"
+                        data-two-factor-cancel
+                        disabled={twoFactorBusy !== null}
+                        onClick={cancelTwoFactorSetup}>
+                        Cancel setup
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </>
+          )}
+        </section>
         ) : null}
 
         {/* ------------------------------------------------------------- */}

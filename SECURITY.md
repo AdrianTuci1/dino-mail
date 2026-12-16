@@ -39,6 +39,20 @@ Infrastructure (production `controlpanel`):
   from the internet.
 - **fail2ban** (`sshd` jail: 5 failures / 10 min → 1 h ban, systemd backend).
   The host had seen ~134k failed SSH attempts in a week before this.
+- **Monitoring** (`deploy/controlpanel/healthcheck.sh`, installed as
+  `/usr/local/bin/morrow-healthcheck.sh`, cron every 10 min): checks the HTTPS
+  health endpoint, app/Caddy replicas, IMAP 993 + submission 465 TLS, backup
+  freshness (26 h), certificate expiry (14 days), disk (90 %), UFW and fail2ban;
+  emails `hello@staticlabs.ro` through Resend on a new/ongoing failure (deduped,
+  re-alert every 6 h) and on recovery. It runs on the host, so a host-level
+  outage still needs an external uptime check.
+- **OS maintenance (2026-12-16)**: 74 pending packages upgraded (kernel
+  6.8.0-155, Docker/containerd 29.10.2/2.4.3, OpenSSL/libc etc.), host rebooted;
+  `pending=0`, `reboot-required` clear. The reboot rolled Swarm services; the
+  few non-Morrow stacks that exited were force-restarted and verified 1/1.
+- **Certificate renewal**: `/usr/local/bin/morrow-cert-renew.sh` (cron 04:17)
+  restarts app + Caddy only when `fullchain.pem` actually changes; the previous
+  unconditional restart caused a brief daily 502 window.
 - **Container capabilities**: `app` and `caddy` run with `cap_drop: [ALL]`,
   `cap_add: [NET_BIND_SERVICE]` and `NoNewPrivileges=true`. Docker Swarm ignores
   compose `security_opt`, so the repo ships
@@ -67,8 +81,10 @@ Infrastructure (production `controlpanel`):
   DMARC `p=quarantine; pct=100; rua=mailto:hello@staticlabs.ro; adkim=r;
   aspf=r`, TLS-RPT `_smtp._tls` to `hello@staticlabs.ro`. Resend DKIM
   (`resend._domainkey`) and `send.staticlabs.ro` SPF were already in place.
-  MTA-STS and CAA were intentionally not added yet (MTA-STS needs a policy
-  host/cert; CAA must cover every CA used by other `staticlabs.ro` services).
+  CAA was added for `mail.staticlabs.ro` only (issue + issuewild
+  `letsencrypt.org`, `iodef mailto:hello@staticlabs.ro`); the apex/other
+  subdomains are untouched so other services' CAs are not constrained. MTA-STS
+  is still not configured (needs a policy host/cert).
 
 Application (see commits around 2026-12-16):
 
@@ -79,6 +95,15 @@ Application (see commits around 2026-12-16):
   are owner-only. Self-service password changes require the current password.
 - Any password set/reset/invite redemption revokes the account's app passwords
   and agent tokens.
+- **Two-factor authentication** (TOTP RFC 6238 + 10 single-use recovery codes)
+  is available per account from Settings → Two-factor. Login is a two-step
+  challenge (no session until the TOTP/recovery code verifies; codes are
+  replay-protected and rate-limited through the login limiter); admin password
+  sets and reset/invite redemption never bypass it. Admin → Accounts → Reset 2FA
+  (owner-protected; self-reset refused) is the lost-device path, revoking the
+  target's sessions while keeping password/app passwords. TOTP secrets live in
+  the SQLite store — protect backups; IMAP/SMTP app passwords and agent tokens
+  are not gated by 2FA and should be revoked separately on device loss.
 - State-changing API requests with auth cookies are checked against `Origin` /
   `Sec-Fetch-Site`; JSON mutations require `application/json` (blocks
   same-site/text-plain CSRF). Body limits and login/booking/IMAP/SMTP auth
@@ -96,10 +121,14 @@ Application (see commits around 2026-12-16):
 
 ## Open risks / recommended next steps
 
-1. **No second factor** (TOTP/WebAuthn) and no step-up re-authentication for
-   backup/restore/token creation. Sessions last 30 days without idle timeout or
-   a session-management UI. This is the largest remaining application risk for
-   an account that controls mail, domains and forms.
+1. **No WebAuthn/passkeys and no step-up re-authentication** for
+   backup/restore/token creation. TOTP + recovery codes now cover app sign-in,
+   but IMAP/SMTP app passwords and agent bearer tokens are not gated by 2FA, the
+   TOTP secret is stored in the SQLite DB, and a sole owner who loses both
+   authenticator and recovery codes needs the documented DB break-glass.
+   Sessions last 30 days without idle timeout or a session-management UI — still
+   the largest remaining application risk for an account controlling mail,
+   domains and forms.
 2. **Inbound mail is not SPF/DKIM/DMARC-verified** by DinoMail itself. A direct
    SMTP sender can forge an internal `From` (and, if a form token is known, the
    `X-DinoMail-Form*` headers), which is a phishing/mislabeling vector. Add an
@@ -116,8 +145,9 @@ Application (see commits around 2026-12-16):
    only rootfs + tmpfs, and resource limits; keep secrets in files read directly
    rather than exported into `/proc/1/environ`.
 5. **Email DNS**: consider MTA-STS (needs `mta-sts.staticlabs.ro` policy +
-   cert), CAA (after auditing every CA used on the zone), and moving DMARC to
-   `p=reject` after monitoring reports.
+   cert) and moving DMARC from `p=quarantine` to `p=reject` after monitoring
+   reports (reports already arrive at `hello@staticlabs.ro`). CAA for the mail
+   host is in place; review before adding CAA on the apex/other subdomains.
 6. **No audit log** of admin actions (mailbox changes, resets, backup/restore,
    token minting) despite older docs mentioning one; add an append-only table
    and view.
@@ -125,17 +155,20 @@ Application (see commits around 2026-12-16):
    avatars send MD5/domain to Gravatar/DuckDuckGo. Add "block remote images"
    default + a proxy opt-in; disclose subprocessors.
 8. **Dependency/OS hygiene**: no CI/Dependabot; pin images by digest and add
-   `pnpm audit --prod` + tests to CI. Keep the host patched (unattended-upgrades
-   is active; reboot for kernel updates). An independent penetration test is
-   recommended before onboarding third-party mailboxes.
+   `pnpm audit --prod` + tests to CI. The host was patched and rebooted on
+   2026-12-16; keep applying kernel/security updates in a maintenance window and
+   keep external monitoring on. An independent penetration test is recommended
+   before onboarding third-party mailboxes.
 9. **Backup key escrow and offsite copy** are manual; no restore drill has been
    scheduled. Rehearse restore quarterly (see deploy README).
 
 ## Handling a suspected compromise
 
-1. Rotate the affected account password (this revokes sessions, app passwords
-   and agent tokens for that account); revoke any remaining app passwords/agent
-   tokens from Settings.
+1. Rotate the affected account password (this revokes other sessions, app
+   passwords and agent tokens for that account); revoke any remaining app
+   passwords/agent tokens from Settings. If 2FA may be compromised, reset it via
+   Admin → Accounts → Reset 2FA (or Settings → Two-factor) and re-enrol with a
+   new authenticator; review recovery codes.
 2. If the host may be involved: disable the stack's public ports / UFW, rotate
    `morrow_session_secret`, `morrow_resend_api_key`,
    `morrow_cloudflare_api_token`, the TLS cert/key and `/etc/morrow/backup.key`

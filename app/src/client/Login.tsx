@@ -22,8 +22,10 @@ import {useState, type FormEvent} from 'react';
 import {
   login,
   setupAccount,
+  verifyTwoFactor,
   type AuthErrorCode,
   type Me,
+  type VerifiedLogin,
 } from './auth-api';
 import {BrandMark} from './BrandMark';
 
@@ -53,6 +55,10 @@ const ERROR_COPY: Record<LoginErrorCode, string> = {
   setup_complete: 'DinoMail este deja configurat. Autentifică-te cu contul existent.',
   email_taken: 'Există deja un cont cu această adresă de email.',
   invalid_credentials: 'Email sau parolă greșită.',
+  invalid_password: 'Parola actuală este greșită.',
+  invalid_code: 'Codul introdus nu este valid. Verifică aplicația de autentificare și încearcă din nou.',
+  invalid_challenge:
+    'Autentificarea în doi pași a expirat sau a fost deja folosită. Autentifică-te din nou.',
   account_disabled: 'Contul este dezactivat.',
   too_many_attempts: 'Prea multe încercări eșuate. Încearcă din nou peste un minut.',
   unauthenticated: 'Sesiunea a expirat. Autentifică-te din nou.',
@@ -75,6 +81,9 @@ interface LoginPayload {
   email: string;
   role: string;
   mustChangePassword?: boolean;
+  /** 2FA-enabled accounts get a challenge instead of a session on login/reset/invite. */
+  twoFactorRequired?: boolean;
+  challenge?: string;
 }
 
 type ApiResult<T> =
@@ -167,10 +176,12 @@ function Field(props: {
   type: 'email' | 'password' | 'text';
   value: string;
   onChange: (value: string) => void;
+  inputId?: string;
   autoComplete?: string;
   placeholder?: string;
   autoFocus?: boolean;
   minLength?: number;
+  inputMode?: 'text' | 'numeric' | 'email';
 }) {
   const [focused, setFocused] = useState(false);
   return (
@@ -178,9 +189,11 @@ function Field(props: {
       <span style={{fontSize: 11.5, color: 'var(--ink2)', fontWeight: 600}}>{props.label}</span>
       <input
         type={props.type}
+        id={props.inputId}
         value={props.value}
         onChange={event => props.onChange(event.target.value)}
         autoComplete={props.autoComplete}
+        inputMode={props.inputMode}
         placeholder={props.placeholder}
         autoFocus={props.autoFocus}
         minLength={props.minLength}
@@ -221,6 +234,12 @@ export function LoginScreen(props: {
     email: string;
     role: string;
   } | null>(null);
+  // Second login step. The challenge id lives only in memory (never storage)
+  // and is replaced on every password submit; a reload simply starts over.
+  const [twoFactor, setTwoFactor] = useState<{challenge: string; email: string | null} | null>(
+    null,
+  );
+  const [code, setCode] = useState('');
 
   function showError(code: LoginErrorCode) {
     setFailure({message: ERROR_COPY[code], code});
@@ -235,8 +254,50 @@ export function LoginScreen(props: {
     setLink(null);
     setForcedMode(null);
     setFailure(null);
+    setTwoFactor(null);
+    setCode('');
     clearPasswordLinkFromUrl();
     props.onModeChange?.('login');
+  }
+
+  /** Moves to the code step with a fresh challenge (login or link redemption). */
+  function beginTwoFactor(challenge: string, accountEmail: string | null) {
+    setTwoFactor({challenge, email: accountEmail});
+    setCode('');
+    setPassword('');
+    setFailure(null);
+  }
+
+  /** Discards the challenge and returns to the email + password form. */
+  function backToPassword() {
+    setTwoFactor(null);
+    setCode('');
+    setFailure(null);
+  }
+
+  /**
+   * Enters the app with a verified account payload, or switches to the forced
+   * "choose a new password" step when an admin handed out a temporary password.
+   */
+  function finishLogin(data: VerifiedLogin) {
+    setTwoFactor(null);
+    setCode('');
+    if (data.mustChangePassword) {
+      // The session exists so the password can be changed; the app stays out
+      // of reach (/api/me answers 403) until the new password is set.
+      setChangeContext({
+        accountId: data.id ?? null,
+        email: data.email,
+        role: data.role,
+      });
+      setNewPassword('');
+      setConfirmPassword('');
+      setPassword('');
+      setForcedMode('change');
+      props.onModeChange?.('change');
+      return;
+    }
+    props.onAuthed({email: data.email, role: data.role});
   }
 
   /** Shared client-side checks for the "choose a new password" forms. */
@@ -259,6 +320,42 @@ export function LoginScreen(props: {
     setFailure(null);
 
     try {
+      // Second step: verify a TOTP or single-use recovery code. On success the
+      // server already started the session (cookie), so continue to the app.
+      if (twoFactor) {
+        const value = code.trim();
+        if (value.length === 0) {
+          showMessage('Introdu codul din aplicația de autentificare sau un cod de recuperare.');
+          return;
+        }
+        const verified = await verifyTwoFactor(twoFactor.challenge, value);
+        if (!verified.ok) {
+          if (verified.error === 'invalid_code') {
+            const left = typeof verified.attemptsLeft === 'number' ? verified.attemptsLeft : null;
+            setFailure({
+              message:
+                left !== null && left > 0
+                  ? `${ERROR_COPY.invalid_code} Încercări rămase: ${left}.`
+                  : ERROR_COPY.invalid_code,
+              code: 'invalid_code',
+            });
+            return;
+          }
+          if (verified.error === 'invalid_challenge' || verified.error === 'too_many_attempts') {
+            // The challenge expired, was retired after 5 wrong codes, or the
+            // IP limiter kicked in: restart from the password step.
+            setTwoFactor(null);
+            setCode('');
+            showError(verified.error);
+            return;
+          }
+          showError(verified.error);
+          return;
+        }
+        finishLogin(verified.data);
+        return;
+      }
+
       if (isSetup) {
         const result = await setupAccount({email, password, name: name.trim() || undefined});
         if (result.ok) {
@@ -311,6 +408,14 @@ export function LoginScreen(props: {
         if (result.ok) {
           setLink(null);
           clearPasswordLinkFromUrl();
+          if (result.data.twoFactorRequired === true && typeof result.data.challenge === 'string') {
+            // The link replaced the password, but 2FA still gates entry: finish
+            // with the second step instead of entering the app directly.
+            setNewPassword('');
+            setConfirmPassword('');
+            beginTwoFactor(result.data.challenge, result.data.email ?? null);
+            return;
+          }
           props.onAuthed({email: result.data.email, role: result.data.role});
           return;
         }
@@ -324,59 +429,54 @@ export function LoginScreen(props: {
         showError(result.error);
         return;
       }
-      const data = result.data as Me & {
-        id?: string;
-        mustChangePassword?: boolean;
-      };
-      if (data.mustChangePassword) {
-        // The session exists so the password can be changed; the app stays out
-        // of reach (/api/me answers 403) until the new password is set.
-        setChangeContext({
-          accountId: data.id ?? null,
-          email: data.email,
-          role: data.role,
-        });
-        setNewPassword('');
-        setConfirmPassword('');
-        setForcedMode('change');
-        props.onModeChange?.('change');
+      const data = result.data;
+      if (data.twoFactorRequired === true) {
+        // No session yet: the server created a short-lived challenge instead.
+        beginTwoFactor(data.challenge, email.trim() || null);
         return;
       }
-      props.onAuthed(result.data);
+      finishLogin(data);
     } finally {
       setBusy(false);
     }
   }
 
-  const title = isSetup
-    ? 'Configurează DinoMail'
-    : isChange
-      ? 'Schimbă parola'
-      : mode === 'invite'
-        ? 'Setează parola'
-        : mode === 'reset'
-          ? 'Resetează parola'
-          : 'Autentificare';
+  const isTwoFactor = twoFactor !== null;
+  const title = isTwoFactor
+    ? 'Autentificare în doi pași'
+    : isSetup
+      ? 'Configurează DinoMail'
+      : isChange
+        ? 'Schimbă parola'
+        : mode === 'invite'
+          ? 'Setează parola'
+          : mode === 'reset'
+            ? 'Resetează parola'
+            : 'Autentificare';
 
-  const description = isSetup
-    ? 'Primul cont devine owner. Mailul, calendarul și adminul rulează local, fără server extern.'
-    : isChange
-      ? 'Ai primit o parolă temporară. Alege o parolă nouă pentru a continua.'
-      : mode === 'invite'
-        ? 'Linkul de invitație este valabil 24 de ore. Alege parola contului.'
-        : mode === 'reset'
-          ? 'Linkul de resetare este valabil 24 de ore. Alege o parolă nouă.'
-          : 'Intră în contul local. Sesiunea ține 30 de zile.';
+  const description = isTwoFactor
+    ? 'Introdu codul de 6 cifre din aplicația de autentificare sau unul dintre codurile de recuperare.'
+    : isSetup
+      ? 'Primul cont devine owner. Mailul, calendarul și adminul rulează local, fără server extern.'
+      : isChange
+        ? 'Ai primit o parolă temporară. Alege o parolă nouă pentru a continua.'
+        : mode === 'invite'
+          ? 'Linkul de invitație este valabil 24 de ore. Alege parola contului.'
+          : mode === 'reset'
+            ? 'Linkul de resetare este valabil 24 de ore. Alege o parolă nouă.'
+            : 'Intră în contul local. Sesiunea ține 30 de zile.';
 
-  const submitLabel = isSetup
-    ? 'Creează contul owner'
-    : isChange
-      ? 'Salvează parola nouă'
-      : mode === 'invite'
-        ? 'Activează contul'
-        : mode === 'reset'
-          ? 'Setează parola nouă'
-          : 'Autentifică-te';
+  const submitLabel = isTwoFactor
+    ? 'Verifică'
+    : isSetup
+      ? 'Creează contul owner'
+      : isChange
+        ? 'Salvează parola nouă'
+        : mode === 'invite'
+          ? 'Activează contul'
+          : mode === 'reset'
+            ? 'Setează parola nouă'
+            : 'Autentifică-te';
 
   return (
     <div
@@ -390,6 +490,7 @@ export function LoginScreen(props: {
       }}>
       <form
         onSubmit={onSubmit}
+        data-login-step={isTwoFactor ? 'two-factor' : mode}
         style={{width: '100%', maxWidth: 340, display: 'flex', flexDirection: 'column', gap: 14}}>
         <div className="brand" style={{marginBottom: 10}}>
           <BrandMark size={26} />
@@ -416,7 +517,7 @@ export function LoginScreen(props: {
           />
         )}
 
-        {(isSetup || mode === 'login') && (
+        {(isSetup || mode === 'login') && !isTwoFactor && (
           <>
             <Field
               label="Email"
@@ -433,6 +534,25 @@ export function LoginScreen(props: {
               onChange={setPassword}
               autoComplete={isSetup ? 'new-password' : 'current-password'}
               minLength={isSetup ? 8 : undefined}
+            />
+          </>
+        )}
+
+        {isTwoFactor && (
+          <>
+            {twoFactor.email ? (
+              <div style={{fontSize: 11.5, color: 'var(--ink2)'}}>Cont: {twoFactor.email}</div>
+            ) : null}
+            <Field
+              label="Cod de autentificare sau cod de recuperare"
+              type="text"
+              inputId="mm-login-code"
+              value={code}
+              onChange={setCode}
+              autoComplete="one-time-code"
+              placeholder="123456 sau XXXXX-XXXXX"
+              inputMode="text"
+              autoFocus
             />
           </>
         )}
@@ -504,8 +624,20 @@ export function LoginScreen(props: {
           className="btn primary"
           disabled={busy}
           style={{height: 40, justifyContent: 'center', marginTop: 2}}>
-          {busy ? 'Se procesează…' : submitLabel}
+          {busy ? (isTwoFactor ? 'Se verifică…' : 'Se procesează…') : submitLabel}
         </button>
+
+        {isTwoFactor && (
+          <button
+            type="button"
+            className="btn ghost"
+            data-action="login-back"
+            disabled={busy}
+            onClick={backToPassword}
+            style={{height: 36, justifyContent: 'center'}}>
+            Înapoi la autentificare
+          </button>
+        )}
 
         {isLink && failure?.code === 'invalid_token' && (
           <button
@@ -518,7 +650,9 @@ export function LoginScreen(props: {
         )}
 
         <div style={{fontSize: 11, color: 'var(--ink3)', textAlign: 'center', lineHeight: 1.6}}>
-          {isSetup
+          {isTwoFactor
+            ? 'Codul TOTP se schimbă la 30 de secunde. Codurile de recuperare sunt valabile o singură dată.'
+            : isSetup
             ? 'Parola este stocată local cu scrypt. O poți reseta din baza de date.'
             : isChange
               ? 'Sesiunea rămâne activă după schimbare. Parola este stocată local cu scrypt.'

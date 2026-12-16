@@ -9,6 +9,8 @@ import {
   Plus,
   RotateCw,
   Settings,
+  ShieldCheck,
+  ShieldOff,
   UserPlus,
 } from 'lucide-react';
 import {ACCOUNT_SWITCHED_EVENT, notifyAccountsChanged, selectMailAccount} from '../api';
@@ -18,6 +20,7 @@ import {
   createInvite,
   createPasswordReset,
   fetchAccountList,
+  resetAccountTwoFactor,
   setAccountDisabled,
   type AccountLink,
   type AccountSummary,
@@ -57,7 +60,7 @@ const FILTERS: ReadonlyArray<{key: Filter; label: string}> = [
   {key: 'disabled', label: 'Disabled'},
 ];
 
-type Busy = {kind: 'invite' | 'reset' | 'disable' | 'switch'; id: string} | null;
+type Busy = {kind: 'invite' | 'reset' | 'disable' | 'switch' | 'reset-2fa'; id: string} | null;
 
 interface Notice {
   tone: 'ok' | 'warn' | 'error';
@@ -202,14 +205,44 @@ export function AccountsAdminScreen() {
     await reload();
   }
 
+  /**
+   * Lost-device recovery: removes the target's TOTP enrolment + challenges and
+   * signs it out everywhere (password and app passwords stay). The server
+   * enforces owner protection and refuses self-reset; the button mirrors those
+   * rules so an ineligible row never offers the action.
+   */
+  async function resetTwoFactor(account: AccountSummary): Promise<void> {
+    if (busy) return;
+    setBusy({kind: 'reset-2fa', id: account.id});
+    setNotice(null);
+    const result = await resetAccountTwoFactor(account.id);
+    setBusy(null);
+    if (!result.ok) {
+      setNotice({tone: 'error', text: result.message});
+      return;
+    }
+    setNotice({
+      tone: 'ok',
+      text:
+        result.data.hadTwoFactor === true
+          ? `${account.email} two-factor reset — 2FA was removed and every session was signed out. The password and app passwords are unchanged; the account can sign in with its password and enrol a new authenticator.`
+          : `${account.email} had no two-factor enrolment to reset; any active sessions were still signed out.`,
+    });
+    await reload();
+  }
+
   const all = accounts ?? [];
   const visible = all.filter(account => matchesFilter(account, filter));
   const disabledCount = all.filter(account => account.disabled).length;
   const sharedCount = all.filter(account => account.roleType === 'shared').length;
+  // The signed-in role decides whether the owner row's Reset 2FA is offered
+  // (the server enforces the same owner_protected rule).
+  const sessionRole = all.find(account => account.id === sessionAccount)?.role ?? null;
   const inviteBusy = busy?.kind === 'invite' ? busy.id : null;
   const resetBusy = busy?.kind === 'reset' ? busy.id : null;
   const disableBusy = busy?.kind === 'disable' ? busy.id : null;
   const switchBusy = busy?.kind === 'switch' ? busy.id : null;
+  const resetTwoFactorBusy = busy?.kind === 'reset-2fa' ? busy.id : null;
   const loading = accounts === null;
 
   /** Same notice strip as Mailboxes / Domains (admin-extra.css `.ax-notice`). */
@@ -350,6 +383,18 @@ export function AccountsAdminScreen() {
               {visible.map(account => {
                 const isSelf = account.id === sessionAccount;
                 const isCurrent = account.id === current;
+                const ownerTarget = account.role === 'owner';
+                const actorIsOwner = sessionRole === 'owner';
+                // Reset 2FA is the lost-device recovery: only for enrolled
+                // accounts other than yourself, and never the owner row for a
+                // non-owner admin (the server answers owner_protected).
+                const showResetTwoFactor = account.twoFactorEnabled === true && !isSelf;
+                const resetTwoFactorBlocked =
+                  ownerTarget && !actorIsOwner
+                    ? 'Only an owner may reset the owner account'
+                    : account.disabled
+                      ? 'Enable the account first'
+                      : null;
                 // Switching: owner/admin may pick any enabled account; a member may
                 // switch to its own account or to a granted mailbox (the API decides
                 // for granted accounts and returns `canSwitch`). Disabled accounts
@@ -362,6 +407,7 @@ export function AccountsAdminScreen() {
                     className="mrow2 ax-account-row"
                     data-account-row={account.email}
                     data-current={isCurrent ? 'true' : 'false'}
+                    data-two-factor={account.twoFactorEnabled === true ? 'true' : 'false'}
                     style={{cursor: 'default'}}>
                     <div className="mcell ax-acct-account">
                       <AccountAvatar
@@ -388,6 +434,16 @@ export function AccountsAdminScreen() {
                           ) : null}
                           {isSelf ? (
                             <span style={{fontSize: 10.5, color: 'var(--ink3)'}}>this is you</span>
+                          ) : null}
+                          {account.twoFactorEnabled === true ? (
+                            <span
+                              className="badge info"
+                              data-two-factor-badge
+                              title="Two-factor authentication is enabled for this account"
+                              style={{fontSize: 9.5, padding: '1px 6px', display: 'inline-flex', alignItems: 'center', gap: 3}}>
+                              <ShieldCheck size={10} strokeWidth={2} aria-hidden />
+                              2FA
+                            </span>
                           ) : null}
                         </div>
                       </div>
@@ -459,6 +515,21 @@ export function AccountsAdminScreen() {
                         <KeyRound size={13} strokeWidth={1.7} aria-hidden />
                         {resetBusy === account.id ? '…' : 'Reset'}
                       </button>
+                      {showResetTwoFactor ? (
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          data-action="reset-2fa"
+                          disabled={busy !== null || resetTwoFactorBlocked !== null}
+                          title={
+                            resetTwoFactorBlocked ??
+                            `Reset 2FA for ${account.email}: remove the authenticator and sign the account out everywhere (password and app passwords stay)`
+                          }
+                          onClick={() => void resetTwoFactor(account)}>
+                          <ShieldOff size={13} strokeWidth={1.7} aria-hidden />
+                          {resetTwoFactorBusy === account.id ? '…' : 'Reset 2FA'}
+                        </button>
+                      ) : null}
                       {!isSelf ? (
                         <button
                           type="button"
@@ -491,7 +562,10 @@ export function AccountsAdminScreen() {
           <p className="ax-hint">
             <b>Switch</b> changes the mailbox Mail acts on — the same as the topbar switcher — and
             opens Mail. Created accounts need an invite (or an admin-set password) before they can
-            sign in; <b>Reset</b> works for every account, including your own.
+            sign in; <b>Reset</b> works for every account, including your own. A <b>2FA</b> badge
+            marks enrolled accounts; <b>Reset 2FA</b> is the lost-device recovery — it removes the
+            authenticator and signs the account out everywhere, while the password and app
+            passwords stay. Disable your own 2FA from Settings.
           </p>
         </div>
       </div>

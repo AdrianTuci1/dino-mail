@@ -2,6 +2,10 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "dino-mail",
   "main": "src/server/worker.ts",
+  // Workers Builds / Deploy-to-Cloudflare and `wrangler deploy` run this before
+  // bundling so dist/client (the ASSETS directory) is always fresh. Local dev
+  // with `wrangler dev` does not need the build (Vite runs separately).
+  "build": {"command": "pnpm build"},
   // The Worker serves the built SPA and forwards /api/* to the MailStore
   // Durable Object, which runs the shared Hono app over its SQLite storage.
   "compatibility_date": "2026-05-20",
@@ -47,9 +51,18 @@
   // reaches the shared app through the Durable Object's constructor env, so no
   // Worker-side code changes are needed. See docs/storage.md.
   "vars": {
+    // Local dev default. In a deployed Worker this is auto-detected from the
+    // request origin (https://dino-mail.<subdomain>.workers.dev or a custom
+    // domain) whenever APP_URL is unset or still localhost/example.com — see
+    // effectiveAppUrl() in src/server/worker.ts. Set it to the canonical public
+    // origin if you attach a custom domain and want links to use it.
     "APP_URL": "http://localhost:8787",
     "SEND_PROVIDER": "resend",
-    "MAIL_FROM": "hello@example.com"
+    "MAIL_FROM": "hello@example.com",
+    // Optional: set these (wrangler.jsonc vars or dashboard) so the Admin
+    // quicklinks open the exact Cloudflare DNS/Workers pages.
+    // "CLOUDFLARE_ACCOUNT_ID": "",
+    // "CLOUDFLARE_ZONE_ID": ""
     // "ATTACHMENTS_STORE": "sqlite"
   },
 

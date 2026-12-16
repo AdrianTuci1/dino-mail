@@ -1,6 +1,8 @@
 ![DinoMail — self-hosted mail, calendar, booking and admin](docs/screens/header.png)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-black.svg)](LICENSE)
+[![GitHub release](https://img.shields.io/github/v/release/AdrianTuci1/dino-mail?sort=semver)](https://github.com/AdrianTuci1/dino-mail/releases/latest)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AdrianTuci1/dino-mail/tree/main/app)
 
 ![DinoMail in use: mail thread with categories, calendar and booking](docs/screens/showcase.png)
 
@@ -30,6 +32,12 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
 - **Multiple accounts** — account switcher, per-folder sharing with
   `read` / `read_write` / `manage` grants, invites and password resets.
+- **Two-factor authentication** — TOTP (RFC 6238: 6 digits, 30 s, SHA-1, ±1
+  step) plus ten single-use recovery codes per account. Enrol/disable/regenerate
+  in **Settings → Two-factor**, two-step login (a challenge, not a session,
+  until the code verifies), and **Admin → Accounts → Reset 2FA** for a lost
+  device (owner-protected; password resets/invites never bypass 2FA). See
+  [`docs/security.md`](docs/security.md).
 - **Sender identity** — per-account From display name, signature/footer (plain
   text + HTML brand block with the logo) and profile image, editable in
   Settings and applied to composer, Agent API, Apple Mail submission, calendar
@@ -63,28 +71,31 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   auto-tagged under **Mail → Categories** so each form's mail is a separate
   list; an idempotent "Tag existing notifications" action files older ones.
 - **Admin** — compact hub with headline quicklinks (exact Cloudflare zone DNS
-  page, Resend domains, Resend API keys) and centered overlay menus for
+  page, Cloudflare Workers & Pages, Resend domains, Resend API keys) and
+  centered overlay menus for
   **Sending** (local / Resend / SMTP relay), **App passwords**, **Aliases**,
   **Add domain** and **New mailbox**. Mailboxes and Domains are clean lists with
   **separate detail views** (`/admin?mailbox=<id>`, `/admin/domains?domain=<id>`,
   with Back) instead of side panels; destructive actions confirm in-app.
-  Password resets are emailed one-time links shown in a result popup (the owner
-  account is protected from non-owner admins; the last owner cannot be disabled
-  or deleted). Switch the acting mailbox (topbar or Admin → Accounts) and see
+  Password resets are emailed one-time links shown in a result popup, and
+  accounts with 2FA show a **Reset 2FA** action (the owner account is protected
+  from non-owner admins; the last owner cannot be disabled or deleted). Switch the acting mailbox (topbar or Admin → Accounts) and see
   which mailbox is current; domain lists cover MX/SPF/DKIM/DMARC.
   Every mailbox's uploaded profile image (Settings → Signature) is shown in the
   Admin mailboxes list/detail, the Accounts list, the topbar mailbox switcher
   (trigger + popover rows) and the account menu, falling back to initials when
   a mailbox has no image.
 - **Settings** — split into deep-linkable views (`/settings?view=…`): Profile,
-  Mail (layout), Appearance, Signature, Password (+ Session), App passwords,
-  Agent tokens, Advanced — with scrollable tabs on mobile. See
+  Mail (layout), Appearance, Signature, Password (+ Session), Two-factor, App
+  passwords, Agent tokens, Advanced — with scrollable tabs on mobile. See
   [`docs/settings.md`](docs/settings.md).
 - **Agents** — docs and scoped bearer tokens for `/api/agent`, plus a stdio
   **MCP server** (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
 - **Storage adapters** — attachments in SQLite (VPS + Worker), `fs` or R2;
   NDJSON backup/restore; orphan GC and backend migration.
-- **One command, two targets** — `pnpm ship vps` or `pnpm ship worker`.
+- **One command, two targets** — release installer (`install.sh`) or
+  `pnpm ship vps` / `pnpm ship worker`; **Deploy to Cloudflare** quicklink for
+  Workers. Docs: [`docs/deploy.md`](docs/deploy.md), [`docs/workers.md`](docs/workers.md).
 
 ---
 
@@ -102,6 +113,7 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [booking (custom content)](docs/screens/booking-custom.png) ·
 [settings](docs/screens/settings.png) · [settings: mail layout](docs/screens/settings-mail.png) ·
 [settings: password](docs/screens/settings-password.png) ·
+[settings: two-factor](docs/screens/settings-two-factor.png) · [login: two-factor](docs/screens/login-two-factor.png) ·
 [sender identity](docs/screens/settings-identity.png) ·
 [appearance](docs/screens/appearance.png) · [dark mail](docs/screens/dark-mail.png) ·
 [dark calendar](docs/screens/dark-calendar.png) · [dark admin](docs/screens/dark-admin.png) ·
@@ -119,7 +131,49 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 
 ---
 
-## Quick start (VPS)
+## Install in one command
+
+The released package is on the [GitHub Releases](https://github.com/AdrianTuci1/dino-mail/releases/latest)
+page (source archives + `install.sh` + `SHA256SUMS`). `install.sh` downloads and
+verifies the release, configures `.env`/secrets, issues a Let's Encrypt
+certificate (HTTP-01, shared by Caddy + IMAP/SMTP), starts the stack, installs
+encrypted daily backups + certificate renewal, runs a first backup and prints
+the DNS records to publish.
+
+**VPS — one command** (Ubuntu/Debian, root, Docker + Compose v2; ports
+25/80/143/443/465/587/993 free):
+
+```bash
+curl -fsSL https://github.com/AdrianTuci1/dino-mail/releases/latest/download/install.sh \
+  | sudo bash -s -- --domain mail.example.com --email you@example.com --admin-email you@example.com
+```
+
+Then open `https://mail.example.com` to create the owner account and publish
+MX/SPF/DKIM/DMARC from Admin → Domains. Mail clients use IMAP 993 / submission
+465 with an app password (Settings → App passwords). Useful flags: `--no-tls`,
+`--local`, `--no-start`, `--dry-run`, `--dir`, `--version`; run the script with
+`--help` or read [`scripts/install.sh`](scripts/install.sh).
+
+**Cloudflare Workers — one command** (Node 22+, pnpm, wrangler auth):
+
+```bash
+curl -fsSL https://github.com/AdrianTuci1/dino-mail/releases/latest/download/install.sh \
+  | bash -s -- worker
+```
+
+or click the **Deploy to Cloudflare** quicklink above
+([`deploy.workers.cloudflare.com`](https://deploy.workers.cloudflare.com/?url=https://github.com/AdrianTuci1/dino-mail/tree/main/app)):
+it clones `app/` into your GitHub account, builds it and creates the
+`dino-mail` Worker. Set the `SESSION_SECRET`, `INGEST_SECRET` and (for outbound
+mail) `RESEND_API_KEY` secrets in the dashboard or with `wrangler secret put`,
+then route Email Routing to the Worker. The Worker derives its public URL from
+the request when `APP_URL` is left at the localhost default; the Admin →
+Quicklinks row has a **Cloudflare Workers** shortcut.
+
+**Manual / development:** clone the repo and use `pnpm ship vps` / `pnpm ship
+worker` (see below); the installer just automates that flow.
+
+## Quick start (VPS, manual)
 
 Requires Node 22+ and Docker. The ship script creates `.env` on first run.
 
@@ -135,26 +189,32 @@ command again. SMTP 25, IMAP 143, submission 587 and the app on 3000 are exposed
 by `docker-compose.yml`; Caddy is included for TLS. **One command per deploy:**
 `pnpm ship vps`. On a remote host: `VPS_HOST=root@mail.example.com pnpm ship vps`.
 
-## Deploy to Cloudflare Workers (single command)
-
-One-time setup (wrangler login + secrets), then every deploy is one command:
-
-```bash
-cd app
-pnpm exec wrangler login
-pnpm exec wrangler secret put SESSION_SECRET    # openssl rand -hex 32
-pnpm exec wrangler secret put INGEST_SECRET     # openssl rand -hex 32
-pnpm exec wrangler secret put RESEND_API_KEY    # if SEND_PROVIDER=resend
-
-cd ..
-pnpm ship worker     # build UI + wrangler deploy (Durable Object SQLite)
-```
+## Deploy to Cloudflare Workers
 
 Workers run the UI + the full API with SQLite in a Durable Object, inbound mail
 through **Email Routing** and outbound through **Resend**. There are no TCP
 listeners on Workers, so native IMAP/SMTP clients need the VPS target.
-Dry-run either target with `pnpm ship worker --dry-run` / `pnpm ship vps --dry-run`.
-Full matrix: [`docs/deploy.md`](docs/deploy.md) and [`docs/workers.md`](docs/workers.md).
+
+- **Quicklink:** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/AdrianTuci1/dino-mail/tree/main/app)
+  clones `app/`, builds it and creates the `dino-mail` Worker in your account.
+  Add the `SESSION_SECRET`, `INGEST_SECRET` and `RESEND_API_KEY` secrets, point
+  Email Routing at the Worker, and you are done. (Admin → Quicklinks also has a
+  Cloudflare Workers link.)
+- **CLI, one command:** `curl -fsSL https://github.com/AdrianTuci1/dino-mail/releases/latest/download/install.sh | bash -s -- worker`
+  (after `wrangler login`, or with `CLOUDFLARE_API_TOKEN` +
+  `CLOUDFLARE_ACCOUNT_ID`). Add `--domain mail.example.com` to set `APP_URL`.
+- **Manual:** `cd app && pnpm install`, set the secrets with
+  `pnpm exec wrangler secret put`, then `cd .. && pnpm ship worker` (or
+  `cd app && pnpm exec wrangler deploy`). `wrangler.jsonc` builds the client
+  (`pnpm build`) before bundling.
+
+`APP_URL` is optional on Workers: when it is unset or still the localhost
+default, the Worker derives the public origin from each request (for
+`*.workers.dev` or a custom domain) so fresh deploys work without a config
+round-trip. Set it to a canonical origin if you attach a custom domain and want
+links to use it. Dry-run either target with `pnpm ship worker --dry-run` /
+`pnpm ship vps --dry-run`. Full matrix: [`docs/deploy.md`](docs/deploy.md) and
+[`docs/workers.md`](docs/workers.md).
 
 ## curl
 
@@ -198,6 +258,26 @@ curl -s -X POST "$DINO_MAIL/api/agent/send" \
 Session-cookie endpoints (mail, calendar, admin) are the ones the web UI uses;
 the agent API is the scriptable surface, and `mcp/` wraps it for LLMs.
 
+## Security
+
+Hardening applied in 1.0.0 is documented in [`SECURITY.md`](SECURITY.md) and
+[`docs/security.md`](docs/security.md): TOTP 2FA + recovery codes, owner
+protection, folder-scoped IDOR fixes, CSRF/Origin + JSON checks, body/rate
+limits, viewer restrictions, security headers/CSP, IMAP/SMTP TLS-only auth with
+brute-force throttling and pre-auth limits, owner-only backup/restore,
+encrypted daily backups + restore drill, SSH key-only + fail2ban + UFW on the
+reference host, container capability drop + `NoNewPrivileges`, SPF/DMARC
+quarantine/TLS-RPT/CAA and an on-host health/backup/cert alert script
+([`deploy/controlpanel/healthcheck.sh`](deploy/controlpanel/healthcheck.sh)).
+
+Open risks are listed in [`SECURITY.md`](SECURITY.md): no WebAuthn/passkeys or
+step-up re-auth yet; IMAP/SMTP app passwords and agent tokens are not gated by
+2FA; inbound mail is not SPF/DKIM/DMARC-verified in-app (use an authenticating
+MTA for anti-spoofing); no at-rest encryption or audit log; no MTA-STS; the
+container runs as root with dropped capabilities; remote images load by default;
+external uptime monitoring and backup key escrow/offsite copy remain operator
+tasks. Please report vulnerabilities privately to the maintainer.
+
 ## Local development
 
 ```bash
@@ -232,7 +312,11 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 
 ## Docs
 
-- [`docs/deploy.md`](docs/deploy.md) — VPS vs Workers, env, DNS, troubleshooting
+- [`SECURITY.md`](SECURITY.md) — security posture, applied hardening, open risks, incident checklist
+- [`CHANGELOG.md`](CHANGELOG.md) — release history · [v1.0.0 release notes](docs/release-notes/1.0.0.md)
+- [`docs/deploy.md`](docs/deploy.md) — VPS vs Workers, installer, env, DNS, troubleshooting
+- [`docs/workers.md`](docs/workers.md) — Workers target, Durable Object SQLite, Email Routing, Deploy-to-Cloudflare
+- [`docs/security.md`](docs/security.md) — headers/CSP, CSRF, body/rate limits, 2FA design, verification
 - [`docs/architecture.md`](docs/architecture.md) — runtime split, data model, API
 - [`docs/imap.md`](docs/imap.md) — IMAP capabilities, Apple Mail settings, keywords
 - [`docs/storage.md`](docs/storage.md) — attachment adapters, backup/restore, GC
@@ -254,7 +338,17 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 - Drafts don't keep attachments; autosave is last-write-wins across tabs.
 - Overrides cover title/time/all-day/cancel only; changing a rule drops them.
 - Full-install restore only (merge/replace), not point-in-time/partial.
-- IMAP: LOGIN only (no AUTHENTICATE mechanisms), no SEARCH MODSEQ.
+- IMAP: supports `AUTH=PLAIN`/`SASL-IR` (Apple Mail) and LOGIN; no SCRAM/OAUTH
+  and no SEARCH MODSEQ yet.
+- 2FA covers app sign-in only: IMAP/SMTP app passwords and agent bearer tokens
+  are not gated by TOTP (revoke them separately on device loss); no WebAuthn/
+  passkeys or step-up re-auth for backup/restore/token creation; the TOTP secret
+  is stored in the SQLite DB (protect backups); a sole owner who loses both
+  authenticator and recovery codes needs the documented DB break-glass.
+- Inbound mail is not SPF/DKIM/DMARC-verified by DinoMail itself; direct SMTP
+  senders can forge an internal `From` (put an authenticating MTA in front of
+  port 25 for production anti-spoofing). No at-rest encryption, audit log,
+  MTA-STS or non-root container yet; remote email images load by default.
 - Sender avatars in Gmail/Apple Mail for unknown senders are client-controlled
   (a brand logo there needs BIMI + a Verified Mark Certificate); the DinoMail
   mark appears in the HTML signature and as the web app's profile image. In
