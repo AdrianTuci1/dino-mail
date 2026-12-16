@@ -37,9 +37,21 @@ export function formatDateTime(date: Date): string {
   );
 }
 
-/** INTERNALDATE value, derived from the stored received_at epoch milliseconds. */
+/**
+ * INTERNALDATE value, derived from the stored received_at epoch milliseconds.
+ *
+ * RFC 3501 `date-time` is `dd-Mon-yyyy hh:mm:ss +0000` (e.g.
+ * `"15-Dec-2026 23:56:57 +0000"`), NOT the RFC 5322 header form with a weekday
+ * and comma. Apple Mail rejects the RFC 5322 form and resets the connection
+ * right after the first header FETCH, leaving the inbox empty; ENVELOPE's Date
+ * field still uses formatDateTime (RFC 5322) above.
+ */
 export function formatInternalDate(epochMs: number): string {
-  return `"${formatDateTime(new Date(epochMs))}"`;
+  const date = new Date(epochMs);
+  return (
+    `"${pad(date.getUTCDate())}-${MONTHS[date.getUTCMonth()]}-${date.getUTCFullYear()} ` +
+    `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} +0000"`
+  );
 }
 
 /** IMAP nstring: NIL or a quoted string. The value must be one line. */
