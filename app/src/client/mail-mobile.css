@@ -618,3 +618,85 @@
     font-size: 13.5px;
   }
 }
+
+/* ---------- Empty Trash from the Trash list + in-app confirmation ----------
+ * The Trash folder gets its own bar under the list header so the action is
+ * visible without opening a message (Gmail layout used to expose it only in the
+ * reader toolbar). The confirmation is a centered Modal (`.overlay.centered`)
+ * instead of window.confirm, which browsers/installs may suppress. */
+.trashbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--line2);
+  background: var(--muted);
+  font-size: 11.5px;
+  color: var(--ink2);
+}
+.trashbar-note {
+  min-width: 0;
+  flex: 1 1 150px;
+  line-height: 1.4;
+}
+.trashbar .btn {
+  flex: none;
+  margin-left: auto;
+}
+.trash-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+.trash-confirm-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--err-bg);
+  color: var(--error);
+}
+.trash-confirm-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.trash-confirm-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.trash-confirm-lead b {
+  font-weight: 700;
+}
+.trash-confirm-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink2);
+}
+.trash-confirm-error {
+  margin-top: 3px;
+  background: var(--err-bg);
+  color: var(--error);
+  border: 1px solid var(--err-border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+@media (max-width: 900px) {
+  .trashbar {
+    padding: 7px 10px;
+  }
+  .trashbar .btn {
+    height: 32px;
+  }
+}

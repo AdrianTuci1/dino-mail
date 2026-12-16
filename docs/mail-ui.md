@@ -38,6 +38,8 @@ Screenshots (in `docs/screens/`):
 | [`mobile-mail-reader.png`](screens/mobile-mail-reader.png) | Mobile content-area reader (topbar kept): **Back** first in the toolbar, wrapped actions, HTML iframe, attachment chip. |
 | [`mobile-drawer.png`](screens/mobile-drawer.png) | Off-canvas sidebar drawer (Compose, folders, categories, workspace, close button, backdrop). |
 | [`compose-resize.png`](screens/compose-resize.png) | Desktop compose/reply window resized from its top-left accent outer curve (bottom-right anchored, fields + footer pinned). |
+| [`trash-empty-list.png`](screens/trash-empty-list.png) | Trash list (Gmail layout): the Empty Trash bar sits under the list header so Trash can be emptied without opening a message. |
+| [`trash-empty-confirm.png`](screens/trash-empty-confirm.png) | In-app Empty Trash confirmation: count + mailbox, irreversibility warning, danger confirm and Cancel. |
 | [`mobile-compose.png`](screens/mobile-compose.png) | Full-window compose with usable To/Cc/Bcc/Subject/body and pinned Send/attachments footer (resize curve hidden). |
 | [`mobile-mail-dark.png`](screens/mobile-mail-dark.png) | Dark theme: Back/action buttons and plain-text reader body readable on dark surfaces. |
 | [`tablet-mail.png`](screens/tablet-mail.png) | 768×1024 tablet: single-pane Gmail list with hamburger; opening a mail uses the same content-area reader. |
@@ -135,7 +137,8 @@ PUT /api/settings/mail        {layout: 'gmail' | 'split'}   (session, acting acc
   the list; folder, search, loaded pages, scroll position and multi-select
   selection are all preserved. The reader keeps every existing feature: HTML
   iframe, sender avatars, attachment chips, Reply/Forward prefill, star,
-  mark-unread, archive/trash, move menu, category add/remove, Empty Trash.
+  mark-unread, archive/trash, move menu, category add/remove, Empty Trash (same
+  in-app confirmation as the Trash list bar).
 - **Browser Back** is not wired to the reader (the SPA router owns history);
   the UI Back button and Escape are the supported ways back. See limitations.
 
@@ -318,6 +321,39 @@ POST /api/mail/batch        (session; acting account; needs read_write)
 
 ---
 
+## 2b. Emptying Trash (from the list and the reader)
+
+- **List entry point**: the Trash folder gets a bar directly under the list
+  header (`[data-trash-bar]`, `.trashbar`) whenever `total > 0` — note "Messages
+  here are deleted forever." + `Empty Trash` button (`[data-action="empty-trash"]`).
+  It is present in Gmail and split layouts, desktop and mobile (wraps at 390px),
+  so emptying Trash no longer requires opening a message (in the Gmail layout the
+  reader toolbar was the only place the button existed before).
+- **Reader entry point**: the reader toolbar's `Empty Trash`
+  (`[data-action="empty-trash-reader"]`) is kept and opens the same confirmation.
+- **In-app confirmation** (`Modal name="empty-trash"`, `[data-modal="empty-trash"]`):
+  centered card titled **Empty Trash?** with the mailbox subtitle, the exact
+  count ("Permanently delete N messages from Trash of …?"), a warning that
+  attachments and categories are removed permanently, the server error inline
+  if the request fails (`role="alert"`), a red danger **Empty Trash** confirm
+  (`[data-action="confirm-empty-trash"]`) and **Cancel**
+  (`[data-action="cancel-empty-trash"]`). Backdrop/Escape close it unless a
+  request is in flight; buttons are disabled while emptying (`Emptying…`).
+  This replaces `window.confirm`, which browsers/installs may suppress.
+- **What confirm does**: `DELETE /api/mail/trash` (owner/admin `mailboxes.write`,
+  acting account only) hard-deletes every message whose mailbox role is `trash`
+  (plus its tags/IMAP flag & modseq rows), then `refreshAll()` refreshes the list
+  and folder counts (sidebar Trash badge → 0), clears any selection and closes
+  the reader; the bar disappears and the Trash empty state shows. Cancel leaves
+  everything untouched.
+- **Tests**: `app/scripts/mail-select-mobile-smoke.mjs` → `[empty trash from the
+  Trash list]`: list bar geometry/copy, in-app modal (centered, count/mailbox,
+  danger confirm + Cancel), Cancel keeps all rows/total, confirm empties Trash +
+  hides bar + resets sidebar count to 0, reader-toolbar entry uses the same modal
+  and closes the reader, mobile 390px bar + modal fit and confirm empties Trash.
+
+---
+
 ## 3. Pagination / "Load more"
 
 ### API — `GET /api/mail/list`
@@ -481,7 +517,7 @@ the reader/auto-select logic agrees with the styles.
 | --- | --- |
 | `app/scripts/mail-batch-smoke.mjs` | `POST /api/mail/batch`: validation/cap/dupes, permissions (read-only, folder-scoped read/write, ungranted destination, no partial write), cross-account/acting-account isolation, idempotency, mixed folders, CONDSTORE + QRESYNC on flags/moves. |
 | `app/scripts/mail-list-prefs-smoke.mjs` | `GET /api/mail/list` pagination (limit/offset/total/hasMore, tiebreaker, tag/Starred/folder totals, folder-scoped totals, invalid values, list MIME flags) and `GET/PUT /api/settings/mail` (defaults, validation, persistence, per-account/acting-account, read-only 403, folder-scoped write). |
-| `app/scripts/mail-select-mobile-smoke.mjs` | Headless Chrome (1440×900, 390×844 touch @2x, 768×1024): Gmail default layout, Gmail rows/icons/star/reader+Back, Load more + thread merge + footer, full multi-select (Shift ranges on checkbox and row, select-all/indeterminate, all bulk actions, Clear, Esc, category/search/folder resets), split layout (event switch, PUT+reload, pagination, bulk, reader pane), per-account layouts via topbar switcher, **desktop compose resize** (accent outer-curve handle geometry, drag grow/shrink with bottom-right anchored, 380×360 min, viewport-gutter max, localStorage persistence, double-click reset, keyboard arrows/Home, Reply uses the same window), mobile Gmail (list, Load more, reader+Back state preservation, multi-select, search, drawer, compose full-window + handle hidden + send, dark contrast, split still content-area), 390px overflow audit for calendar/admin/forms/accounts/domains/settings/booking, tablet Gmail + split. Generates the 13 screenshots above (`compose-resize.png` included). |
+| `app/scripts/mail-select-mobile-smoke.mjs` | Headless Chrome (1440×900, 390×844 touch @2x, 768×1024): Gmail default layout, Gmail rows/icons/star/reader+Back, Load more + thread merge + footer, full multi-select (Shift ranges on checkbox and row, select-all/indeterminate, all bulk actions, Clear, Esc, category/search/folder resets), split layout (event switch, PUT+reload, pagination, bulk, reader pane), per-account layouts via topbar switcher, **desktop compose resize** (accent outer-curve handle geometry, drag grow/shrink with bottom-right anchored, 380×360 min, viewport-gutter max, localStorage persistence, double-click reset, keyboard arrows/Home, Reply uses the same window), **Empty Trash from the Trash list** (bar + in-app confirm modal: cancel keeps, confirm empties + counts reset, reader entry, 390px mobile), mobile Gmail (list, Load more, reader+Back state preservation, multi-select, search, drawer, compose full-window + handle hidden + send, dark contrast, split still content-area), 390px overflow audit for calendar/admin/forms/accounts/domains/settings/booking, tablet Gmail + split. Generates the 15 screenshots above (`compose-resize.png`, `trash-empty-list.png`, `trash-empty-confirm.png` included). |
 
 Run from `app/` after `pnpm build`:
 

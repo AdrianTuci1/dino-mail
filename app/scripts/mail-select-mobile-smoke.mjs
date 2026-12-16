@@ -97,6 +97,8 @@ const SHOTS = {
   mobileDrawer: path.join(SCREENSHOT_DIR, 'mobile-drawer.png'),
   mobileCompose: path.join(SCREENSHOT_DIR, 'mobile-compose.png'),
   composeResize: path.join(SCREENSHOT_DIR, 'compose-resize.png'),
+  trashEmpty: path.join(SCREENSHOT_DIR, 'trash-empty-list.png'),
+  trashEmptyConfirm: path.join(SCREENSHOT_DIR, 'trash-empty-confirm.png'),
   mobileDark: path.join(SCREENSHOT_DIR, 'mobile-mail-dark.png'),
   tablet: path.join(SCREENSHOT_DIR, 'tablet-mail.png'),
 };
@@ -601,6 +603,42 @@ const PAGE_HELPERS = `
       })(),
       overflow: window.__overflow(),
       drawerOpen: document.querySelector('.side')?.classList.contains('open') ?? false,
+    };
+  };
+  window.__trashLayout = () => {
+    const bar = document.querySelector('[data-trash-bar]');
+    const btn = document.querySelector('[data-trash-bar] [data-action="empty-trash"]');
+    const modal = document.querySelector('[data-modal="empty-trash"]');
+    const card = modal?.querySelector('.modal-card');
+    const R = window.__rect;
+    const modalBtn = action => {
+      const b = modal?.querySelector('[data-action="' + action + '"]');
+      return b
+        ? {text: b.textContent.replace(/\\s+/g, ' ').trim(), rect: R(b), disabled: b.disabled ?? false, visible: !!b.offsetParent}
+        : null;
+    };
+    return {
+      bar: R(bar),
+      barDisplay: bar ? getComputedStyle(bar).display : null,
+      note: bar?.querySelector('.trashbar-note')?.textContent?.trim() ?? '',
+      button: btn
+        ? {text: btn.textContent.replace(/\\s+/g, ' ').trim(), rect: R(btn), disabled: btn.disabled ?? false, visible: !!btn.offsetParent}
+        : null,
+      modal: modal
+        ? {
+            rect: R(card),
+            title: modal.querySelector('h2')?.textContent?.trim() ?? '',
+            subtitle: modal.querySelector('.modal-head-sub')?.textContent?.trim() ?? '',
+            body: modal.querySelector('.trash-confirm')?.innerText?.replace(/\\s+/g, ' ').trim().slice(0, 260) ?? '',
+            confirm: modalBtn('confirm-empty-trash'),
+            cancel: modalBtn('cancel-empty-trash'),
+          }
+        : null,
+      readerOpen: !!document.querySelector('.reader.open'),
+      rows: document.querySelectorAll('.mailcard').length,
+      listTitle: document.querySelector('.ltitle')?.textContent?.trim() ?? '',
+      error: document.querySelector('[role="alert"]')?.textContent?.trim() ?? null,
+      overflow: window.__overflow(),
     };
   };
   window.__contrast = selector => {
@@ -2382,6 +2420,199 @@ async function main() {
     await cdp.evaluate(`document.querySelector('.mback')?.click()`);
     await cdp.waitForJs('tablet split: Back returns to the list', `document.querySelector('.reader')?.classList.contains('open') === false`, 8000);
     await putLayout(ownerCookie, 'gmail');
+
+    // =========================================================================
+    // 6. EMPTY TRASH: visible from the Trash list + in-app confirmation
+    // =========================================================================
+    console.log('\n[empty trash from the Trash list]');
+    await setViewport(cdp, {width: 1440, height: 900, mobile: false, scale: 1});
+    await goto(
+      cdp,
+      `${appUrl}/mail`,
+      `!!document.querySelector('.list.gmail') && document.querySelectorAll('.mailcard').length === 50`,
+    );
+    const inboxForTrash = await listOf(ownerCookie, 'inbox');
+    const trashSeed = inboxForTrash.slice(0, 2);
+    for (const item of trashSeed) {
+      const moved = await api(`/api/mail/message/${item.id}/move`, {
+        method: 'POST',
+        cookie: ownerCookie,
+        body: {folder: 'trash'},
+      });
+      requireCondition(moved.status === 200, `seed move to trash failed: ${JSON.stringify(moved.body)}`);
+    }
+    const trashTotalBefore = (await api('/api/mail/list?folder=trash&limit=200', {cookie: ownerCookie})).body?.total ?? 0;
+    requireCondition(trashTotalBefore >= 2, `expected >=2 messages in Trash, got ${trashTotalBefore}`);
+    await cdp.evaluate(`(() => { const el = [...document.querySelectorAll('.side .nav')].find(e => e.innerText.trim().startsWith('Trash')); el?.click(); return true; })()`);
+    await cdp.waitForJs(
+      'Trash list with Empty Trash bar',
+      `window.__listTitle() === 'Trash' && window.__rows().length >= 2 && !!document.querySelector('[data-trash-bar] [data-action="empty-trash"]')`,
+      12000,
+    );
+    // Move came through the API behind the page's back: refresh so folder counts
+    // (sidebar Trash badge) catch up, exactly like an in-app move would.
+    await cdp.evaluate(`document.querySelector('.filter')?.click()`);
+    await cdp.waitForJs(
+      'Trash list + sidebar count refreshed after the moves',
+      `window.__rows().length === ${trashTotalBefore} && window.__sideCount('Trash') === ${trashTotalBefore}`,
+      10000,
+    );
+    const trashList = await cdp.evaluate('window.__trashLayout()');
+    check(
+      'Trash list (Gmail layout) shows an Empty Trash bar + visible button without opening a message',
+      trashList.barDisplay !== 'none' &&
+        trashList.note.includes('deleted forever') &&
+        trashList.button?.visible === true &&
+        trashList.button?.disabled === false &&
+        trashList.button?.text.includes('Empty Trash') &&
+        trashList.readerOpen === false &&
+        trashList.button.rect.left >= 0 &&
+        trashList.button.rect.right <= 1440 &&
+        trashList.overflow.docScrollWidth <= 1441,
+      JSON.stringify({bar: trashList.bar, note: trashList.note, button: trashList.button, readerOpen: trashList.readerOpen}),
+    );
+    await cdp.screenshot(SHOTS.trashEmpty);
+    check('screenshot trash-empty-list.png written', existsSync(SHOTS.trashEmpty), SHOTS.trashEmpty);
+
+    // Clicking it opens an in-app centered confirmation (not window.confirm).
+    await cdp.evaluate(`document.querySelector('[data-trash-bar] [data-action="empty-trash"]')?.click()`);
+    await cdp.waitForJs('Empty Trash confirmation modal opens', `!!document.querySelector('[data-modal="empty-trash"] .modal-card')`, 8000);
+    await sleep(200);
+    const trashModal = await cdp.evaluate('window.__trashLayout()');
+    const modalCentered = info => {
+      if (!info.modal) return false;
+      const r = info.modal.rect;
+      return Math.abs(r.left + r.width / 2 - 720) < 3 && r.top >= 0 && r.bottom <= 900 && r.width <= 500;
+    };
+    check(
+      'Empty Trash opens an in-app centered confirmation naming the count/mailbox + Cancel and a danger confirm',
+      modalCentered(trashModal) &&
+        trashModal.modal.title === 'Empty Trash?' &&
+        trashModal.modal.body.includes(`${trashTotalBefore} messages`) &&
+        trashModal.modal.body.includes(OWNER_EMAIL) &&
+        trashModal.modal.body.includes('cannot be undone') &&
+        trashModal.modal.cancel?.text === 'Cancel' &&
+        trashModal.modal.confirm?.text.includes('Empty Trash') &&
+        trashModal.modal.confirm?.visible === true &&
+        trashModal.modal.confirm?.disabled === false,
+      JSON.stringify({modal: trashModal.modal}),
+    );
+    await cdp.screenshot(SHOTS.trashEmptyConfirm);
+    check('screenshot trash-empty-confirm.png written', existsSync(SHOTS.trashEmptyConfirm), SHOTS.trashEmptyConfirm);
+
+    // Cancel keeps everything.
+    await cdp.evaluate(`document.querySelector('[data-modal="empty-trash"] [data-action="cancel-empty-trash"]')?.click()`);
+    await cdp.waitForJs('Empty Trash modal closes on Cancel', `!document.querySelector('[data-modal="empty-trash"]')`, 6000);
+    await sleep(250);
+    const trashAfterCancel = await cdp.evaluate('window.__trashLayout()');
+    const trashTotalAfterCancel = (await api('/api/mail/list?folder=trash&limit=200', {cookie: ownerCookie})).body?.total ?? -1;
+    check(
+      'Cancel closes the confirmation and keeps every Trash message',
+      trashAfterCancel.modal === null && trashAfterCancel.rows === trashTotalBefore && trashTotalAfterCancel === trashTotalBefore,
+      JSON.stringify({rows: trashAfterCancel.rows, total: trashTotalAfterCancel, expected: trashTotalBefore}),
+    );
+
+    // Confirm permanently empties Trash, updates counts and hides the bar.
+    await cdp.evaluate(`document.querySelector('[data-trash-bar] [data-action="empty-trash"]')?.click()`);
+    await cdp.waitForJs('Empty Trash confirmation reopens', `!!document.querySelector('[data-modal="empty-trash"] [data-action="confirm-empty-trash"]')`, 8000);
+    await cdp.evaluate(`document.querySelector('[data-modal="empty-trash"] [data-action="confirm-empty-trash"]')?.click()`);
+    await cdp.waitForJs(
+      'Trash is empty after confirming',
+      `!document.querySelector('[data-modal="empty-trash"]') && !!document.querySelector('.list') && !document.querySelector('[data-trash-bar]') && document.querySelectorAll('.mailcard').length === 0`,
+      15000,
+    );
+    const trashAfterEmpty = await cdp.evaluate('window.__trashLayout()');
+    const trashTotalAfterEmpty = (await api('/api/mail/list?folder=trash&limit=200', {cookie: ownerCookie})).body?.total ?? -1;
+    const trashCountInSidebar = await cdp.evaluate(`window.__sideCount('Trash')`);
+    check(
+      'confirming Empty Trash permanently deletes all Trash messages, hides the bar and resets the sidebar count to 0',
+      trashAfterEmpty.rows === 0 && trashAfterEmpty.barDisplay === null && trashTotalAfterEmpty === 0 && trashCountInSidebar === 0,
+      JSON.stringify({rows: trashAfterEmpty.rows, bar: trashAfterEmpty.barDisplay, total: trashTotalAfterEmpty, sidebar: trashCountInSidebar}),
+    );
+
+    // Reader entry point still works and uses the same in-app modal.
+    const extraSeed = (await listOf(ownerCookie, 'inbox')).find(item => !trashSeed.some(seed => seed.id === item.id));
+    requireCondition(extraSeed, 'could not find an inbox message for the reader Empty Trash check');
+    await api(`/api/mail/message/${extraSeed.id}/move`, {method: 'POST', cookie: ownerCookie, body: {folder: 'trash'}});
+    await cdp.evaluate(`document.querySelector('.filter')?.click()`);
+    await cdp.waitForJs('Trash list refreshes with the new message', `window.__rows().length === 1 && !!document.querySelector('[data-trash-bar]')`, 10000);
+    await cdp.evaluate(`document.querySelector('.mailcard')?.click()`);
+    await cdp.waitForJs(
+      'reader open in Trash with its Empty Trash button',
+      `!!document.querySelector('.reader.open [data-action="empty-trash-reader"]')`,
+      12000,
+    );
+    await cdp.evaluate(`document.querySelector('.reader [data-action="empty-trash-reader"]')?.click()`);
+    await cdp.waitForJs('reader Empty Trash opens the same in-app modal', `!!document.querySelector('[data-modal="empty-trash"] [data-action="confirm-empty-trash"]')`, 8000);
+    const readerTrashModal = await cdp.evaluate('window.__trashLayout()');
+    check(
+      'the reader toolbar Empty Trash opens the same confirmation and states the Trash count',
+      readerTrashModal.modal?.title === 'Empty Trash?' && readerTrashModal.modal?.body.includes('1 message'),
+      JSON.stringify(readerTrashModal.modal),
+    );
+    await cdp.evaluate(`document.querySelector('[data-modal="empty-trash"] [data-action="confirm-empty-trash"]')?.click()`);
+    await cdp.waitForJs(
+      'reader Empty Trash empties Trash, closes modal and returns to the list',
+      `!document.querySelector('[data-modal="empty-trash"]') && !document.querySelector('.reader.open') && document.querySelectorAll('.mailcard').length === 0`,
+      15000,
+    );
+    check(
+      'reader Empty Trash confirms, empties Trash and closes the reader',
+      ((await api('/api/mail/list?folder=trash&limit=200', {cookie: ownerCookie})).body?.total ?? -1) === 0,
+    );
+
+    // Mobile: the Trash bar + confirmation fit 390px and empty Trash from the list.
+    const mobileTrashSeed = (await listOf(ownerCookie, 'inbox')).find(item => item.id !== extraSeed.id);
+    await api(`/api/mail/message/${mobileTrashSeed.id}/move`, {method: 'POST', cookie: ownerCookie, body: {folder: 'trash'}});
+    await setViewport(cdp, {width: 390, height: 844, mobile: true, scale: 2});
+    await goto(cdp, `${appUrl}/mail`, `!!document.querySelector('.list.gmail') && document.querySelectorAll('.mailcard').length >= 1`);
+    await cdp.evaluate(`document.querySelector('.menubtn')?.click()`);
+    await cdp.waitForJs('mobile drawer open for Trash', `document.querySelector('.side')?.classList.contains('open') === true`, 5000);
+    await cdp.evaluate(`(() => { const el = [...document.querySelectorAll('.side .nav')].find(e => e.innerText.trim().startsWith('Trash')); el?.click(); return true; })()`);
+    await cdp.waitForJs(
+      'mobile Trash list shows the Empty Trash bar',
+      `window.__listTitle() === 'Trash' && !!document.querySelector('[data-trash-bar] [data-action="empty-trash"]')`,
+      12000,
+    );
+    await sleep(200);
+    const mobileTrash = await cdp.evaluate('window.__trashLayout()');
+    check(
+      'mobile: Trash bar + Empty Trash button fit 390px with no overflow',
+      mobileTrash.button?.visible === true &&
+        mobileTrash.button.rect.left >= 0 &&
+        mobileTrash.button.rect.right <= 390 &&
+        mobileTrash.button.rect.height >= 30 &&
+        mobileTrash.bar.left >= 0 &&
+        mobileTrash.bar.right <= 390 &&
+        mobileTrash.overflow.docScrollWidth <= 391,
+      JSON.stringify({bar: mobileTrash.bar, button: mobileTrash.button, overflow: mobileTrash.overflow}),
+    );
+    await cdp.evaluate(`document.querySelector('[data-trash-bar] [data-action="empty-trash"]')?.click()`);
+    await cdp.waitForJs('mobile Empty Trash modal opens', `!!document.querySelector('[data-modal="empty-trash"] .modal-card')`, 8000);
+    await sleep(200);
+    const mobileTrashModal = await cdp.evaluate('window.__trashLayout()');
+    check(
+      'mobile: the in-app Empty Trash confirmation fits the viewport with tappable Cancel/Confirm',
+      mobileTrashModal.modal.rect.left >= 0 &&
+        mobileTrashModal.modal.rect.right <= 390 &&
+        mobileTrashModal.modal.rect.top >= 0 &&
+        mobileTrashModal.modal.rect.bottom <= 844 &&
+        mobileTrashModal.modal.cancel?.rect.left >= 0 &&
+        mobileTrashModal.modal.cancel?.rect.right <= 390 &&
+        mobileTrashModal.modal.confirm?.rect.right <= 390 &&
+        mobileTrashModal.modal.confirm?.rect.height >= 28,
+      JSON.stringify({modal: mobileTrashModal.modal, overflow: mobileTrashModal.overflow}),
+    );
+    await cdp.evaluate(`document.querySelector('[data-modal="empty-trash"] [data-action="confirm-empty-trash"]')?.click()`);
+    await cdp.waitForJs(
+      'mobile: Empty Trash empties Trash and closes the modal',
+      `!document.querySelector('[data-modal="empty-trash"]') && document.querySelectorAll('.mailcard').length === 0 && !document.querySelector('[data-trash-bar]')`,
+      15000,
+    );
+    check(
+      'mobile: confirming Empty Trash from the list permanently empties Trash',
+      ((await api('/api/mail/list?folder=trash&limit=200', {cookie: ownerCookie})).body?.total ?? -1) === 0,
+    );
 
     // ---- page health -----------------------------------------------------------
     const exceptions = cdp.events.filter(event => event.method === 'Runtime.exceptionThrown');

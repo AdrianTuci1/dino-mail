@@ -39,9 +39,11 @@ import {
 } from '../mail-extra';
 import {IDENTITY_CHANGED_EVENT} from '../settings-api';
 import {fetchDraft, type ComposeDraftPrefill} from '../compose-api';
+import {Modal} from '../Modal';
 import '../mail-view.css';
 import '../mail-mobile.css';
 import {
+  AlertTriangle,
   Archive,
   ArrowLeft,
   CalendarDays,
@@ -1274,6 +1276,9 @@ export function MailScreen({
   const [error, setError] = useState<string | null>(null);
   const [readerError, setReaderError] = useState<string | null>(null);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+  /** In-app Empty Trash confirmation (native confirm can be blocked/suppressed). */
+  const [emptyTrashConfirm, setEmptyTrashConfirm] = useState(false);
+  const [emptyTrashError, setEmptyTrashError] = useState<string | null>(null);
   /** Draft shown in the reader's inline "Add category" chip. */
   const [tagDraft, setTagDraft] = useState('');
   /** Draft id currently being fetched for the composer (blocks double clicks). */
@@ -2130,22 +2135,40 @@ export function MailScreen({
     setReaderOpen(false);
   }
 
-  /** Permanently empties the acting account's Trash (owner/admin only). */
+  /** Opens the in-app confirmation for permanently emptying the acting account's Trash. */
+  function requestEmptyTrash(): void {
+    if (busy || emptyingTrash || total === 0) return;
+    setEmptyTrashError(null);
+    setEmptyTrashConfirm(true);
+  }
+
+  function closeEmptyTrashConfirm(): void {
+    if (emptyingTrash) return;
+    setEmptyTrashConfirm(false);
+    setEmptyTrashError(null);
+  }
+
+  /**
+   * Permanently empties the acting account's Trash (owner/admin only, enforced
+   * server-side). Called from the in-app confirmation modal; on success refreshes
+   * folders/counts, clears any selection and closes the reader.
+   */
   async function emptyTrashFolder(): Promise<void> {
     if (busy || emptyingTrash) return;
-    const label = FOLDER_LABELS[folder] ?? 'Trash';
-    const confirmed = window.confirm(
-      `Permanently delete every message in ${label}${accountEmail ? ` of ${accountEmail}` : ''}? This cannot be undone.`,
-    );
-    if (!confirmed) return;
     setEmptyingTrash(true);
+    setEmptyTrashError(null);
     setError(null);
     const result = await emptyTrash();
     setEmptyingTrash(false);
     if (!result.ok) {
+      setEmptyTrashError(result.message);
       setError(result.message);
       return;
     }
+    setEmptyTrashConfirm(false);
+    setEmptyTrashError(null);
+    setSelectedThreads(new Set());
+    setAnchorThreadId(null);
     refreshAll();
     setReaderOpen(false);
   }
@@ -2257,6 +2280,21 @@ export function MailScreen({
             </>
           )}
         </div>
+        {folder === 'trash' && activeSearch === null && total > 0 ? (
+          <div className="trashbar" data-trash-bar="true">
+            <span className="trashbar-note">Messages here are deleted forever.</span>
+            <button
+              type="button"
+              className="btn secondary sm"
+              data-action="empty-trash"
+              title="Permanently delete every message in this Trash"
+              disabled={busy || emptyingTrash || items.length === 0}
+              onClick={() => requestEmptyTrash()}>
+              <Trash2 size={14} strokeWidth={1.7} aria-hidden />
+              {emptyingTrash ? 'Emptying…' : 'Empty Trash'}
+            </button>
+          </div>
+        ) : null}
         {someSelected ? (
           <div className="selbar" role="toolbar" aria-label="Actions for the selected conversations">
             <button
@@ -2573,12 +2611,13 @@ export function MailScreen({
               ))}
             </select>
           </span>
-          {folder === 'trash' ? (
+          {folder === 'trash' && activeSearch === null ? (
             <button
               className="btn secondary sm"
+              data-action="empty-trash-reader"
               title="Permanently delete every message in this Trash"
               disabled={busy || emptyingTrash || items.length === 0}
-              onClick={() => void emptyTrashFolder()}>
+              onClick={() => requestEmptyTrash()}>
               <Trash2 size={14} strokeWidth={1.7} aria-hidden />
               {emptyingTrash ? 'Emptying…' : 'Empty Trash'}
             </button>
@@ -2744,6 +2783,64 @@ export function MailScreen({
           </>
         )}
       </main>
+
+      {emptyTrashConfirm ? (
+        <Modal
+          name="empty-trash"
+          title="Empty Trash?"
+          subtitle={accountEmail || undefined}
+          size="sm"
+          busy={emptyingTrash}
+          onClose={closeEmptyTrashConfirm}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn danger sm"
+                data-action="confirm-empty-trash"
+                disabled={emptyingTrash}
+                onClick={() => void emptyTrashFolder()}>
+                <Trash2 size={14} strokeWidth={1.7} aria-hidden />
+                {emptyingTrash ? 'Emptying…' : 'Empty Trash'}
+              </button>
+              <div className="spacer" />
+              <button
+                type="button"
+                className="btn secondary sm"
+                data-action="cancel-empty-trash"
+                disabled={emptyingTrash}
+                onClick={closeEmptyTrashConfirm}>
+                Cancel
+              </button>
+            </>
+          }>
+          <div className="trash-confirm">
+            <span className="trash-confirm-icon" aria-hidden="true">
+              <AlertTriangle size={18} strokeWidth={1.8} />
+            </span>
+            <div className="trash-confirm-body">
+              <p className="trash-confirm-lead">
+                Permanently delete <b>{total} message{total === 1 ? '' : 's'}</b> from Trash
+                {accountEmail ? (
+                  <>
+                    {' '}of <b>{accountEmail}</b>
+                  </>
+                ) : null}
+                ?
+              </p>
+              <p className="trash-confirm-note">
+                This cannot be undone. Every message in Trash, with its attachments and categories,
+                is removed for good.
+              </p>
+              {emptyTrashError ? (
+                <div className="trash-confirm-error" role="alert">
+                  {emptyTrashError}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </Modal>
+      ) : null}
     </>
   );
 }

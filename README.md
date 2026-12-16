@@ -21,8 +21,10 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   full-screen compose on phones). **Compose / Reply / Forward** open in a
   bottom-right window that is **resizable from its top-left accent outer curve**
   (drag the 1.5px curve; double-click or Home resets; size is remembered; hidden
-  on phones where compose is full-screen). The topbar mailbox switcher shows
-  each mailbox's profile image (or initials).
+  on phones where compose is full-screen). **Empty Trash** is available right
+  from the Trash list bar (desktop + mobile) and from the reader toolbar, with an
+  in-app confirmation showing the count and mailbox. The topbar mailbox switcher
+  shows each mailbox's profile image (or initials).
 - **Postbox, not just a client** — real SMTP inbound (+STARTTLS), IMAP4rev1
   (STARTTLS/TLS, QRESYNC, SORT/THREAD, keywords), SMTP submission with
   STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
@@ -91,6 +93,7 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [multi-select](docs/screens/mail-multiselect.png) · [mail](docs/screens/mail.png) ·
 [mobile mail](docs/screens/mobile-mail-list.png) · [mobile reader](docs/screens/mobile-mail-reader.png) ·
 [mobile compose](docs/screens/mobile-compose.png) · [resizable compose](docs/screens/compose-resize.png) · [mobile drawer](docs/screens/mobile-drawer.png) ·
+[empty trash](docs/screens/trash-empty-list.png) · [empty trash confirm](docs/screens/trash-empty-confirm.png) ·
 [calendar](docs/screens/calendar.png) · [week view](docs/screens/calendar-week.png) ·
 [day view](docs/screens/calendar-day.png) · [availability picker](docs/screens/calendar-availability.png) ·
 [content templates](docs/screens/calendar-templates.png) · [booking](docs/screens/booking.png) ·
