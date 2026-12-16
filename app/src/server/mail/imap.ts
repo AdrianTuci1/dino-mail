@@ -89,8 +89,16 @@ const QRESYNC_SUPPORTED = qresyncStoreAvailable();
 
 /** Capabilities that always apply (STARTTLS is added per connection when available). */
 const BASE_CAPABILITIES =
-  'IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE UNSELECT ID SORT THREAD=ORDEREDSUBJECT THREAD=REFERENCES CONDSTORE ENABLE' +
+  'IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE UNSELECT ID SORT THREAD=ORDEREDSUBJECT THREAD=REFERENCES CONDSTORE ENABLE SPECIAL-USE LITERAL+' +
   (QRESYNC_SUPPORTED ? ' QRESYNC' : '');
+
+/**
+ * Opt-in protocol tracing for client-compatibility debugging (`IMAP_DEBUG=1`).
+ * Logs connection open/close, command names + safe argument summaries (LOGIN
+ * user only, never passwords/literals) and abrupt-close codes. Off by default
+ * so mail content and addresses do not end up in routine logs.
+ */
+const IMAP_DEBUG = process.env.IMAP_DEBUG === '1' || process.env.IMAP_DEBUG === 'true';
 
 /** Charsets SORT/THREAD accept for the search criteria (RFC 5256 requires these two). */
 const SUPPORTED_CHARSETS = new Set(['US-ASCII', 'UTF-8', 'ASCII']);
@@ -101,8 +109,12 @@ const ROLE_NAMES: Record<string, string> = {
   sent: 'Sent',
   draft: 'Drafts',
   archive: 'Archive',
+  spam: 'Spam',
   trash: 'Trash',
 };
+
+/** Names Apple Mail / other clients use for the junk mailbox (mapped to role spam). */
+const JUNK_NAME_RE = /^(?:junk|junk[ -]?e-?mail|spam)$/i;
 
 /** Side tables owned by the IMAP layer (db.ts is deliberately left untouched). */
 db.exec(`
@@ -156,6 +168,8 @@ interface ConnectionState {
   accountId: string | null;
   selected: SelectedMailbox | null;
   idle: {tag: string; timer: ReturnType<typeof setInterval>} | null;
+  /** AUTHENTICATE PLAIN waiting for its base64 continuation line. */
+  sasl: {tag: string} | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +206,7 @@ function resolveMailbox(accountId: string, requested: string): MailboxRow | null
   if (name.length === 0) return null;
   for (const [role, display] of Object.entries(ROLE_NAMES)) {
     if (display.toUpperCase() === name.toUpperCase()) return findRoleMailbox(accountId, role);
+    if (role === 'spam' && JUNK_NAME_RE.test(name)) return findRoleMailbox(accountId, role);
   }
   const row = db
     .prepare(
@@ -1084,6 +1099,8 @@ function specialUse(mailbox: MailboxRow): string {
       return ' \\Archive';
     case 'trash':
       return ' \\Trash';
+    case 'spam':
+      return ' \\Junk';
     default:
       return '';
   }
@@ -1353,10 +1370,15 @@ class ImapConnection {
   /** Non-null when this connection was accepted on a STARTTLS-capable listener. */
   private readonly startTlsConfig: ImapTlsConfig | null;
   private reader = new ImapCommandReader();
-  private readonly state: ConnectionState = {authed: false, accountId: null, selected: null, idle: null};
+  private readonly state: ConnectionState = {authed: false, accountId: null, selected: null, idle: null, sasl: null};
   private closed = false;
   /** True once the socket has been upgraded with STARTTLS (or was accepted with implicit TLS). */
   private tlsActive = false;
+  /** Remote endpoint for diagnostics (e.g. 78.97.142.219:52344). */
+  private readonly remote: string;
+  /** Diagnostics counters (only logged when IMAP_DEBUG=1). */
+  private readonly openedAt = Date.now();
+  private debugCommands = 0;
   /** STARTTLS negotiation is in progress: the plaintext reader must stay quiet. */
   private upgrading = false;
   /** Set by any CONDSTORE enabling command (RFC 7162 3.1). */
@@ -1370,27 +1392,47 @@ class ImapConnection {
 
   constructor(socket: Socket, startTlsConfig: ImapTlsConfig | null = null) {
     this.socket = socket;
+    this.remote = `${socket.remoteAddress ?? '?'}:${socket.remotePort ?? '?'}`;
     this.startTlsConfig = startTlsConfig;
     this.tlsActive = typeof (socket as {encrypted?: boolean}).encrypted === 'boolean'
       ? Boolean((socket as {encrypted?: boolean}).encrypted)
       : false;
   }
 
-  /** The CAPABILITY list for this connection: STARTTLS only before the TLS upgrade. */
+  /**
+   * The CAPABILITY list for this connection: STARTTLS only before the TLS
+   * upgrade; AUTH=PLAIN + SASL-IR only before authentication (RFC 3501 §7.2:
+   * AUTH= mechanisms are only advertised in the non-authenticated state).
+   * Apple Mail prefers `AUTHENTICATE PLAIN <initial-response>` when SASL-IR is
+   * advertised, and falls back to LOGIN otherwise.
+   */
   private capabilities(): string {
+    const authPart = this.state.authed ? '' : ' AUTH=PLAIN SASL-IR';
+    const base = `${BASE_CAPABILITIES}${authPart}`;
     return this.startTlsConfig !== null && !this.tlsActive && !this.upgrading
-      ? `${BASE_CAPABILITIES} STARTTLS`
-      : BASE_CAPABILITIES;
+      ? `${base} STARTTLS`
+      : base;
   }
 
   start(): void {
     this.write(`* OK [CAPABILITY ${this.capabilities()}] DinoMail IMAP ready\r\n`);
+    if (IMAP_DEBUG) {
+      console.log(`[imap] open ${this.remote} tls=${this.tlsActive ? 'yes' : 'no'}`);
+    }
     this.socket.on('data', this.dataListener);
     this.socket.on('error', error => {
-      console.error('[imap] socket error', error.message);
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      console.error(`[imap] socket error${code ? ` ${code}` : ''} ${error.message} remote=${this.remote}`);
       this.cleanup();
     });
-    this.socket.on('close', () => this.cleanup());
+    this.socket.on('close', () => {
+      if (IMAP_DEBUG) {
+        console.log(
+          `[imap] close ${this.remote} after ${Date.now() - this.openedAt}ms cmds=${this.debugCommands} authed=${this.state.authed ? 'yes' : 'no'} selected=${this.state.selected?.name ?? '-'}`,
+        );
+      }
+      this.cleanup();
+    });
   }
 
   private cleanup(): void {
@@ -1482,7 +1524,7 @@ class ImapConnection {
     secureSocket.on('error', error => {
       // Peers closing abruptly is routine; do not cry wolf over it.
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'ECONNRESET' && code !== 'EPIPE') console.error('[imap] TLS socket error', error.message);
+      if (code !== 'ECONNRESET' && code !== 'EPIPE') console.error('[imap] TLS socket error', error.message, 'remote=' + this.remote);
       this.cleanup();
     });
     secureSocket.on('close', () => this.cleanup());
@@ -1490,7 +1532,7 @@ class ImapConnection {
       // The handshake succeeded: drop the handshake deadline and log the cipher.
       secureSocket.setTimeout(0);
       const cipher = secureSocket.getCipher();
-      console.log(`[imap] STARTTLS established (${cipher?.standardName ?? cipher?.name ?? 'unknown'})`);
+      console.log(`[imap] STARTTLS established (${cipher?.standardName ?? cipher?.name ?? 'unknown'}) remote=${this.remote}`);
     });
     secureSocket.setTimeout(30_000, () => {
       if (this.closed) return;
@@ -1518,6 +1560,23 @@ class ImapConnection {
     }
   }
 
+  /** Safe one-line argument summary for IMAP_DEBUG traces (never passwords/literal bodies). */
+  private debugCommandSummary(commandName: string, args: ImapArg[]): string {
+    if (commandName === 'LOGIN') {
+      return `user=${argText(args[0])} password=<redacted>`;
+    }
+    const part = (arg: ImapArg): string => {
+      if (arg.literal !== undefined) return `{literal ${arg.literal.length}b}`;
+      if (arg.list !== undefined) return `(${arg.list.map(part).join(' ')})`;
+      return arg.text;
+    };
+    return args
+      .slice(0, 10)
+      .map(part)
+      .join(' ')
+      .slice(0, 180);
+  }
+
   private async dispatch(command: ImapCommand): Promise<void> {
     const tokens = command.tokens;
     const first = argText(tokens[0]);
@@ -1533,6 +1592,15 @@ class ImapConnection {
       return;
     }
 
+    // AUTHENTICATE continuation: the client's base64 SASL response arrives as a
+    // bare line (no tag/command), so consume it before parsing commands.
+    if (this.state.sasl) {
+      const pending = this.state.sasl;
+      this.state.sasl = null;
+      await this.finishAuthenticate(pending.tag, argText(tokens[0]));
+      return;
+    }
+
     // A command arriving while idling: end IDLE first, then process it.
     if (this.state.idle) this.endIdle();
 
@@ -1544,6 +1612,10 @@ class ImapConnection {
     const tag = first;
     const commandName = argText(tokens[1]).toUpperCase();
     const args = tokens.slice(2);
+    if (IMAP_DEBUG) {
+      this.debugCommands += 1;
+      console.log(`[imap] cmd ${this.remote} ${tag} ${commandName} ${this.debugCommandSummary(commandName, args)}`);
+    }
 
     switch (commandName) {
       case 'CAPABILITY':
@@ -1561,6 +1633,9 @@ class ImapConnection {
         return;
       case 'ENABLE':
         this.handleEnable(tag, args);
+        return;
+      case 'AUTHENTICATE':
+        await this.handleAuthenticate(tag, args);
         return;
       case 'LOGIN':
         await this.handleLogin(tag, args);
@@ -1706,13 +1781,68 @@ class ImapConnection {
   private async handleLogin(tag: string, args: ImapArg[]): Promise<void> {
     const user = argText(args[0]).trim();
     const password = argText(args[1]);
+    await this.verifyAndFinishAuth(tag, user, password, 'LOGIN');
+  }
+
+  /**
+   * AUTHENTICATE PLAIN (RFC 4616), with or without SASL-IR initial response.
+   * Apple Mail (iOS 18+/26) authenticates with `AUTHENTICATE PLAIN <base64>`
+   * when AUTH=PLAIN/SASL-IR are advertised; without this command it received
+   * `BAD unsupported command` and looped/reconnected.
+   */
+  private async handleAuthenticate(tag: string, args: ImapArg[]): Promise<void> {
+    const mechanism = argText(args[0]).toUpperCase();
+    if (mechanism !== 'PLAIN') {
+      this.write(`${tag} NO [AUTHENTICATIONFAILED] Unsupported authentication mechanism\r\n`);
+      return;
+    }
+    if (args.length >= 2) {
+      const initial = argText(args[1]);
+      await this.finishAuthenticate(tag, initial === '=' ? '' : initial);
+      return;
+    }
+    // No SASL-IR: ask for the base64 PLAIN response on a continuation line.
+    this.state.sasl = {tag};
+    this.write('+ \r\n');
+  }
+
+  /** Decodes a base64 PLAIN response (`[authzid] NUL authcid NUL passwd`) and verifies it. */
+  private async finishAuthenticate(tag: string, base64: string): Promise<void> {
+    let decoded = '';
+    try {
+      decoded = Buffer.from(base64.trim(), 'base64').toString('utf8');
+    } catch {
+      decoded = '';
+    }
+    const parts = decoded.split('\0');
+    let user = '';
+    let password = '';
+    if (parts.length >= 3) {
+      user = parts[1] ?? '';
+      password = parts.slice(2).join('\0');
+    } else if (parts.length === 2) {
+      // Some clients omit the (empty) authzid component.
+      user = parts[0] ?? '';
+      password = parts[1] ?? '';
+    }
+    await this.verifyAndFinishAuth(tag, user.trim(), password, 'AUTHENTICATE');
+  }
+
+  /** Shared credential check for LOGIN and AUTHENTICATE PLAIN. */
+  private async verifyAndFinishAuth(
+    tag: string,
+    userInput: string,
+    password: string,
+    verb: 'LOGIN' | 'AUTHENTICATE',
+  ): Promise<void> {
+    const user = userInput.trim();
 
     if (authDisabled()) {
       const devAccount = devLoginAccount(user);
       if (devAccount) {
         this.state.authed = true;
         this.state.accountId = devAccount.id;
-        this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] LOGIN completed\r\n`);
+        this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
       } else {
         this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
       }
@@ -1728,16 +1858,19 @@ class ImapConnection {
     try {
       account = await verifyMailCredentials(user, password, 'imap');
     } catch (error) {
-      console.error('[imap] LOGIN verification failed', error);
+      console.error(`[imap] ${verb} verification failed`, error);
     }
 
-    // Multi-account: this connection now serves exactly the account LOGIN
-    // verified. Every mailbox/message query below is scoped to it, so two
-    // clients logged into different accounts cannot see each other's mail.
+    // Multi-account: this connection now serves exactly the account verified
+    // here. Every mailbox/message query below is scoped to it, so two clients
+    // logged into different accounts cannot see each other's mail.
+    if (IMAP_DEBUG) {
+      console.log(`[imap] ${verb.toLowerCase()} ${account ? 'ok' : 'failed'} remote=${this.remote} user=${user}`);
+    }
     if (account) {
       this.state.authed = true;
       this.state.accountId = account.id;
-      this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] LOGIN completed\r\n`);
+      this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
     } else {
       this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
     }
@@ -1797,7 +1930,7 @@ class ImapConnection {
     if (!this.requireAuth(tag)) return;
     const requested = argText(args[0]).trim();
     for (const [role, display] of Object.entries(ROLE_NAMES)) {
-      if (display.toUpperCase() === requested.toUpperCase()) {
+      if (display.toUpperCase() === requested.toUpperCase() || (role === 'spam' && JUNK_NAME_RE.test(requested))) {
         ensureRoleMailbox(this.accountId(), role);
         this.write(`${tag} OK CREATE completed\r\n`);
         return;
@@ -2754,6 +2887,9 @@ export function startImapServer(port = Number(process.env.IMAP_PORT ?? 1143), ho
   let server: Server;
   if (tlsOptions && mode === 'implicit') {
     server = createTlsServer(tlsOptions, implicitHandler) as unknown as Server;
+    server.on('tlsClientError', error => {
+      console.error('[imap] TLS client error', (error as NodeJS.ErrnoException).code ?? '', error.message);
+    });
   } else {
     server = createServer(plainHandler);
   }
@@ -2766,6 +2902,9 @@ export function startImapServer(port = Number(process.env.IMAP_PORT ?? 1143), ho
     } else {
       const implicitServer = createTlsServer(tlsOptions as TlsOptions, implicitHandler);
       implicitServer.on('error', error => console.error('[imap] implicit TLS server error', error.message));
+      implicitServer.on('tlsClientError', error => {
+        console.error('[imap] TLS client error', (error as NodeJS.ErrnoException).code ?? '', error.message);
+      });
       implicitServer.listen(tlsPort, host, () => {
         console.log(`[imap] implicit TLS listening on ${host}:${tlsPort}`);
       });
