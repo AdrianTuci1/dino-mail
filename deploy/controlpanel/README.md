@@ -200,8 +200,15 @@ renews with DNS-01 and restarts both services (the app reads the PEM files at
 startup; Caddy also loads them at startup):
 
 ```cron
-17 4 * * * docker run --rm -v /etc/morrow/letsencrypt:/etc/letsencrypt -v /etc/morrow/cloudflare.ini:/cloudflare.ini:ro certbot/dns-cloudflare renew --quiet && docker service update --force morrow_app >/dev/null && docker service update --force morrow_caddy >/dev/null
+17 4 * * * /usr/local/bin/morrow-cert-renew.sh >> /var/log/morrow-cert-renew.log 2>&1
 ```
+
+The script (`deploy/controlpanel/cert-renew.sh`) runs certbot DNS-01 and restarts
+`morrow_app` + `morrow_caddy` **only when `fullchain.pem` actually changed**
+(compares SHA-256 before/after). An unconditional restart after `certbot renew`
+caused a brief daily 502 window even when the certificate was not due; the log
+now records either "certificate renewed … restarting" or "certificate not due;
+services not restarted".
 
 ## Security hardening (2026-12-16)
 
