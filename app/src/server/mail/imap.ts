@@ -1856,6 +1856,7 @@ class ImapConnection {
       if (devAccount) {
         this.state.authed = true;
         this.state.accountId = devAccount.id;
+        this.ensureStandardMailboxes(devAccount.id);
         this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
       } else {
         this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
@@ -1884,9 +1885,27 @@ class ImapConnection {
     if (account) {
       this.state.authed = true;
       this.state.accountId = account.id;
+      this.ensureStandardMailboxes(account.id);
       this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
     } else {
       this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+    }
+  }
+
+  /**
+   * Apple Mail (and other clients) expect the standard special-use folders to
+   * exist when the first LIST/SELECT runs; create the empty role mailboxes on
+   * successful IMAP auth so \Inbox \Sent \Drafts \Archive \Junk \Trash are all
+   * advertised (INBOX + Sent + Trash usually exist already; web users see empty
+   * Drafts/Archive/Spam instead of NO [NONEXISTENT] probes).
+   */
+  private ensureStandardMailboxes(accountId: string): void {
+    for (const role of ['inbox', 'sent', 'draft', 'archive', 'spam', 'trash'] as const) {
+      try {
+        ensureRoleMailbox(accountId, role);
+      } catch (error) {
+        console.error(`[imap] ensure standard mailbox ${role} failed`, error);
+      }
     }
   }
 
