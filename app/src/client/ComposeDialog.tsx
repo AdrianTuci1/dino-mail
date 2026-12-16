@@ -16,7 +16,13 @@
  * send deletes it (no stale draft left in Drafts).
  */
 
-import {useEffect, useRef, useState} from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {Check, Paperclip, Send, Trash2, X} from 'lucide-react';
 import {
   MAX_ATTACHMENT_FILES,
@@ -66,6 +72,63 @@ const AUTOSAVE_IDLE_MS = 2000;
 /** How long the "✓ Draft saved" badge stays visible. */
 const SAVED_BADGE_MS = 2500;
 
+/**
+ * Compose window size (desktop only; phones use the full-window sheet).
+ *
+ * The window is docked bottom-right; dragging the accent outer curve at its
+ * top-left corner changes width and height (the bottom-right corner stays put).
+ * Size is stored per browser so the next compose/reply/forward reopens at the
+ * last chosen size; double-click (or Home/0 on the handle) resets to the default
+ * 520px card. Bounds keep the window reachable inside the 24px overlay gutter.
+ */
+const COMPOSE_SIZE_KEY = 'dino-mail:compose-size:v1';
+const COMPOSE_MIN_WIDTH = 380;
+const COMPOSE_MIN_HEIGHT = 360;
+const COMPOSE_VIEWPORT_GUTTER = 48;
+
+interface ComposeSize {
+  width: number;
+  height: number;
+}
+
+function clampComposeSize(size: ComposeSize): ComposeSize {
+  const maxWidth = Math.max(COMPOSE_MIN_WIDTH, window.innerWidth - COMPOSE_VIEWPORT_GUTTER);
+  const maxHeight = Math.max(COMPOSE_MIN_HEIGHT, window.innerHeight - COMPOSE_VIEWPORT_GUTTER);
+  return {
+    width: Math.round(Math.min(Math.max(size.width, COMPOSE_MIN_WIDTH), maxWidth)),
+    height: Math.round(Math.min(Math.max(size.height, COMPOSE_MIN_HEIGHT), maxHeight)),
+  };
+}
+
+function readStoredComposeSize(): ComposeSize | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(COMPOSE_SIZE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ComposeSize>;
+    if (
+      typeof parsed.width !== 'number' ||
+      typeof parsed.height !== 'number' ||
+      !Number.isFinite(parsed.width) ||
+      !Number.isFinite(parsed.height)
+    ) {
+      return null;
+    }
+    return clampComposeSize({width: parsed.width, height: parsed.height});
+  } catch {
+    return null;
+  }
+}
+
+function storeComposeSize(size: ComposeSize | null): void {
+  try {
+    if (size) window.localStorage.setItem(COMPOSE_SIZE_KEY, JSON.stringify(size));
+    else window.localStorage.removeItem(COMPOSE_SIZE_KEY);
+  } catch {
+    // Storage may be disabled (private mode); resizing still works for this open.
+  }
+}
+
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 export function ComposeDialog({
@@ -109,6 +172,21 @@ export function ComposeDialog({
   const savedBadgeTimerRef = useRef<number | null>(null);
   const saveChainRef = useRef<Promise<unknown> | null>(null);
 
+  // Resizable compose card (desktop): `size` null = the CSS default (520px wide,
+  // auto height). Dragging the top-left accent curve adjusts both dimensions.
+  const [size, setSize] = useState<ComposeSize | null>(() => readStoredComposeSize());
+  const sizeRef = useRef<ComposeSize | null>(size);
+  sizeRef.current = size;
+  const [resizing, setResizing] = useState(false);
+  const composerRef = useRef<HTMLDivElement | null>(null);
+  const resizeDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startWidth: number;
+    startHeight: number;
+  } | null>(null);
+
   const contentKey = JSON.stringify([toValue, ccValue, bccValue, subjectValue, bodyValue]);
   const hasContent = [toValue, ccValue, bccValue, subjectValue, bodyValue].some(
     value => value.trim().length > 0,
@@ -144,6 +222,9 @@ export function ComposeDialog({
     sendingRef.current = false;
     sentRef.current = false;
     discardedRef.current = false;
+    resizeDragRef.current = null;
+    setResizing(false);
+    setSize(readStoredComposeSize());
     // Intentionally keyed on `open` only: the prefill is read when it opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -182,6 +263,33 @@ export function ComposeDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, sending, sent, dirty, hasContent, contentKey]);
 
+  // Keep a chosen size inside the viewport when the browser window shrinks.
+  useEffect(() => {
+    if (!open) return;
+    function onViewportResize(): void {
+      setSize(previous => {
+        if (!previous) return previous;
+        const next = clampComposeSize(previous);
+        return next.width === previous.width && next.height === previous.height ? previous : next;
+      });
+    }
+    window.addEventListener('resize', onViewportResize);
+    return () => window.removeEventListener('resize', onViewportResize);
+  }, [open]);
+
+  // While dragging the corner, keep the resize cursor and suppress text selection.
+  useEffect(() => {
+    if (!resizing) return;
+    const previousCursor = document.body.style.cursor;
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'nwse-resize';
+    document.body.style.userSelect = 'none';
+    return () => {
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+    };
+  }, [resizing]);
+
   // The app also handles Escape; doing it here keeps the dialog self-contained.
   useEffect(() => {
     if (!open) return;
@@ -194,6 +302,94 @@ export function ComposeDialog({
   }, [open, sending, onClose]);
 
   if (!open) return null;
+
+  // ---- top-left corner resize ------------------------------------------------
+  // The window is anchored bottom-right by the overlay; dragging the top-left
+  // handle left/up grows width/height, right/down shrinks them. Pointer capture
+  // keeps the drag alive even when the pointer leaves the small arc.
+  function startResize(event: ReactPointerEvent<HTMLButtonElement>): void {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const rect = composerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Synthetic/stale pointer: drag still works while the pointer stays on the handle.
+    }
+    resizeDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startWidth: rect.width,
+      startHeight: rect.height,
+    };
+    const start = clampComposeSize({width: rect.width, height: rect.height});
+    sizeRef.current = start;
+    setSize(start);
+    setResizing(true);
+  }
+
+  function moveResize(event: ReactPointerEvent<HTMLButtonElement>): void {
+    const drag = resizeDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    const next = clampComposeSize({
+      width: drag.startWidth - (event.clientX - drag.startX),
+      height: drag.startHeight - (event.clientY - drag.startY),
+    });
+    if (sizeRef.current?.width === next.width && sizeRef.current?.height === next.height) return;
+    sizeRef.current = next;
+    setSize(next);
+  }
+
+  function finishResize(event: ReactPointerEvent<HTMLButtonElement>): void {
+    if (!resizeDragRef.current) return;
+    resizeDragRef.current = null;
+    setResizing(false);
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // already released
+    }
+    if (sizeRef.current) storeComposeSize(sizeRef.current);
+  }
+
+  function resetComposeSize(): void {
+    resizeDragRef.current = null;
+    setResizing(false);
+    sizeRef.current = null;
+    setSize(null);
+    storeComposeSize(null);
+  }
+
+  /** Keyboard resize: arrows nudge (Shift = 40px), Home/0 resets the default. */
+  function nudgeResize(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+    if (event.key === 'Home' || event.key === '0') {
+      event.preventDefault();
+      resetComposeSize();
+      return;
+    }
+    const step = event.shiftKey ? 40 : 16;
+    let widthDelta = 0;
+    let heightDelta = 0;
+    if (event.key === 'ArrowLeft') widthDelta = step;
+    else if (event.key === 'ArrowRight') widthDelta = -step;
+    else if (event.key === 'ArrowUp') heightDelta = step;
+    else if (event.key === 'ArrowDown') heightDelta = -step;
+    else return;
+    event.preventDefault();
+    const current = composerRef.current?.getBoundingClientRect();
+    if (!current) return;
+    const base = sizeRef.current ?? {width: current.width, height: current.height};
+    const next = clampComposeSize({width: base.width + widthDelta, height: base.height + heightDelta});
+    sizeRef.current = next;
+    setSize(next);
+    storeComposeSize(next);
+  }
 
   /**
    * Upserts the draft row. Serialized through `saveChainRef` so an autosave
@@ -401,11 +597,43 @@ export function ComposeDialog({
 
   return (
     <div
-      className="overlay on compose-overlay"
+      className={`overlay on compose-overlay${resizing ? ' resizing' : ''}`}
       onClick={event => {
         if (event.target === event.currentTarget) close();
       }}>
-      <div className="composer" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="composer-wrap" style={size ? {width: `${size.width}px`} : undefined}>
+        <button
+          type="button"
+          className="composer-resize"
+          aria-label="Resize message window"
+          title="Drag to resize · double-click to reset"
+          onPointerDown={startResize}
+          onPointerMove={moveResize}
+          onPointerUp={finishResize}
+          onPointerCancel={finishResize}
+          onLostPointerCapture={() => {
+            if (!resizeDragRef.current) return;
+            resizeDragRef.current = null;
+            setResizing(false);
+            if (sizeRef.current) storeComposeSize(sizeRef.current);
+          }}
+          onDoubleClick={event => {
+            event.preventDefault();
+            resetComposeSize();
+          }}
+          onKeyDown={nudgeResize}>
+          <svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" focusable="false">
+            <path className="composer-resize-halo" d="M 28 8 A 20 20 0 0 0 8 28" />
+            <path className="composer-resize-arc" d="M 28 8 A 20 20 0 0 0 8 28" />
+          </svg>
+        </button>
+        <div
+          ref={composerRef}
+          className="composer"
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+          style={size ? {width: '100%', height: `${size.height}px`} : undefined}>
         <div className="ch">
           <span>{sent ? 'Message sent' : title}</span>
           <button style={{color: 'var(--composer-head-ink)', display: 'inline-flex', opacity: 0.62}} aria-label="Close" onClick={close}>
@@ -600,6 +828,7 @@ export function ComposeDialog({
               </button>
             </>
           )}
+        </div>
         </div>
       </div>
     </div>

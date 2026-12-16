@@ -37,7 +37,8 @@ Screenshots (in `docs/screens/`):
 | [`mobile-mail-select.png`](screens/mobile-mail-select.png) | Mobile multi-select: selected row, "1 selected" bar fitting the viewport. |
 | [`mobile-mail-reader.png`](screens/mobile-mail-reader.png) | Mobile content-area reader (topbar kept): **Back** first in the toolbar, wrapped actions, HTML iframe, attachment chip. |
 | [`mobile-drawer.png`](screens/mobile-drawer.png) | Off-canvas sidebar drawer (Compose, folders, categories, workspace, close button, backdrop). |
-| [`mobile-compose.png`](screens/mobile-compose.png) | Full-window compose with usable To/Cc/Bcc/Subject/body and pinned Send/attachments footer. |
+| [`compose-resize.png`](screens/compose-resize.png) | Desktop compose/reply window resized from its top-left accent outer curve (bottom-right anchored, fields + footer pinned). |
+| [`mobile-compose.png`](screens/mobile-compose.png) | Full-window compose with usable To/Cc/Bcc/Subject/body and pinned Send/attachments footer (resize curve hidden). |
 | [`mobile-mail-dark.png`](screens/mobile-mail-dark.png) | Dark theme: Back/action buttons and plain-text reader body readable on dark surfaces. |
 | [`tablet-mail.png`](screens/tablet-mail.png) | 768×1024 tablet: single-pane Gmail list with hamburger; opening a mail uses the same content-area reader. |
 
@@ -137,6 +138,35 @@ PUT /api/settings/mail        {layout: 'gmail' | 'split'}   (session, acting acc
   mark-unread, archive/trash, move menu, category add/remove, Empty Trash.
 - **Browser Back** is not wired to the reader (the SPA router owns history);
   the UI Back button and Escape are the supported ways back. See limitations.
+
+### Compose / Reply / Forward window: resize from the top-left corner
+
+- **Desktop (`.composer-wrap` + `.composer`, bottom-right docked)**: the compose
+  window — New message, **Reply**, **Forward**, and Draft — is wrapped in
+  `.composer-wrap` and carries a `button.composer-resize` at its top-left
+  corner. The handle draws an **outer accent curve** (`path.composer-resize-arc`,
+  1.5px `var(--accent)`, 2px on hover/focus/drag, with a thin `var(--surface)`
+  halo so it reads on both light and dark scrims) ~4px outside the 16px rounded
+  corner; the 40×40 transparent hit area has `cursor: nwse-resize`.
+- **Drag behaviour**: press and drag the curve — moving left/up grows width and
+  height, moving right/down shrinks them; the **bottom-right corner stays
+  anchored** (overlay is `align-items:flex-end; justify-content:flex-end` with
+  the 24px gutter). Pointer capture keeps the drag alive outside the arc; while
+  dragging, text selection is suppressed and the cursor stays `nwse-resize`.
+- **Bounds**: minimum **380×360**; maximum = viewport minus the 48px overlay
+  gutter (e.g. 1392×852 at 1440×900). Window resize clamps an open window.
+- **Fields/footer**: `.composer` is a flex column; `.cb` scrolls when the window
+  is short, the footer (Send/Save draft/Attach/Discard) stays pinned, and the
+  textarea grows with the window.
+- **Persistence**: the size is stored in `localStorage` under
+  `dino-mail:compose-size:v1` and restored for the next compose/reply/forward
+  (clamped to the current viewport). **Double-click** the curve or press
+  **Home/0** on it to reset to the default 520px card (auto height); keyboard
+  **←/→/↑/↓** nudge by 16px (Shift = 40px). The handle has
+  `aria-label="Resize message window"` and a title tooltip.
+- **Phones (≤900px)**: compose stays the full-window sheet; the resize curve and
+  button are `display:none`, and the wrapper/composer are forced to 100%×100%.
+  Shared `ComposeDialog` means Reply and Forward get the exact same behaviour.
 
 ### Split layout
 
@@ -394,7 +424,10 @@ the reader/auto-select logic agrees with the styles.
   brand + close (×); Compose and "Command palette" move into the drawer.
 - **Compose** (`.overlay.compose-overlay.on .composer`): full-window sheet at
   ≤900px — scrollable fields/body, pinned footer with Send/Save/Attach/Discard,
-  safe-area padding; Send still validates To and stores the Sent copy.
+  safe-area padding; the desktop resize curve is hidden (`.composer-resize
+  {display:none}` and `.composer-wrap` forced to 100%×100%); Send still
+  validates To and stores the Sent copy. On desktop the same dialog is resizable
+  from its top-left accent outer curve (see "Compose / Reply / Forward window").
 - **Other screens at 390px**: light gutters for `.adminhead`, `.chips`,
   `.roster`, `.forms-roster`, `.quicklinks`; the existing overflow containers
   keep wide tables/calendars scrollable inside their pane instead of widening
@@ -448,7 +481,7 @@ the reader/auto-select logic agrees with the styles.
 | --- | --- |
 | `app/scripts/mail-batch-smoke.mjs` | `POST /api/mail/batch`: validation/cap/dupes, permissions (read-only, folder-scoped read/write, ungranted destination, no partial write), cross-account/acting-account isolation, idempotency, mixed folders, CONDSTORE + QRESYNC on flags/moves. |
 | `app/scripts/mail-list-prefs-smoke.mjs` | `GET /api/mail/list` pagination (limit/offset/total/hasMore, tiebreaker, tag/Starred/folder totals, folder-scoped totals, invalid values, list MIME flags) and `GET/PUT /api/settings/mail` (defaults, validation, persistence, per-account/acting-account, read-only 403, folder-scoped write). |
-| `app/scripts/mail-select-mobile-smoke.mjs` | Headless Chrome (1440×900, 390×844 touch @2x, 768×1024): Gmail default layout, Gmail rows/icons/star/reader+Back, Load more + thread merge + footer, full multi-select (Shift ranges on checkbox and row, select-all/indeterminate, all bulk actions, Clear, Esc, category/search/folder resets), split layout (event switch, PUT+reload, pagination, bulk, reader pane), per-account layouts via topbar switcher, mobile Gmail (list, Load more, reader+Back state preservation, multi-select, search, drawer, compose send, dark contrast, split still full-window), 390px overflow audit for calendar/admin/forms/accounts/domains/settings/booking, tablet Gmail + split. Generates the 12 screenshots above. |
+| `app/scripts/mail-select-mobile-smoke.mjs` | Headless Chrome (1440×900, 390×844 touch @2x, 768×1024): Gmail default layout, Gmail rows/icons/star/reader+Back, Load more + thread merge + footer, full multi-select (Shift ranges on checkbox and row, select-all/indeterminate, all bulk actions, Clear, Esc, category/search/folder resets), split layout (event switch, PUT+reload, pagination, bulk, reader pane), per-account layouts via topbar switcher, **desktop compose resize** (accent outer-curve handle geometry, drag grow/shrink with bottom-right anchored, 380×360 min, viewport-gutter max, localStorage persistence, double-click reset, keyboard arrows/Home, Reply uses the same window), mobile Gmail (list, Load more, reader+Back state preservation, multi-select, search, drawer, compose full-window + handle hidden + send, dark contrast, split still content-area), 390px overflow audit for calendar/admin/forms/accounts/domains/settings/booking, tablet Gmail + split. Generates the 13 screenshots above (`compose-resize.png` included). |
 
 Run from `app/` after `pnpm build`:
 

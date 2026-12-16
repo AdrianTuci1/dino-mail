@@ -96,6 +96,7 @@ const SHOTS = {
   mobileReader: path.join(SCREENSHOT_DIR, 'mobile-mail-reader.png'),
   mobileDrawer: path.join(SCREENSHOT_DIR, 'mobile-drawer.png'),
   mobileCompose: path.join(SCREENSHOT_DIR, 'mobile-compose.png'),
+  composeResize: path.join(SCREENSHOT_DIR, 'compose-resize.png'),
   mobileDark: path.join(SCREENSHOT_DIR, 'mobile-mail-dark.png'),
   tablet: path.join(SCREENSHOT_DIR, 'tablet-mail.png'),
 };
@@ -557,18 +558,47 @@ const PAGE_HELPERS = `
     const overlay = document.querySelector('.overlay.compose-overlay.on');
     if (!overlay) return null;
     const composer = overlay.querySelector('.composer');
+    const wrapper = overlay.querySelector('.composer-wrap');
+    const handle = overlay.querySelector('.composer-resize');
+    const arc = overlay.querySelector('.composer-resize-arc');
     const R = window.__rect;
     const send = [...(composer?.querySelectorAll('button') ?? [])].find(b => b.textContent.trim() === 'Send');
     return {
       overlay: R(overlay),
+      wrapper: R(wrapper),
       composer: R(composer),
       composerDisplay: composer ? getComputedStyle(composer).display : null,
+      title: composer?.querySelector('.ch span')?.textContent?.trim() ?? '',
       fields: [...(composer?.querySelectorAll('.f-row input') ?? [])].map(el => R(el)),
       textarea: R(composer?.querySelector('textarea')),
       send: R(send),
       sendDisabled: send ? send.disabled : null,
       scrollWidth: composer?.scrollWidth ?? 0,
       clientWidth: composer?.clientWidth ?? 0,
+      handle: handle
+        ? {
+            display: getComputedStyle(handle).display,
+            cursor: getComputedStyle(handle).cursor,
+            rect: R(handle),
+          }
+        : null,
+      arc: arc
+        ? {
+            rect: R(arc),
+            stroke: getComputedStyle(arc).stroke,
+            strokeWidth: parseFloat(getComputedStyle(arc).strokeWidth),
+            opacity: parseFloat(getComputedStyle(arc).opacity),
+          }
+        : null,
+      accent: handle ? getComputedStyle(handle).color : null,
+      storedSize: (() => {
+        try {
+          const raw = localStorage.getItem('dino-mail:compose-size:v1');
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      })(),
       overflow: window.__overflow(),
       drawerOpen: document.querySelector('.side')?.classList.contains('open') ?? false,
     };
@@ -646,6 +676,33 @@ async function pressEscape(cdp) {
     windowsVirtualKeyCode: 27,
     nativeVirtualKeyCode: 27,
   });
+}
+
+/** Real CDP mouse drag (pointer capture friendly): press, move in steps, release. */
+async function mouseDrag(cdp, from, to, steps = 10) {
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: from.x, y: from.y, button: 'none'});
+  await sleep(40);
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1});
+  await sleep(40);
+  for (let i = 1; i <= steps; i += 1) {
+    const x = from.x + ((to.x - from.x) * i) / steps;
+    const y = from.y + ((to.y - from.y) * i) / steps;
+    await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x, y, button: 'left', buttons: 1});
+    await sleep(18);
+  }
+  await sleep(60);
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: to.x, y: to.y, button: 'left', buttons: 0, clickCount: 1});
+  await sleep(80);
+}
+
+/** Real double-click at a point (fires dblclick). */
+async function mouseDoubleClick(cdp, point) {
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mouseMoved', x: point.x, y: point.y, button: 'none'});
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1});
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1});
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 2});
+  await cdp.send('Input.dispatchMouseEvent', {type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 2});
+  await sleep(120);
 }
 
 async function setViewport(cdp, {width, height, mobile, scale = 1}) {
@@ -1615,6 +1672,177 @@ async function main() {
     );
 
     // =========================================================================
+    // 3b. DESKTOP COMPOSE (1440×900): resizable from the top-left accent arc
+    // =========================================================================
+    console.log('\n[desktop compose 1440x900 — resize from the top-left outer curve]');
+    await cdp.evaluate(`document.querySelector('.side .compose')?.click()`);
+    await cdp.waitForJs(
+      'desktop compose open with resize handle',
+      `!!document.querySelector('.overlay.compose-overlay.on .composer-resize') && !!document.querySelector('.overlay.compose-overlay.on .composer')`,
+      8000,
+    );
+    await sleep(250);
+    const composeBefore = await cdp.evaluate('window.__composeLayout()');
+    const handleCenter = info => ({
+      x: info.handle.rect.left + info.handle.rect.width / 2,
+      y: info.handle.rect.top + info.handle.rect.height / 2,
+    });
+    check(
+      'compose opens bottom-right (520px) with a visible top-left accent outer-curve handle',
+      Math.abs(composeBefore.composer.width - 520) < 2 &&
+        Math.abs(composeBefore.composer.right - 1416) < 2 &&
+        Math.abs(composeBefore.composer.bottom - 876) < 2 &&
+        composeBefore.handle?.display !== 'none' &&
+        composeBefore.handle?.cursor === 'nwse-resize' &&
+        composeBefore.arc?.stroke === composeBefore.accent &&
+        composeBefore.arc?.strokeWidth >= 1.4 &&
+        composeBefore.arc?.strokeWidth <= 1.6 &&
+        composeBefore.arc?.rect.left < composeBefore.composer.left &&
+        composeBefore.arc?.rect.top < composeBefore.composer.top,
+      JSON.stringify({composer: composeBefore.composer, handle: composeBefore.handle, arc: composeBefore.arc, accent: composeBefore.accent}),
+    );
+
+    // Drag the top-left curve 140px left and 90px up: the window grows, bottom-right stays anchored.
+    const dragStart = handleCenter(composeBefore);
+    await mouseDrag(cdp, dragStart, {x: dragStart.x - 140, y: dragStart.y - 90});
+    await cdp.waitForJs(
+      'compose grew from the top-left handle',
+      `(() => { const c = window.__composeLayout(); return !!c && Math.abs(c.composer.width - ${composeBefore.composer.width + 140}) < 4 && Math.abs(c.composer.height - ${composeBefore.composer.height + 90}) < 4; })()`,
+      6000,
+    );
+    const composeGrown = await cdp.evaluate('window.__composeLayout()');
+    check(
+      'dragging the top-left outer curve resizes the compose/reply window up-left; bottom-right corner stays anchored',
+      Math.abs(composeGrown.composer.width - (composeBefore.composer.width + 140)) < 4 &&
+        Math.abs(composeGrown.composer.height - (composeBefore.composer.height + 90)) < 4 &&
+        Math.abs(composeGrown.composer.right - composeBefore.composer.right) < 2 &&
+        Math.abs(composeGrown.composer.bottom - composeBefore.composer.bottom) < 2 &&
+        Math.abs(composeGrown.composer.left - (composeBefore.composer.left - 140)) < 4 &&
+        Math.abs(composeGrown.composer.top - (composeBefore.composer.top - 90)) < 4 &&
+        Math.abs(composeGrown.handle.rect.left - (composeGrown.composer.left - 12)) < 2 &&
+        Math.abs(composeGrown.handle.rect.top - (composeGrown.composer.top - 12)) < 2 &&
+        composeGrown.overflow.docScrollWidth <= 1441,
+      JSON.stringify({before: composeBefore.composer, after: composeGrown.composer, handle: composeGrown.handle.rect}),
+    );
+    await sleep(250);
+    await cdp.screenshot(SHOTS.composeResize);
+    check(
+      'screenshot compose-resize.png written (resized compose with accent corner curve)',
+      existsSync(SHOTS.composeResize),
+      SHOTS.composeResize,
+    );
+
+    // Shrink far right/down: clamps to the 380×360 minimum, still anchored bottom-right.
+    const grownCenter = handleCenter(composeGrown);
+    await mouseDrag(cdp, grownCenter, {x: grownCenter.x + 900, y: grownCenter.y + 900});
+    await sleep(250);
+    const composeMin = await cdp.evaluate('window.__composeLayout()');
+    check(
+      'shrinking clamps the compose window to its 380×360 minimum (anchored bottom-right)',
+      Math.abs(composeMin.composer.width - 380) < 2 &&
+        Math.abs(composeMin.composer.height - 360) < 2 &&
+        Math.abs(composeMin.composer.right - 1416) < 2 &&
+        Math.abs(composeMin.composer.bottom - 876) < 2 &&
+        composeMin.overflow.docScrollWidth <= 1441,
+      JSON.stringify(composeMin.composer),
+    );
+
+    // Grow far left/up: clamps inside the 24px overlay gutter (1440-48 × 900-48).
+    const minCenter = handleCenter(composeMin);
+    await mouseDrag(cdp, minCenter, {x: 4, y: 4});
+    await sleep(250);
+    const composeMax = await cdp.evaluate('window.__composeLayout()');
+    check(
+      'growing clamps the compose window inside the viewport gutter (1392×852 at 1440×900)',
+      Math.abs(composeMax.composer.width - 1392) < 2 &&
+        Math.abs(composeMax.composer.height - 852) < 2 &&
+        Math.abs(composeMax.composer.left - 24) < 2 &&
+        Math.abs(composeMax.composer.top - 24) < 2 &&
+        Math.abs(composeMax.composer.right - 1416) < 2 &&
+        Math.abs(composeMax.composer.bottom - 876) < 2 &&
+        composeMax.overflow.docScrollWidth <= 1441,
+      JSON.stringify(composeMax.composer),
+    );
+
+    // Close + reopen: the chosen size persists (localStorage) and reopens at 1392×852.
+    await pressEscape(cdp);
+    await cdp.waitForJs('compose closed after resize checks', `!document.querySelector('.overlay.compose-overlay.on')`, 8000);
+    await cdp.evaluate(`document.querySelector('.side .compose')?.click()`);
+    await cdp.waitForJs('compose reopened', `!!document.querySelector('.overlay.compose-overlay.on .composer-resize')`, 8000);
+    await sleep(250);
+    const composeReopened = await cdp.evaluate('window.__composeLayout()');
+    check(
+      'compose reopens at the last resized dimensions (persisted in localStorage)',
+      Math.abs(composeReopened.composer.width - 1392) < 2 &&
+        Math.abs(composeReopened.composer.height - 852) < 2 &&
+        composeReopened.storedSize?.width === 1392 &&
+        composeReopened.storedSize?.height === 852,
+      JSON.stringify({composer: composeReopened.composer, stored: composeReopened.storedSize}),
+    );
+
+    // Double-click the accent curve: resets to the default 520px card.
+    await mouseDoubleClick(cdp, handleCenter(composeReopened));
+    await cdp.waitForJs(
+      'double-click resets compose size',
+      `(() => { const c = window.__composeLayout(); return !!c && Math.abs(c.composer.width - 520) < 2 && c.storedSize === null; })()`,
+      6000,
+    );
+    const composeReset = await cdp.evaluate('window.__composeLayout()');
+    check(
+      'double-clicking the outer curve resets the compose window to its default size',
+      Math.abs(composeReset.composer.width - 520) < 2 &&
+        Math.abs(composeReset.composer.right - 1416) < 2 &&
+        composeReset.storedSize === null,
+      JSON.stringify({composer: composeReset.composer, stored: composeReset.storedSize}),
+    );
+
+    // Keyboard: ArrowLeft grows 16px, Home resets.
+    await cdp.evaluate(`document.querySelector('.composer-resize')?.focus()`);
+    await cdp.evaluate(`document.querySelector('.composer-resize')?.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}))`);
+    await cdp.waitForJs(
+      'keyboard ArrowLeft grows the compose window',
+      `(() => { const c = window.__composeLayout(); return !!c && Math.abs(c.composer.width - 536) < 2; })()`,
+      5000,
+    );
+    await cdp.evaluate(`document.querySelector('.composer-resize')?.dispatchEvent(new KeyboardEvent('keydown', {key: 'Home', bubbles: true}))`);
+    await cdp.waitForJs(
+      'Home resets the compose window size',
+      `(() => { const c = window.__composeLayout(); return !!c && Math.abs(c.composer.width - 520) < 2 && c.storedSize === null; })()`,
+      5000,
+    );
+    check(
+      'the resize curve is keyboard-operable (ArrowLeft grows, Home resets) and announced with an aria-label',
+      (await cdp.evaluate(`document.querySelector('.composer-resize')?.getAttribute('aria-label')`)) === 'Resize message window',
+    );
+    await pressEscape(cdp);
+    await cdp.waitForJs('compose closed after keyboard checks', `!document.querySelector('.overlay.compose-overlay.on')`, 8000);
+
+    // Reply uses the same resizable window: open a mail, Reply, check title + handle.
+    await cdp.evaluate(`document.querySelector('.mailcard')?.click()`);
+    await cdp.waitForJs('reader open for Reply compose', `!!document.querySelector('.reader.open .rsubj')`, 12000);
+    await cdp.evaluate(`([...document.querySelectorAll('.reader button')].find(b => b.textContent.trim() === 'Reply'))?.click()`);
+    await cdp.waitForJs(
+      'Reply opens the resizable composer',
+      `(() => { const c = document.querySelector('.overlay.compose-overlay.on'); return !!c && c.querySelector('.composer .ch span')?.textContent?.trim() === 'Reply' && !!c.querySelector('.composer-resize'); })()`,
+      8000,
+    );
+    await sleep(200);
+    const replyCompose = await cdp.evaluate('window.__composeLayout()');
+    check(
+      'Reply opens in the same resizable compose window (accent curve handle present, title Reply)',
+      replyCompose.title === 'Reply' &&
+        replyCompose.handle?.display !== 'none' &&
+        replyCompose.handle?.cursor === 'nwse-resize' &&
+        replyCompose.arc?.strokeWidth >= 1.4,
+      JSON.stringify({title: replyCompose.title, handle: replyCompose.handle, arc: replyCompose.arc}),
+    );
+    await pressEscape(cdp);
+    await cdp.waitForJs('reply composer closed', `!document.querySelector('.overlay.compose-overlay.on')`, 8000);
+    await cdp.evaluate(`document.querySelector('.mback')?.click()`);
+    await cdp.waitForJs('back to list after reply compose', `!document.querySelector('.reader.open')`, 8000);
+    await cdp.evaluate(`localStorage.removeItem('dino-mail:compose-size:v1')`);
+
+    // =========================================================================
     // 4. MOBILE (390×844, touch, DPR 2) in Gmail layout
     // =========================================================================
     console.log('\n[mobile 390x844 — gmail layout]');
@@ -1835,8 +2063,13 @@ async function main() {
       `document.querySelector('.side')?.classList.contains('open') === true && !!document.querySelector('.side-backdrop')`,
       5000,
    );
-    // Let the 0.2s slide-in transform finish before measuring the drawer rect.
-    await sleep(320);
+    // Wait for the 0.2s slide-in transform to settle before measuring the drawer rect.
+    await cdp.waitForJs(
+      'mobile: drawer slide-in settled',
+      `(() => { const d = window.__drawerLayout(); return !!d.side && d.side.left >= -1 && d.side.left <= 2; })()`,
+      4000,
+    );
+    await sleep(80);
     const drawer = await cdp.evaluate('window.__drawerLayout()');
     check(
       'mobile: drawer slides in from the left over a backdrop; nav + Compose + categories visible',
@@ -1918,6 +2151,7 @@ async function main() {
         compose.send?.bottom <= 844 &&
         compose.send?.width >= 50 &&
         compose.sendDisabled === true &&
+        compose.handle?.display === 'none' &&
         compose.overflow.docScrollWidth <= 391 &&
         compose.overflow.bodyScrollWidth <= 391,
       JSON.stringify(compose),
