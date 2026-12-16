@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useState} from 'react';
+import {AccountAvatar} from '../AccountAvatar';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -85,6 +86,15 @@ function roleBadge(role: string): string {
  * props; it fetches everything itself and re-reads the list after each mutation.
  */
 export function AccountsAdminScreen() {
+  // Cache-busting value for account avatar URLs (refreshes on identity changes).
+  const [avatarBust, setAvatarBust] = useState(() => Date.now());
+  useEffect(() => {
+    function onIdentityChanged(): void {
+      setAvatarBust(Date.now());
+    }
+    window.addEventListener('dino-mail:identity-changed', onIdentityChanged);
+    return () => window.removeEventListener('dino-mail:identity-changed', onIdentityChanged);
+  }, []);
   const [accounts, setAccounts] = useState<AccountSummary[] | null>(null);
   const [sessionAccount, setSessionAccount] = useState<string | null>(null);
   /** Acting account mail endpoints use (the switch cookie, or the session). */
@@ -354,15 +364,15 @@ export function AccountsAdminScreen() {
                     data-current={isCurrent ? 'true' : 'false'}
                     style={{cursor: 'default'}}>
                     <div className="mcell ax-acct-account">
-                      <span
+                      <AccountAvatar
+                        email={account.email}
+                        name={account.name}
+                        size={30}
+                        radius={9}
                         className="av ax-acct-avatar"
-                        aria-hidden="true"
-                        style={{
-                          background: account.disabled ? 'var(--chip-bg)' : 'var(--chip-accent-bg)',
-                          color: account.disabled ? 'var(--ink3)' : 'var(--chip-accent-ink)',
-                        }}>
-                        {(account.name || account.email).trim().slice(0, 2).toUpperCase() || '··'}
-                      </span>
+                        cacheBust={avatarBust}
+                        style={account.disabled ? {opacity: 0.55} : undefined}
+                      />
                       <div style={{minWidth: 0}}>
                         <div className="nm2" style={{wordBreak: 'break-all'}}>
                           {account.email}

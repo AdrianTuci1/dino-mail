@@ -16,7 +16,8 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   reading pane** (Settings → Mail, per mailbox), **multi-select** (checkboxes,
   Shift-click ranges, select-all, bulk read/star/move/delete), **Load more**
   pagination (50/page, "Showing X of Y") and a mobile master/detail layout
-  (full-window reader with Back, sidebar drawer, full-screen compose).
+  (full-window reader with Back, sidebar drawer, full-screen compose). The
+  topbar mailbox switcher shows each mailbox's profile image (or initials).
 - **Postbox, not just a client** — real SMTP inbound (+STARTTLS), IMAP4rev1
   (STARTTLS/TLS, QRESYNC, SORT/THREAD, keywords), SMTP submission with
   STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
@@ -60,7 +61,11 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   with Back) instead of side panels; destructive actions confirm in-app.
   Accounts can reset any password (including their own) with an emailed one-time
   link shown in a result popup, switch the acting mailbox (topbar or Admin →
-  Accounts) and see which mailbox is current; domains cover MX/SPF/DKIM/DMARC.
+  Accounts) and see which mailbox is current; domain lists cover MX/SPF/DKIM/DMARC.
+  Every mailbox's uploaded profile image (Settings → Signature) is shown in the
+  Admin mailboxes list/detail, the Accounts list, the topbar mailbox switcher
+  (trigger + popover rows) and the account menu, falling back to initials when
+  a mailbox has no image.
 - **Settings** — split into deep-linkable views (`/settings?view=…`): Profile,
   Mail (layout), Appearance, Signature, Password (+ Session), App passwords,
   Agent tokens, Advanced — with scrollable tabs on mobile. See

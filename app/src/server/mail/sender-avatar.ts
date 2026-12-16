@@ -432,6 +432,7 @@ async function lookupExternalAvatar(normalized: string, env: unknown): Promise<E
 export async function resolveSenderAvatar(
   emailInput: string,
   env?: unknown,
+  options: {internalOnly?: boolean} = {},
 ): Promise<ResolvedSenderAvatar | null> {
   const normalized = normalizeAddress(emailInput);
   if (!normalized) return null;
@@ -449,7 +450,12 @@ export async function resolveSenderAvatar(
         updatedAt: avatar.updatedAt,
       };
     }
-    // No internal image: fall through to the external chain (Gravatar/favicon).
+    // No internal image: fall through to the external chain (Gravatar/favicon)
+    // unless the caller asked for the mailbox's own uploaded image only (Admin
+    // and the account switcher show initials instead of a domain favicon).
+    if (options.internalOnly) return null;
+  } else if (options.internalOnly) {
+    return null;
   }
 
   // (b/c) External chain, served from the TTL cache when still valid.

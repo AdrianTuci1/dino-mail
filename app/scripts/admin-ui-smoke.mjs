@@ -2697,6 +2697,148 @@ async function main() {
     );
 
     // =======================================================================
+    console.log('\n[12b] Mailbox images: Admin lists/detail, Accounts, topbar switcher trigger/popover and account menu');
+    // =======================================================================
+    const avatarPng = readFileSync(path.join(APP_DIR, 'public', 'apple-touch-icon.png')).toString('base64');
+    const ownerAvatarPut = await api('/api/settings/identity', {
+      method: 'PUT',
+      body: {displayName: 'Staticlabs', signatureText: 'Staticlabs', avatar: {mimeType: 'image/png', contentBase64: avatarPng}},
+    });
+    check(
+      'owner profile image uploaded via PUT /api/settings/identity',
+      ownerAvatarPut.status === 200 && ownerAvatarPut.body?.hasAvatar === true,
+      JSON.stringify(ownerAvatarPut.body ?? null).slice(0, 200),
+    );
+    // Support mailbox gets its own image: switch the acting account through the
+    // real endpoint to get a signed `morrow_account` cookie for this request.
+    const supportSwitch = await fetch(`${base}/api/mail/account`, {
+      method: 'POST',
+      headers: {cookie: `${SESSION_COOKIE}=${sessionValue}`, 'content-type': 'application/json'},
+      body: JSON.stringify({id: supportId}),
+    });
+    const rawCookies = typeof supportSwitch.headers.getSetCookie === 'function'
+      ? supportSwitch.headers.getSetCookie()
+      : [supportSwitch.headers.get('set-cookie') ?? ''];
+    const supportAccountCookie = rawCookies
+      .map(value => value.split(';')[0]?.trim() ?? '')
+      .find(value => value.startsWith('morrow_account=')) ?? '';
+    check('switching the acting account for the support avatar upload returns a signed cookie', supportSwitch.ok && supportAccountCookie.startsWith('morrow_account='), supportAccountCookie.slice(0, 24));
+    const supportAvatarPut = await api('/api/settings/identity', {
+      method: 'PUT',
+      useCookie: false,
+      headers: {cookie: `${SESSION_COOKIE}=${sessionValue}; ${supportAccountCookie}`},
+      body: {displayName: 'Support team', signatureText: 'Support', avatar: {mimeType: 'image/png', contentBase64: avatarPng}},
+    });
+    check(
+      'support mailbox profile image uploaded (acting account via morrow_account cookie)',
+      supportAvatarPut.status === 200 && supportAvatarPut.body?.hasAvatar === true,
+      JSON.stringify(supportAvatarPut.body ?? null).slice(0, 200),
+    );
+
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && document.querySelectorAll('[data-mailbox-row]').length === 4 && [...document.querySelectorAll('[data-mailbox-row] img.ac-av-img')].some(img => img.complete && img.naturalWidth > 0)`,
+      'admin list with mailbox images',
+    );
+    const listAvatars = await cdp.evaluate(`(() => {
+      const row = email => {
+        const el = document.querySelector('[data-mailbox-row="' + email + '"] .ac-av');
+        const img = el?.querySelector('img.ac-av-img');
+        return {initials: el?.querySelector('.ac-av-initials')?.textContent?.trim() ?? '', hasImg: !!img, loaded: !!img && img.complete && img.naturalWidth > 0, src: img?.getAttribute('src') ?? ''};
+      };
+      return {owner: row('hello@staticlabs.ro'), support: row('support@staticlabs.ro'), ana: row('ana@staticlabs.ro')};
+    })()`);
+    check(
+      'Admin → Mailboxes list shows the uploaded mailbox image (owner + support) and initials fallback (ana)',
+      listAvatars.owner.hasImg && listAvatars.owner.loaded && listAvatars.owner.src.includes('/api/mail/sender-avatar?email=hello%40staticlabs.ro') && listAvatars.owner.src.includes('internal=1') &&
+        listAvatars.support.hasImg && listAvatars.support.loaded &&
+        !listAvatars.ana.loaded && listAvatars.ana.initials.length > 0,
+      JSON.stringify(listAvatars),
+    );
+    await cdp.screenshot(path.join(SCREENSHOT_DIR, 'admin.png'));
+
+    await navigate(
+      `${base}/admin?mailbox=${encodeURIComponent(supportId)}`,
+      `document.readyState === 'complete' && document.querySelector('[data-mailbox-detail] h1')?.textContent.trim() === ${JSON.stringify(SUPPORT_EMAIL)} && (() => { const i = document.querySelector('.ax-head-avatar img.ac-av-img'); return !!i && i.complete && i.naturalWidth > 0; })()`,
+      'mailbox detail with image',
+    );
+    const detailAvatar = await cdp.evaluate(`(() => { const el = document.querySelector('.ax-head-avatar'); const img = el?.querySelector('img.ac-av-img'); return {loaded: !!img && img.complete && img.naturalWidth > 0, src: img?.getAttribute('src') ?? '', initials: el?.querySelector('.ac-av-initials')?.textContent?.trim() ?? ''}; })()`);
+    check('Mailbox detail header shows the mailbox image', detailAvatar.loaded && detailAvatar.src.includes('support%40staticlabs.ro'), JSON.stringify(detailAvatar));
+    await cdp.screenshot(path.join(SCREENSHOT_DIR, 'admin-mailbox-detail.png'));
+
+    await navigate(
+      `${base}/admin/accounts`,
+      `document.readyState === 'complete' && document.querySelectorAll('[data-account-row]').length === 4 && [...document.querySelectorAll('[data-account-row] img.ac-av-img')].some(img => img.complete && img.naturalWidth > 0)`,
+      'Accounts with images',
+    );
+    const accountAvatars = await cdp.evaluate(`(() => {
+      const row = email => {
+        const el = document.querySelector('[data-account-row="' + email + '"] .ac-av');
+        const img = el?.querySelector('img.ac-av-img');
+        return {initials: el?.querySelector('.ac-av-initials')?.textContent?.trim() ?? '', loaded: !!img && img.complete && img.naturalWidth > 0};
+      };
+      return {owner: row('hello@staticlabs.ro'), support: row('support@staticlabs.ro'), ana: row('ana@staticlabs.ro')};
+    })()`);
+    check(
+      'Admin → Accounts shows account images (owner + support) and initials fallback (ana)',
+      accountAvatars.owner.loaded && accountAvatars.support.loaded && !accountAvatars.ana.loaded && accountAvatars.ana.initials.length > 0,
+      JSON.stringify(accountAvatars),
+    );
+    await cdp.screenshot(path.join(SCREENSHOT_DIR, 'accounts.png'));
+
+    await navigate(
+      `${base}/admin`,
+      `document.readyState === 'complete' && document.querySelectorAll('[data-mailbox-row]').length === 4`,
+      'admin list for topbar images',
+    );
+    await cdp.waitForJs(
+      'topbar switcher trigger shows the acting mailbox image',
+      `(() => { const i = document.querySelector('.mb-switch img.ac-av-img'); return !!i && i.complete && i.naturalWidth > 0; })()`,
+      8000,
+    );
+    const triggerAvatar = await cdp.evaluate(`(() => { const img = document.querySelector('.mb-switch img.ac-av-img'); return {loaded: !!img && img.complete && img.naturalWidth > 0, src: img?.getAttribute('src') ?? ''}; })()`);
+    check('topbar mailbox switcher trigger shows the current mailbox image', triggerAvatar.loaded && triggerAvatar.src.includes('hello%40staticlabs.ro'), JSON.stringify(triggerAvatar));
+
+    await openSwitcher(cdp);
+    await cdp.waitForJs(
+      'switcher popover rows show mailbox images',
+      `[...document.querySelectorAll('[role="listbox"] .ac-av img.ac-av-img')].filter(i => i.complete && i.naturalWidth > 0).length >= 2`,
+      8000,
+    );
+    const switcherAvatars = await cdp.evaluate(`(() => {
+      const out = {};
+      for (const btn of document.querySelectorAll('[role="listbox"] button[role="option"]')) {
+        const email = btn.querySelector('[data-account-avatar]')?.getAttribute('data-account-avatar') ?? '';
+        const el = btn.querySelector('.ac-av');
+        const img = el?.querySelector('img.ac-av-img');
+        out[email] = {initials: el?.querySelector('.ac-av-initials')?.textContent?.trim() ?? '', loaded: !!img && img.complete && img.naturalWidth > 0, src: img?.getAttribute('src') ?? ''};
+      }
+      return out;
+    })()`);
+    const switcherRow = email => Object.entries(switcherAvatars).find(([key]) => key.includes(email))?.[1];
+    check(
+      'topbar switcher popover shows each mailbox image (owner + support) with initials fallback (ana)',
+      switcherRow('hello@staticlabs.ro')?.loaded === true &&
+        switcherRow('support@staticlabs.ro')?.loaded === true &&
+        switcherRow('ana@staticlabs.ro')?.loaded === false &&
+        (switcherRow('ana@staticlabs.ro')?.initials?.length ?? 0) > 0,
+      JSON.stringify(switcherAvatars),
+    );
+    await pressEscape(cdp);
+    await cdp.waitForJs('switcher closed after image check', `!document.querySelector('[role="listbox"]')`, 8000);
+
+    await click(cdp, 'button[aria-label^="Cont:"]');
+    await cdp.waitForJs(
+      'account menu header shows the current mailbox image',
+      `(() => { const img = document.querySelector('button[aria-label^="Cont:"] + div img.ac-av-img'); return !!img && img.complete && img.naturalWidth > 0; })()`,
+      8000,
+    );
+    const menuAvatar = await cdp.evaluate(`(() => { const img = document.querySelector('button[aria-label^="Cont:"] + div img.ac-av-img'); return {loaded: !!img && img.complete && img.naturalWidth > 0, src: img?.getAttribute('src') ?? ''}; })()`);
+    check('account menu popover header shows the current mailbox image', menuAvatar.loaded, JSON.stringify(menuAvatar));
+    await pressEscape(cdp);
+    await sleep(300);
+
+    // =======================================================================
     console.log('\n[13] Open the self reset link: form must render even while signed in, then redeem');
     // =======================================================================
     await navigate(

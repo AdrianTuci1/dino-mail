@@ -243,9 +243,10 @@ extraRoutes.on(
         400,
       );
     }
+    const internalOnly = c.req.query('internal') === '1' || c.req.query('internal') === 'true';
     let resolved;
     try {
-      resolved = await resolveSenderAvatar(rawEmail, c.env);
+      resolved = await resolveSenderAvatar(rawEmail, c.env, {internalOnly});
     } catch (error) {
       console.error('[mail] sender-avatar lookup failed', error);
       resolved = null;

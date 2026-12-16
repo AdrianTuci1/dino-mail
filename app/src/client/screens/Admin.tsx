@@ -1,4 +1,5 @@
 import {useCallback, useEffect, useRef, useState, type CSSProperties} from 'react';
+import {AccountAvatar} from '../AccountAvatar';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1252,6 +1253,15 @@ function mailboxDetailUrl(id: string): string {
  * without touching App.tsx (screen detection is path-based; the query is ours).
  */
 export function AdminScreen() {
+  // Cache-busting value for mailbox avatar URLs (refreshes on identity changes).
+  const [avatarBust, setAvatarBust] = useState(() => Date.now());
+  useEffect(() => {
+    function onIdentityChanged(): void {
+      setAvatarBust(Date.now());
+    }
+    window.addEventListener('dino-mail:identity-changed', onIdentityChanged);
+    return () => window.removeEventListener('dino-mail:identity-changed', onIdentityChanged);
+  }, []);
   const [mailboxes, setMailboxes] = useState<ApiMailbox[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   /** Mailbox id from `?mailbox=`; null = the full-width list view. */
@@ -1679,12 +1689,14 @@ export function AdminScreen() {
           <div className="ax-head-main">
             {backButton('back-to-mailboxes', 'Back to Mailboxes')}
             <div className="ax-head-title">
-              <span
+              <AccountAvatar
+                email={mailbox.address}
+                name={mailbox.name}
+                size={34}
+                radius={10}
                 className="av ax-head-avatar"
-                style={{background: mailboxColor(mailbox)}}
-                aria-hidden="true">
-                {mailboxInitials(mailbox)}
-              </span>
+                cacheBust={avatarBust}
+              />
               <h1>{mailbox.address}</h1>
               <span className={`badge ${disabled ? 'warn' : 'ok'}`}>
                 {disabled ? 'disabled' : 'active'}
@@ -2119,12 +2131,14 @@ export function AdminScreen() {
                     openMailbox(mailbox);
                   }}>
                   <div className="mcell ax-mb-address">
-                    <div
+                    <AccountAvatar
+                      email={mailbox.address}
+                      name={mailbox.name}
+                      size={30}
+                      radius={9}
                       className="av"
-                      style={{background: mailboxColor(mailbox), width: 30, height: 30, borderRadius: 9}}
-                      aria-hidden="true">
-                      {mailboxInitials(mailbox)}
-                    </div>
+                      cacheBust={avatarBust}
+                    />
                     <div style={{minWidth: 0}}>
                       <div className="nm2">{mailbox.address}</div>
                     </div>

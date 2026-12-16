@@ -127,6 +127,14 @@ PURPOSE: operate the installation. Visible only to `owner`/`admin`
 | Roles | assign app roles | `Table`, `TabList`/`Tab`, `Badge`, `Button` |
 | Audit | read the admin action log | `Table`, `TextInput` (filter), `EmptyState` |
 
+Mailbox / account profile images: `AccountAvatar` (`app/src/client/AccountAvatar.tsx`,
+`GET /api/mail/sender-avatar?email=…&internal=1`) renders the acting mailbox's
+uploaded identity image in the Mailboxes list rows and detail header, the
+Accounts rows, the topbar mailbox-switcher trigger, each popover row and the
+account-menu header; mailboxes without an uploaded image keep initials (the
+`internal=1` form never falls back to Gravatar/domain favicons, so internal
+accounts stay distinct).
+
 The admin root is deliberately compact: header with subtitle + **Quicklinks**
 (Cloudflare DNS, Resend domains, Resend API keys) + action buttons + the
 Mailboxes list. Mailboxes and Domains have **no side drawer**: clicking a row

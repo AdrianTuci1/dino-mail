@@ -1,0 +1,41 @@
+/* AccountAvatar — mailbox / account profile image with initials fallback.
+ * Used by Admin → Mailboxes, Admin → Accounts and the topbar account switcher.
+ * The image comes from GET /api/mail/sender-avatar?email=… (internal account
+ * uploaded identity image, session-guarded); until it loads — or when the
+ * account has no image — the initials underneath stay visible. */
+.ac-av {
+  position: relative;
+  overflow: hidden;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  background: var(--avatar-bg);
+  color: var(--avatar-ink);
+  line-height: 1;
+  user-select: none;
+}
+.ac-av-initials {
+  display: block;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.ac-av-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+/* Compact avatar inside the topbar mailbox switcher trigger. */
+.mb-avatar {
+  width: 20px;
+  height: 20px;
+  font-size: 8px;
+  flex: none;
+  border-radius: 50%;
+}
+.mb-avatar .ac-av-img {
+  border-radius: inherit;
+}

@@ -36,6 +36,7 @@ import type {ComposePrefill} from './mail-extra';
 import type {ComposeDraftPrefill} from './compose-api';
 import {LoginScreen, type LoginMode} from './Login';
 import {BrandMark} from './BrandMark';
+import {AccountAvatar} from './AccountAvatar';
 import {fetchMe, fetchSetupStatus, logout, type Me} from './auth-api';
 import {fetchSenderIdentity, IDENTITY_CHANGED_EVENT} from './settings-api';
 import {
@@ -339,6 +340,8 @@ function Workspace({
   const [switchError, setSwitchError] = useState<string | null>(null);
   // Sender identity profile image for the topbar avatar (falls back to initials).
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  /** Cache-busting value for the mailbox avatars shown in the switcher/menu. */
+  const [avatarBust, setAvatarBust] = useState(() => Date.now());
 
   const adminAllowed = canUseAdmin(me.role) || accounts?.currentPermission === 'manage';
   const initials = me.email.trim().slice(0, 2).toUpperCase() || '··';
@@ -430,6 +433,7 @@ function Workspace({
 
   useEffect(() => {
     function onIdentityChanged(): void {
+      setAvatarBust(Date.now());
       void refreshAvatar();
     }
     window.addEventListener(IDENTITY_CHANGED_EVENT, onIdentityChanged);
@@ -473,6 +477,7 @@ function Workspace({
     setAccounts(current =>
       current ? {...current, current: result.data.current} : current,
     );
+    setAvatarBust(Date.now());
     setFolder('inbox');
     setCategory(null);
     // Categories belong to the acting account: never show the old one's tags.
@@ -952,10 +957,20 @@ function Workspace({
                 setSwitcherOpen(open => {
                   // Open with a fresh list: an account may have been added or
                   // disabled from Admin (or another tab) since the last read.
-                  if (!open) void refreshAccounts();
+                  if (!open) {
+                    setAvatarBust(Date.now());
+                    void refreshAccounts();
+                  }
                   return !open;
                 });
               }}>
+                <AccountAvatar
+                  email={topbarEmail}
+                  name={currentAccount?.name}
+                  size={20}
+                  className="avatar mb-avatar"
+                  cacheBust={avatarBust}
+                />
                 <b>{topbarEmail}</b>
                 {currentAccount && currentAccount.counts.unread > 0 ? (
                   <span className="mb-unread">{currentAccount.counts.unread} unread</span>
@@ -1013,9 +1028,13 @@ function Workspace({
                         opacity: selectable ? 1 : 0.45,
                         cursor: selectable ? 'pointer' : 'default',
                       }}>
-                      <span className="avatar" style={{width: 26, height: 26, fontSize: 10}}>
-                        {account.email.trim().slice(0, 2).toUpperCase() || '··'}
-                      </span>
+                      <AccountAvatar
+                        email={account.email}
+                        name={account.name}
+                        size={26}
+                        className="avatar"
+                        cacheBust={avatarBust}
+                      />
                       <span style={{minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', gap: 2}}>
                         <span
                           style={{
@@ -1173,18 +1192,28 @@ function Workspace({
                   boxShadow: 'var(--shadow-menu)',
                   padding: 8,
                 }}>
-                <div style={{padding: '6px 8px 8px'}}>
-                  <div
-                    style={{
-                      fontSize: 12.5,
-                      fontWeight: 650,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}>
-                    {me.email}
+                <div style={{padding: '6px 8px 8px', display: 'flex', alignItems: 'center', gap: 9}}>
+                  <AccountAvatar
+                    email={topbarEmail}
+                    name={currentAccount?.name}
+                    size={30}
+                    radius={9}
+                    className="avatar"
+                    cacheBust={avatarBust}
+                  />
+                  <div style={{minWidth: 0}}>
+                    <div
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: 650,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}>
+                      {topbarEmail}
+                    </div>
+                    <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 2}}>Role: {me.role}</div>
                   </div>
-                  <div style={{fontSize: 11, color: 'var(--ink3)', marginTop: 2}}>Role: {me.role}</div>
                 </div>
                 <div style={{height: 1, background: 'var(--line2)', margin: '0 0 6px'}} />
                 <button
