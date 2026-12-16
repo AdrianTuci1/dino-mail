@@ -10,6 +10,14 @@
  * Commands are tokenized into a small tree: atoms/quoted strings become
  * `{text}`, parenthesized lists become `{text: '', list: [...]}` and literals
  * become `{text: '', literal: Buffer}`.
+ *
+ * Resource limits are part of the framing: one command line is capped
+ * (`maxLineLength`, default 128 KiB) and literals above `maxLiteral` are refused
+ * at their `{n}` marker before any bytes are retained. The literal cap can be
+ * raised by the connection after authentication (`setMaxLiteral`) so APPEND can
+ * carry a message while pre-auth commands stay tiny. A refused line/literal
+ * stops parsing (`BAD_LINE` / `BAD_LITERAL` command) and the caller closes the
+ * socket; no bytes after the rejected frame are ever dispatched as commands.
  */
 
 export interface ImapArg {
@@ -44,6 +52,9 @@ export function argIs(arg: ImapArg | undefined, value: string): boolean {
 
 const WHITESPACE = new Set([' ', '\t']);
 
+/** Maximum nesting of parenthesized argument lists; deeper input is rejected as malformed. */
+export const MAX_LIST_DEPTH = 64;
+
 /** Locates a literal marker at the very end of a line, outside quoted strings. */
 function trailingLiteral(line: string): {before: string; size: number; plus: boolean} | null {
   const match = /\{(\d+)(\+)?\}$/.exec(line);
@@ -72,7 +83,7 @@ function trailingLiteral(line: string): {before: string; size: number; plus: boo
  * kept as a single token even though the section may contain spaces and
  * parentheses (e.g. `BODY.PEEK[HEADER.FIELDS (FROM TO CC)]`).
  */
-export function tokenizeSegment(text: string): ImapArg[] {
+export function tokenizeSegment(text: string, maxDepth: number = MAX_LIST_DEPTH): ImapArg[] {
   let pos = 0;
 
   const skipSpace = () => {
@@ -112,9 +123,10 @@ export function tokenizeSegment(text: string): ImapArg[] {
     return value;
   };
 
-  const parseArg = (): ImapArg => {
+  const parseArg = (depth: number): ImapArg => {
     const ch = text.charAt(pos);
     if (ch === '(') {
+      if (depth >= maxDepth) throw new Error('IMAP list nesting too deep');
       pos++;
       const items: ImapArg[] = [];
       for (;;) {
@@ -124,7 +136,7 @@ export function tokenizeSegment(text: string): ImapArg[] {
           pos++;
           break;
         }
-        items.push(parseArg());
+        items.push(parseArg(depth + 1));
       }
       return {text: '', list: items};
     }
@@ -149,12 +161,32 @@ export function tokenizeSegment(text: string): ImapArg[] {
   for (;;) {
     skipSpace();
     if (pos >= text.length) break;
-    tokens.push(parseArg());
+    tokens.push(parseArg(0));
   }
   return tokens;
 }
 
-const MAX_LITERAL = 100 * 1024 * 1024;
+/** Default limit for one physical command line (bytes, excluding CRLF). */
+export const DEFAULT_MAX_LINE_LENGTH = 128 * 1024;
+/**
+ * Default post-authentication literal limit (32 MiB). APPEND bodies above this
+ * are rejected with BAD before any bytes are retained; normal messages (the
+ * SMTP/submission listeners accept 25 MiB) stay well below it.
+ */
+export const DEFAULT_MAX_LITERAL = 32 * 1024 * 1024;
+
+export interface ImapCommandReaderOptions {
+  /** Maximum physical command line length in bytes (default 128 KiB). */
+  maxLineLength?: number;
+  /** Maximum literal size accepted at the moment (default 32 MiB). */
+  maxLiteral?: number;
+}
+
+/** Only a conservative atom is echoed back as a tag in an untagged-on-error reply. */
+function safeTag(value: string | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  return /^[A-Za-z0-9._+=-]{1,64}$/.test(value) ? value : null;
+}
 
 /**
  * Incremental command reader.
@@ -168,8 +200,31 @@ export class ImapCommandReader {
   private tokens: ImapArg[] = [];
   private literalRemaining = 0;
   private literalChunks: Buffer[] = [];
-  private skipRemaining = 0;
   private ended = false;
+  private readonly maxLineLength: number;
+  private maxLiteral: number;
+
+  constructor(options: ImapCommandReaderOptions = {}) {
+    const lineLimit = options.maxLineLength;
+    const literalLimit = options.maxLiteral;
+    this.maxLineLength =
+      typeof lineLimit === 'number' && Number.isInteger(lineLimit) && lineLimit > 0
+        ? lineLimit
+        : DEFAULT_MAX_LINE_LENGTH;
+    this.maxLiteral =
+      typeof literalLimit === 'number' && Number.isInteger(literalLimit) && literalLimit > 0
+        ? literalLimit
+        : DEFAULT_MAX_LITERAL;
+  }
+
+  /**
+   * Changes the literal cap for commands parsed from now on. The IMAP connection
+   * keeps a small cap before authentication and raises it to the APPEND-sized
+   * cap once the session is authenticated.
+   */
+  setMaxLiteral(bytes: number): void {
+    if (Number.isInteger(bytes) && bytes > 0) this.maxLiteral = bytes;
+  }
 
   feed(chunk: Buffer): {commands: ImapCommand[]; continuations: number} {
     const commands: ImapCommand[] = [];
@@ -178,15 +233,6 @@ export class ImapCommandReader {
 
     for (;;) {
       if (this.ended) break;
-
-      if (this.skipRemaining > 0) {
-        const take = Math.min(this.skipRemaining, this.pending.length);
-        this.pending = this.pending.subarray(take);
-        this.skipRemaining -= take;
-        if (this.skipRemaining > 0) break;
-        this.tokens = [];
-        continue;
-      }
 
       if (this.literalRemaining > 0) {
         const take = Math.min(this.literalRemaining, this.pending.length);
@@ -203,10 +249,28 @@ export class ImapCommandReader {
       }
 
       const newline = this.pending.indexOf(0x0a);
-      if (newline < 0) break;
+      if (newline < 0) {
+        // No line terminator yet. Reject as soon as the buffered line crosses
+        // the cap instead of letting a client grow `pending` without bound. One
+        // extra byte is tolerated when it is a CR: the LF of a CRLF pair may
+        // arrive in the next TCP chunk for a line exactly at the limit.
+        const pendingBytes = this.pending.length;
+        const splitCrlf = pendingBytes === this.maxLineLength + 1 && this.pending[pendingBytes - 1] === 0x0d;
+        if (pendingBytes > this.maxLineLength && !splitCrlf) {
+          this.rejectLine(commands, 'BAD_LINE');
+        }
+        break;
+      }
 
       let lineEnd = newline;
       if (lineEnd > 0 && this.pending[lineEnd - 1] === 0x0d) lineEnd--;
+      if (lineEnd > this.maxLineLength) {
+        // Oversized command line: drop what we buffered, refuse, and let the
+        // connection close (the caller sends BAD and ends the socket). Parsing
+        // stops here so bytes after the bad line are never treated as commands.
+        this.rejectLine(commands, 'BAD_LINE');
+        break;
+      }
       const line = this.pending.subarray(0, lineEnd).toString('utf8');
       this.pending = this.pending.subarray(newline + 1);
 
@@ -219,11 +283,23 @@ export class ImapCommandReader {
 
       const literal = trailingLiteral(line);
       if (literal) {
-        this.appendTokens(tokenizeSegment(literal.before));
-        if (literal.size > MAX_LITERAL) {
-          // Refuse without desyncing: swallow the announced bytes, then BAD.
-          this.skipRemaining = literal.size;
-          commands.push({tokens: [{text: 'BAD_LITERAL'}]});
+        try {
+          this.appendTokens(tokenizeSegment(literal.before));
+        } catch {
+          // Pathological nesting (see MAX_LIST_DEPTH): refuse as malformed
+          // rather than letting the tokenizer/regex recursion exhaust the stack.
+          this.rejectLine(commands, 'BAD_PARSE');
+          break;
+        }
+        if (literal.size > this.maxLiteral) {
+          // Refuse before retaining any literal bytes. The connection closes
+          // after the tagged BAD (see imap.ts), so the stream is never
+          // desynchronised by bytes the client may already have pipelined.
+          const tag = safeTag(this.tokens[0]?.text);
+          this.pending = Buffer.alloc(0);
+          this.tokens = [];
+          this.ended = true;
+          commands.push({tokens: [{text: 'BAD_LITERAL'}, ...(tag ? [{text: tag}] : [])]});
           break;
         }
         this.literalRemaining = literal.size;
@@ -231,7 +307,12 @@ export class ImapCommandReader {
         continue;
       }
 
-      this.appendTokens(tokenizeSegment(line));
+      try {
+        this.appendTokens(tokenizeSegment(line));
+      } catch {
+        this.rejectLine(commands, 'BAD_PARSE');
+        break;
+      }
       this.finishCommand(commands);
     }
 
@@ -240,6 +321,14 @@ export class ImapCommandReader {
 
   private appendTokens(tokens: ImapArg[]): void {
     for (const token of tokens) this.tokens.push(token);
+  }
+
+  /** Stops parsing and asks the caller to answer BAD + close (no stream recovery). */
+  private rejectLine(commands: ImapCommand[], code: 'BAD_LINE' | 'BAD_PARSE'): void {
+    this.pending = Buffer.alloc(0);
+    this.tokens = [];
+    this.ended = true;
+    commands.push({tokens: [{text: code}]});
   }
 
   private finishCommand(commands: ImapCommand[]): void {

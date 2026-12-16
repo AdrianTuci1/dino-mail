@@ -23,6 +23,7 @@
  */
 
 import {bindSqlStorage, type SqlStorageLike} from './worker/sqlite.js';
+import {requestIsHttps, secureResponse} from './security-middleware.js';
 
 /** Static-assets binding declared in wrangler.jsonc. */
 interface AssetsBinding {
@@ -296,17 +297,25 @@ export class MailStore {
 const worker = {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const {pathname} = new URL(request.url);
+    const appUrl = readString(env, 'APP_URL');
+    // Static assets and the SPA do not pass through the Hono app, so the
+    // Worker applies the same security headers here (API responses to the
+    // Durable Object already got them from the shared middleware).
+    const secure = (response: Response): Response =>
+      secureResponse(response, requestIsHttps(request.url, request.headers, appUrl));
 
     // The API and the internal ingest hook are served by the Durable Object.
     if (pathname.startsWith('/api/') || pathname === INGEST_PATH) {
       const stub = mailStoreStub(env);
       if (!stub) {
-        return json(
-          {
-            error: 'mail_store_unavailable',
-            detail: 'The MAIL_STORE Durable Object binding is missing from wrangler.jsonc.',
-          },
-          503,
+        return secure(
+          json(
+            {
+              error: 'mail_store_unavailable',
+              detail: 'The MAIL_STORE Durable Object binding is missing from wrangler.jsonc.',
+            },
+            503,
+          ),
         );
       }
       return stub.fetch(request);
@@ -314,16 +323,16 @@ const worker = {
     // Only the exact ingest hook exists under /__internal/; never serve the SPA
     // or an asset for the rest of that namespace.
     if (pathname.startsWith('/__internal/')) {
-      return json({error: 'not_found'}, 404);
+      return secure(json({error: 'not_found'}, 404));
     }
 
-    if (!env.ASSETS) return new Response('Not found', {status: 404});
+    if (!env.ASSETS) return secure(new Response('Not found', {status: 404}));
     const asset = await env.ASSETS.fetch(request);
-    if (asset.status !== 404) return asset;
+    if (asset.status !== 404) return secure(asset);
     // SPA fallback: client-side routes (/mail, /calendar, ...) get index.html;
     // /api/* never reaches this line. The assets layer redirects /index.html to
     // "/", so serve the SPA through the root path instead of the file path.
-    return env.ASSETS.fetch(new Request(new URL('/', request.url), request));
+    return secure(await env.ASSETS.fetch(new Request(new URL('/', request.url), request)));
   },
 
   /**

@@ -132,8 +132,13 @@ function failure(c: Context<AgentEnv>, error: unknown): Response {
     return c.json(mapped.body, mapped.status as 400);
   }
   console.error('[agent] request failed', error);
-  const detail = error instanceof Error ? error.message : String(error);
-  return c.json({error: 'internal_error', message: detail}, 500);
+  // Never echo an unexpected exception to an API client: messages can carry
+  // paths, SQL or provider internals. The full error is logged server-side; the
+  // client gets the stable code and a generic message.
+  return c.json(
+    {error: 'internal_error', message: 'An internal error occurred while handling the request.'},
+    500,
+  );
 }
 
 type BodyResult = {ok: true; body: Record<string, unknown>} | {ok: false; response: Response};

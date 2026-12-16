@@ -31,7 +31,7 @@ view chips sit in a pinned strip under the header, followed by a
 | `mail` | Mail | `/settings?view=mail` | Mail layout: **Gmail style — single column** (recommended default: full-width list, message opens full-width with Back) vs **Split — list + reading pane** (classic two columns); Save, saved line + badge, per-mailbox note, inline notice |
 | `appearance` | Appearance | `/settings?view=appearance` | Theme cards (Light, Dark, Sand, Ocean, Midnight), background image upload/preview/remove, background opacity, Save — see [`appearance.md`](appearance.md) |
 | `signature` | Signature | `/settings?view=signature` | Sender identity & signature: display name, signature/footer text, profile image (topbar avatar + HTML signature logo), env defaults, Save |
-| `password` | Password | `/settings?view=password` | **Change password** (current / new / confirm, client + server validation, errors, success notice) and **Session** (Sign out) |
+| `password` | Password | `/settings?view=password` | **Change password** (current / new / confirm; the current password is required for every role; client + server validation, errors, success notice) and **Session** (Sign out) |
 | `app-passwords` | App passwords | `/settings?view=app-passwords` | Apple Mail / IMAP + SMTP credentials: create, one-time secret, list, revoke |
 | `agent-tokens` | Agent tokens | `/settings?view=agent-tokens` | Agent access: bearer tokens for MCP servers / HTTP agents, scopes, one-time token, list, revoke, audit rows |
 | `advanced` | Advanced | `/settings?view=advanced` | Read-only **Delivery & booking** summary (sending provider, from address, provider detail, booking slug, booking timezone) and **Manage** shortcuts (Domains, Mailboxes, Accounts — owner/admin only; Calendar, Booking page for everyone), plus a link to Password for sign-out |
@@ -105,7 +105,7 @@ paint); clicking the Profile tab canonicalises it to `?view=profile`.
 | Profile | Profile | Same rows/avatar/note; adds the Jump-to cards + More links |
 | Appearance | Appearance | Same cards, background upload/preview/Remove/opacity/Save and notices; **live preview is now scoped to the view** (see below) |
 | Sender identity & signature | Signature | Same fields/limits/profile image/env defaults/Save; `#sender-identity` and all `mm-identity-*` ids preserved |
-| Change password | Password | Same `POST /api/admin/accounts/:id/password` self-service flow, validation and notices; inputs gained `mm-password-*` ids |
+| Change password | Password | Same `POST /api/admin/accounts/:id/password` self-service flow, validation and notices; inputs gained `mm-password-*` ids; current password required for owner/admin too |
 | Session / Sign out | Password (Session) | Sign out is under Change password in the same view |
 | App passwords | App passwords | Same create/one-time secret/list/revoke; ids `mm-app-label`, `mm-app-create`, `mm-app-revoke` added for tests |
 | Agent access | Agent tokens | Same scopes/one-time token/list/revoke/audit rows; ids `mm-agent-label`, `mm-agent-create`, `mm-agent-revoke` added |
@@ -136,7 +136,13 @@ validates client-side (current required, ≥ 8 characters, new ≠ current,
 confirmation must match) and maps server errors (`invalid_credentials`,
 `weak_password`, `old_password_required`) back onto the fields. A successful
 change signs out every *other* browser session while this browser stays signed
-in; app passwords keep working.
+in, and **revokes all app passwords and all agent tokens for the account**
+(a password set, reset-link redemption or invite-link redemption does the same,
+including a change made through the admin reset link). The current password is
+required for every role, `owner` and `admin` included; a missing one answers
+`400 old_password_required` and a wrong one `401 invalid_credentials`. The
+forced "change password" step after an admin-set temporary password sends that
+temporary password as the current password.
 
 ## Mail layout preference
 

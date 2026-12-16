@@ -14,7 +14,11 @@
  * listener offers STARTTLS (587) and a second listener speaks implicit TLS
  * (465), so Apple Mail and other MUAs can authenticate safely; without
  * certificates the listener keeps the old plaintext behaviour for localhost and
- * private networks. See listener-tls.ts for the env variables.
+ * private networks. AUTH is refused on a plaintext socket whenever TLS is
+ * configured (`SUBMISSION_TLS_MODE=both|starttls`), and `implicit` mode does not
+ * start a plaintext listener at all. Auth failures are throttled (shared with
+ * IMAP) and concurrent connections are capped per IP. See listener-tls.ts and
+ * docs/imap.md for the env variables and limits.
  *
  * Attachments: the submitted MIME is decoded by postal-mime, so its attachment
  * parts are passed to `sendMail()` as `OutgoingAttachment`s (the providers must
@@ -32,6 +36,12 @@
 import {SMTPServer, type SMTPServerSession, type SMTPServerDataStream} from 'smtp-server';
 import PostalMime, {type Email as ParsedEmail} from 'postal-mime';
 import {verify} from '../auth/app-passwords.js';
+import {
+  checkAuthThrottle,
+  recordAuthFailure,
+  recordAuthSuccess,
+} from './auth-rate-limit.js';
+import {IpConnectionLimiter} from './connection-limit.js';
 import {attachmentPartsFromMime, persistOutgoingAttachments, toBase64} from './attachments.js';
 import {db} from './db.js';
 import {loadDkimConfig, signRawMessage} from './dkim.js';
@@ -47,6 +57,21 @@ import {
 
 const DEFAULT_PORT = 2587;
 const DEFAULT_MAX_SIZE = 25 * 1024 * 1024;
+const DEFAULT_MAX_CONNECTIONS = 200;
+/** Apple Mail/submission clients can hold more than one connection; 12 leaves headroom. */
+const DEFAULT_MAX_CONNECTIONS_PER_IP = 12;
+
+/** Reads a positive integer env override; invalid values keep the default. */
+function readLimitEnv(name: string, fallback: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim().length === 0) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1) {
+    console.error(`[submission] ignoring invalid ${name}="${raw}" (using ${fallback})`);
+    return fallback;
+  }
+  return Math.min(value, max);
+}
 
 export interface SubmissionOptions {
   /** Defaults to SUBMISSION_PORT, then 2587. */
@@ -258,6 +283,17 @@ export function startSubmissionServer({
   const useStartTls = startTlsEnabled(tls);
   const useImplicit = implicitTlsEnabled(tls);
   const servers: SMTPServer[] = [];
+  const maxConnections = readLimitEnv('SUBMISSION_MAX_CONNECTIONS', DEFAULT_MAX_CONNECTIONS, 100_000);
+  const maxConnectionsPerIp = readLimitEnv(
+    'SUBMISSION_MAX_CONNECTIONS_PER_IP',
+    DEFAULT_MAX_CONNECTIONS_PER_IP,
+    10_000,
+  );
+  // Shared across the plain/STARTTLS and implicit-TLS listeners: one source
+  // gets one submission connection budget whichever port it uses.
+  const connectionLimiter = new IpConnectionLimiter(maxConnectionsPerIp);
+  /** session id -> remote IP, so onClose only releases what onConnect reserved. */
+  const acceptedConnections = new Map<string, string>();
 
   const createServer = (opts: {port: number; implicit: boolean; tls: ListenerTlsConfig | null}): SMTPServer => {
     const server = new SMTPServer({
@@ -275,20 +311,58 @@ export function startSubmissionServer({
       authOptional: false,
       authRequiredMessage: '5.7.0 Authentication required',
       size: maxSize,
+      maxClients: maxConnections,
+      onConnect(session, callback) {
+        if (!connectionLimiter.tryAcquire(session.remoteAddress)) {
+          console.warn(`[submission] connection limit reached for ${session.remoteAddress}`);
+          callback(smtpError(421, '4.7.0 Too many connections from this IP, try again later'));
+          return;
+        }
+        acceptedConnections.set(session.id, session.remoteAddress);
+        callback();
+      },
+      onClose(session, callback) {
+        const ip = acceptedConnections.get(session.id);
+        if (ip !== undefined) {
+          acceptedConnections.delete(session.id);
+          connectionLimiter.release(ip);
+        }
+        callback();
+      },
       onAuth(auth, session, callback) {
+        // Defense in depth: a TLS-configured plain listener already refuses AUTH
+        // before STARTTLS (allowInsecureAuth is off). Never accept credentials on
+        // a socket that has not upgraded, even if the options ever drift.
+        if (opts.tls && !session.secure) {
+          callback(smtpError(538, '5.7.0 Must issue a STARTTLS command first'));
+          return;
+        }
         const username = typeof auth.username === 'string' ? auth.username : '';
         const password = typeof auth.password === 'string' ? auth.password : '';
+        const attempt = {ip: session.remoteAddress, username};
+        const throttle = checkAuthThrottle(attempt);
+        if (!throttle.allowed) {
+          const retryAfterSeconds = Math.max(1, Math.ceil(throttle.retryAfterMs / 1000));
+          console.warn(
+            `[submission] ${auth.method} auth throttled for ${username || '(empty)'} from ${session.remoteAddress} retryAfter=${retryAfterSeconds}s`,
+          );
+          callback(smtpError(454, '4.7.0 Too many failed authentication attempts, try again later'));
+          return;
+        }
         if (!username || !password) {
+          recordAuthFailure(attempt);
           callback(smtpError(535, '5.7.8 Authentication credentials invalid'));
           return;
         }
         verify(username, password, 'smtp')
           .then(account => {
             if (!account) {
+              recordAuthFailure(attempt);
               console.warn(`[submission] failed ${auth.method} auth for ${username} from ${session.remoteAddress}`);
               callback(smtpError(535, '5.7.8 Authentication credentials invalid'));
               return;
             }
+            recordAuthSuccess(attempt);
             console.log(`[submission] ${auth.method} auth ok for ${account.email} from ${session.remoteAddress}`);
             callback(null, {user: account.id});
           })
@@ -336,20 +410,47 @@ export function startSubmissionServer({
     return server;
   };
 
-  // Plain submission listener: 587 in production (2587 in dev). With a
-  // certificate and mode starttls/both it offers STARTTLS; in implicit-only or
-  // off mode it keeps the pre-TLS plaintext behaviour.
-  createServer({port, implicit: false, tls: useStartTls ? tls : null});
+  const implicitPort = Number(process.env.SUBMISSION_TLS_PORT ?? 465);
+  // A plaintext listener is only started when it either keeps plaintext on
+  // purpose (no certificate: localhost/private-network fallback) or can upgrade
+  // with STARTTLS. In implicit-only mode a plaintext AUTH listener would expose
+  // credentials on a port that cannot upgrade, so it is not created at all.
+  const servePlain = tls === null || useStartTls;
+  const serveImplicit = useImplicit && tls !== null;
 
-  if (useImplicit && tls) {
-    const tlsPort = Number(process.env.SUBMISSION_TLS_PORT ?? 465);
-    if (tlsPort === port) {
-      console.error(
-        `[submission] SUBMISSION_TLS_PORT equals SUBMISSION_PORT (${port}); the implicit TLS listener is disabled`,
-      );
+  if (!servePlain) {
+    console.log(
+      `[submission] SUBMISSION_TLS_MODE=implicit: no plaintext listener on ${host}:${port}; implicit TLS on ${host}:${
+        implicitPort === port ? port : implicitPort
+      }`,
+    );
+  }
+
+  // Plain submission listener: 587 in production (2587 in dev). With a
+  // certificate and mode starttls/both it offers STARTTLS; with no certificate
+  // it keeps the dev plaintext fallback.
+  if (servePlain) {
+    createServer({port, implicit: false, tls: useStartTls ? tls : null});
+  }
+
+  if (serveImplicit && tls !== null) {
+    if (implicitPort === port) {
+      if (servePlain) {
+        console.error(
+          `[submission] SUBMISSION_TLS_PORT equals SUBMISSION_PORT (${port}); the implicit TLS listener is disabled`,
+        );
+      } else {
+        // Implicit-only mode with both ports set to the same value: the
+        // implicit-TLS listener is the single listener on that port.
+        createServer({port, implicit: true, tls});
+      }
     } else {
-      createServer({port: tlsPort, implicit: true, tls});
+      createServer({port: implicitPort, implicit: true, tls});
     }
+  }
+
+  if (!servePlain && !serveImplicit) {
+    console.error('[submission] no listener was started; check SUBMISSION_TLS_MODE and SUBMISSION_TLS_PORT');
   }
 
   return servers;

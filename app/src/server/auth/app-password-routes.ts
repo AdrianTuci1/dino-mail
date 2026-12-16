@@ -1,6 +1,11 @@
 /**
  * Self-service app passwords: the signed-in account manages its own credentials
  * for IMAP/SMTP clients (Apple Mail, Thunderbird). The plaintext is shown once.
+ *
+ * Viewer accounts are read-only (docs/roles.md: no "send as"), and an app
+ * password is a full IMAP + SMTP submission credential, so creating one is
+ * refused for a viewer session or a viewer target account. Listing and revoking
+ * existing credentials stay available so a viewer can clean up old ones.
  */
 
 import {Hono} from 'hono';
@@ -31,7 +36,18 @@ appPasswordRoutes.get('/api/app-passwords', c => {
 });
 
 appPasswordRoutes.post('/api/app-passwords', async c => {
+  const session = readSession(c);
   const user = actingAccount(c);
+  if (session?.role === 'viewer' || user.role === 'viewer') {
+    return c.json(
+      {
+        error: 'forbidden',
+        reason: 'viewer_read_only',
+        message: 'Viewer accounts cannot create app passwords. Ask an owner or admin.',
+      },
+      403,
+    );
+  }
   let body: {label?: unknown} = {};
   try {
     body = await c.req.json();

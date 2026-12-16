@@ -826,6 +826,10 @@ async function main() {
     SESSION_SECRET,
     APP_URL: appUrl,
     SEND_PROVIDER: 'local',
+    // The smoke seeds 55+ inbound messages from 127.0.0.1 in seconds; the
+    // production default SMTP budget (60/10 min per IP) is covered separately
+    // in mail-security-smoke.mjs.
+    SMTP_IN_RATE_LIMIT_MAX: '100000',
     // No external network in the test: avatar lookups fail fast and fall back to
     // initials, while the owner's uploaded identity image is served internally.
     SENDER_AVATAR_GRAVATAR_BASE: 'http://127.0.0.1:9/gravatar',

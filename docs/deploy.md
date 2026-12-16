@@ -124,6 +124,22 @@ migration tool from a Node `mail.db` into the Durable Object.
 
 ---
 
+## Security defaults (both targets)
+
+The Hono app sets the security headers itself (CSP, HSTS over HTTPS only,
+`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`,
+`Permissions-Policy`), enforces CSRF (`Origin` / `Sec-Fetch-Site` +
+`application/json` on cookie-authenticated mutations and on setup/login/invite/
+reset), and caps request bodies (64 KB on auth/booking, 16 MB default, restore
+exempt). The Worker applies the same headers to static assets it serves. Caddy
+mirrors the header block and adds a coarse `request_body` cap; note the
+production Caddyfile's 128 MB cap is below the 2 GiB `RESTORE_MAX_BYTES` default,
+so very large restores need it raised. The booking endpoint is rate limited per
+IP+slug and capped at 180 days ahead. Details, exemptions and verification
+commands: [`security.md`](security.md).
+
+---
+
 ## Local development (no deploy)
 
 ```bash

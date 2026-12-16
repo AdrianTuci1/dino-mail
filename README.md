@@ -68,9 +68,10 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   **Add domain** and **New mailbox**. Mailboxes and Domains are clean lists with
   **separate detail views** (`/admin?mailbox=<id>`, `/admin/domains?domain=<id>`,
   with Back) instead of side panels; destructive actions confirm in-app.
-  Accounts can reset any password (including their own) with an emailed one-time
-  link shown in a result popup, switch the acting mailbox (topbar or Admin →
-  Accounts) and see which mailbox is current; domain lists cover MX/SPF/DKIM/DMARC.
+  Password resets are emailed one-time links shown in a result popup (the owner
+  account is protected from non-owner admins; the last owner cannot be disabled
+  or deleted). Switch the acting mailbox (topbar or Admin → Accounts) and see
+  which mailbox is current; domain lists cover MX/SPF/DKIM/DMARC.
   Every mailbox's uploaded profile image (Settings → Signature) is shown in the
   Admin mailboxes list/detail, the Accounts list, the topbar mailbox switcher
   (trigger + popover rows) and the account menu, falling back to initials when

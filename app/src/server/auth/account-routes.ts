@@ -7,9 +7,10 @@
  * their own password goes through `/api/admin/accounts/:id/password` too, with the
  * old password as proof. The check is:
  *   - no session                          -> 401
- *   - session is the account itself       -> allowed with oldPassword (unless the
- *                                            role also grants accounts.write)
+ *   - session is the account itself       -> allowed only with the correct oldPassword
+ *                                            (owner/admin included)
  *   - otherwise                           -> accounts.write (owner/admin), else 403
+ *   - an admin never manages the owner account (owner_protected, see roles.ts)
  *
  * The admin always gets the link back in the response. When an outbound provider
  * is configured (Resend or an SMTP relay) the same link is also emailed to the
@@ -19,18 +20,25 @@
  * returned link exists and the admin shares it. Both links are one-time and
  * expire after 24h; only their SHA-256 is stored (see password-tokens.ts).
  *
+ * Every password set/reset/invite redemption revokes the account's derived
+ * credentials too: all app passwords (IMAP/SMTP) and all agent tokens, so a
+ * leaked credential cannot outlive a password reset. Other sessions are ended
+ * as well; a self-service change re-issues the current browser's session.
+ *
  * Node-only (node:sqlite), like the rest of auth.
  */
 
 import {Hono} from 'hono';
 import type {Context} from 'hono';
 import {readEnv, type AppEnv} from '../env.js';
-import {can, isRole, type AppVariables} from '../roles.js';
+import {can, isRole, ownerProtectionError, type AppVariables} from '../roles.js';
 import {
   findAccountById,
   setAccountPassword,
   type AccountRow,
 } from './accounts.js';
+import {revokeAllAgentTokens} from '../agent/tokens.js';
+import {revokeAllAppPasswords} from './app-passwords.js';
 import {hashPassword, verifyPassword} from './password.js';
 import {sendMail, sendStatus} from '../mail/send/index.js';
 import {
@@ -131,6 +139,16 @@ function accountResponse(account: AccountRow, mustChangePassword: boolean) {
   };
 }
 
+/**
+ * Revokes every credential derived from the account password: IMAP/SMTP app
+ * passwords and agent bearer tokens. Invite/reset links are short-lived and
+ * revoked separately by `revokePasswordTokens`.
+ */
+function revokeDetachedCredentials(account: AccountRow): void {
+  revokeAllAppPasswords(account.email);
+  revokeAllAgentTokens(account.id);
+}
+
 // ---------------------------------------------------------------------------
 // Password set: owner/admin for any account, anyone for themselves with the old
 // password. This is also the endpoint the forced "change password" step calls.
@@ -151,6 +169,14 @@ accountRoutes.post('/api/admin/accounts/:id/password', async c => {
   const isSelf = user.accountId === account.id;
   const privileged = canManageAccounts(user.role);
   if (!isSelf && !privileged) return c.json({error: 'forbidden'}, 403);
+  const rejection = ownerProtectionError(
+    user.role,
+    {role: account.role, disabled: account.disabled},
+    'manage',
+  );
+  if (rejection) {
+    return c.json({error: rejection.error, message: rejection.message}, rejection.status);
+  }
 
   const body = await readJson(c);
   if (!body) return c.json({error: 'invalid_request'}, 400);
@@ -160,12 +186,11 @@ accountRoutes.post('/api/admin/accounts/:id/password', async c => {
 
   const oldPassword = firstString(body.oldPassword, body.currentPassword);
   if (isSelf) {
-    // A non-admin must prove the old password. An owner/admin may omit it (they
-    // can already reset anyone), but when supplied it has to be correct.
-    if (!oldPassword && !privileged) {
-      return c.json({error: 'old_password_required'}, 400);
-    }
-    if (oldPassword && !(await verifyPassword(account.password_hash, oldPassword))) {
+    // Every self-service change proves the current password, owner/admin
+    // included: a stolen session cookie alone must not take over the account
+    // (and with it every app password and agent token).
+    if (!oldPassword) return c.json({error: 'old_password_required'}, 400);
+    if (!(await verifyPassword(account.password_hash, oldPassword))) {
       return c.json({error: 'invalid_credentials'}, 401);
     }
   }
@@ -175,6 +200,7 @@ accountRoutes.post('/api/admin/accounts/:id/password', async c => {
   // for someone else arms the forced change on their next login.
   setAccountPassword(account.id, passwordHash, {firstLogin: !isSelf});
   revokePasswordTokens(account.id);
+  revokeDetachedCredentials(account);
   endSessionsForAccount(account.id);
   // The current browser is the one that changed the password: give it a new
   // session instead of silently logging it out. Everyone else was dropped above.
@@ -224,6 +250,14 @@ accountRoutes.post('/api/admin/accounts/:id/invite', async c => {
 
   const account = findAccountById(c.req.param('id'));
   if (!account) return c.json({error: 'account_not_found'}, 404);
+  const rejection = ownerProtectionError(
+    user.role,
+    {role: account.role, disabled: account.disabled},
+    'manage',
+  );
+  if (rejection) {
+    return c.json({error: rejection.error, message: rejection.message}, rejection.status);
+  }
 
   // Optional {email}: accepted for convenience but the link is bound to the
   // account id, never to an address, so the admin cannot invite somewhere else.
@@ -258,6 +292,14 @@ accountRoutes.post('/api/admin/accounts/:id/password-reset', async c => {
 
   const account = findAccountById(c.req.param('id'));
   if (!account) return c.json({error: 'account_not_found'}, 404);
+  const rejection = ownerProtectionError(
+    user.role,
+    {role: account.role, disabled: account.disabled},
+    'manage',
+  );
+  if (rejection) {
+    return c.json({error: rejection.error, message: rejection.message}, rejection.status);
+  }
 
   const issued = issuePasswordToken(account.id, 'reset', user.accountId);
   const resetUrl = passwordLink(c, 'reset', issued.token);
@@ -321,6 +363,7 @@ async function redeemPasswordToken(
   // The account chose this password itself, so no forced change is needed.
   setAccountPassword(account.id, passwordHash, {firstLogin: false});
   revokePasswordTokens(account.id);
+  revokeDetachedCredentials(account);
   endSessionsForAccount(account.id);
   clearLoginFailures(ip);
   startSession(c, account.id);

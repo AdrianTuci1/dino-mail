@@ -16,7 +16,7 @@
  *
  *   cd app
  *   PORT=3100 IMAP_PORT=1144 SMTP_IN_PORT=2626 MAIL_DB_PATH=./data/test-imap.db \
- *     node --import tsx src/server/node.ts
+ *     AUTH_DISABLED=1 node --import tsx src/server/node.ts
  *
  * Then, from another terminal:
  *
@@ -25,6 +25,12 @@
  *
  * Env overrides: IMAP_HOST, IMAP_PORT (1144), SMTP_IN_PORT (2626),
  * IMAP_USER, IMAP_PASS.
+ *
+ * `AUTH_DISABLED=1` lets `LOGIN you@localhost secret` work without creating an
+ * account password. If the disposable server has a certificate configured
+ * (`IMAP_TLS_MODE=starttls|both`) the login must happen after STARTTLS — this
+ * smoke talks plain TCP, so keep TLS off for it (see
+ * `scripts/mail-security-smoke.mjs` for the TLS/login-throttle checks).
  */
 
 import {ImapFlow} from 'imapflow';

@@ -19,10 +19,14 @@
  * CHANGEDSINCE, STORE UNCHANGEDSINCE/MODIFIED, ENABLE QRESYNC, SELECT/EXAMINE
  * QRESYNC, VANISHED/VANISHED (EARLIER) and the UID FETCH VANISHED modifier).
  * TLS: implicit TLS (IMAPS) when configured, and STARTTLS on the plain listener
- * when configured with IMAP_TLS_MODE=starttls|both.
+ * when configured with IMAP_TLS_MODE=starttls|both. When a certificate is
+ * configured, LOGIN/AUTHENTICATE are refused until the connection is encrypted
+ * (LOGINDISABLED + NO [PRIVACYREQUIRED]); plaintext login is kept only when no
+ * certificate is configured (IMAP_TLS_MODE=off / dev). Auth attempts, connections,
+ * pre-auth lifetime, command lines and literals are bounded (docs/imap.md).
  *
- * Missing extensions (documented in docs/imap.md): AUTHENTICATE mechanisms
- * (LOGIN only), UTF-8 mailbox names and full I18NLEVEL=1 collation.
+ * Missing extensions (documented in docs/imap.md): AUTHENTICATE mechanisms other
+ * than PLAIN, UTF-8 mailbox names and full I18NLEVEL=1 collation.
  */
 
 import {createServer, type Server, type Socket} from 'node:net';
@@ -44,8 +48,22 @@ import {
   tagsByMailbox,
 } from './api.js';
 import {normalizeTag} from './routing.js';
+import {
+  checkAuthThrottle,
+  recordAuthFailure,
+  recordAuthSuccess,
+} from './auth-rate-limit.js';
+import {IpConnectionLimiter} from './connection-limit.js';
 import {verify as verifyMailCredentials, type MailAccount} from '../auth/app-passwords.js';
-import {ImapCommandReader, argIs, argText, type ImapArg, type ImapCommand} from './imap/parser.js';
+import {
+  DEFAULT_MAX_LINE_LENGTH,
+  DEFAULT_MAX_LITERAL,
+  ImapCommandReader,
+  argIs,
+  argText,
+  type ImapArg,
+  type ImapCommand,
+} from './imap/parser.js';
 import {
   decodedText,
   findHeader,
@@ -91,6 +109,25 @@ const QRESYNC_SUPPORTED = qresyncStoreAvailable();
 const BASE_CAPABILITIES =
   'IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE UNSELECT ID SORT THREAD=ORDEREDSUBJECT THREAD=REFERENCES CONDSTORE ENABLE SPECIAL-USE LITERAL+' +
   (QRESYNC_SUPPORTED ? ' QRESYNC' : '');
+
+/**
+ * Resource-exhaustion guards for the internet-facing IMAP listener. Every value
+ * has an environment override (see docs/imap.md) so a deployment (and the
+ * security smoke test) can tune them without editing code.
+ */
+const DEFAULT_MAX_CONNECTIONS = 200;
+/** Apple Mail keeps several connections open (typically 4-6); 12 leaves headroom. */
+const DEFAULT_MAX_CONNECTIONS_PER_IP = 12;
+const DEFAULT_PREAUTH_TIMEOUT_MS = 90_000;
+const DEFAULT_MAX_LINE_BYTES = DEFAULT_MAX_LINE_LENGTH;
+/** Before authentication only tiny literals (LOGIN arguments etc.) are accepted. */
+const DEFAULT_MAX_LITERAL_PREAUTH_BYTES = 8 * 1024;
+/** After authentication APPEND can carry a whole message (SMTP accepts 25 MiB). */
+const DEFAULT_MAX_LITERAL_BYTES = DEFAULT_MAX_LITERAL;
+/** STARTTLS handshake deadline; the implicit-TLS listener uses the same value. */
+const TLS_HANDSHAKE_TIMEOUT_MS = 30_000;
+/** Bound on queued commands: a client flooding pipelined commands is disconnected. */
+const MAX_QUEUED_COMMANDS = 512;
 
 /**
  * Opt-in protocol tracing for client-compatibility debugging (`IMAP_DEBUG=1`).
@@ -918,7 +955,11 @@ interface SearchEval {
   next: number;
 }
 
-function evaluateSearch(tokens: ImapArg[], start: number, ctx: SearchContext): SearchEval {
+/** Bound on SEARCH operator/list recursion so a pathological expression cannot exhaust the stack. */
+const MAX_SEARCH_DEPTH = 64;
+
+function evaluateSearch(tokens: ImapArg[], start: number, ctx: SearchContext, depth = 0): SearchEval {
+  if (depth > MAX_SEARCH_DEPTH) return {match: false, next: start + 1};
   const token = tokens[start];
   if (!token) return {match: false, next: start + 1};
 
@@ -926,7 +967,7 @@ function evaluateSearch(tokens: ImapArg[], start: number, ctx: SearchContext): S
     let index = 0;
     let match = true;
     while (index < token.list.length) {
-      const result = evaluateSearch(token.list, index, ctx);
+      const result = evaluateSearch(token.list, index, ctx, depth + 1);
       if (!result.match) match = false;
       index = Math.max(result.next, index + 1);
     }
@@ -970,13 +1011,13 @@ function evaluateSearch(tokens: ImapArg[], start: number, ctx: SearchContext): S
   }
 
   if (key === 'NOT') {
-    const result = evaluateSearch(tokens, start + 1, ctx);
+    const result = evaluateSearch(tokens, start + 1, ctx, depth + 1);
     return {match: !result.match, next: result.next};
   }
 
   if (key === 'OR') {
-    const left = evaluateSearch(tokens, start + 1, ctx);
-    const right = evaluateSearch(tokens, left.next, ctx);
+    const left = evaluateSearch(tokens, start + 1, ctx, depth + 1);
+    const right = evaluateSearch(tokens, left.next, ctx, depth + 1);
     return {match: left.match || right.match, next: right.next};
   }
 
@@ -1361,6 +1402,53 @@ function loadTlsConfig(): ImapTlsConfig | null {
   return {key, cert, secureContext: createSecureContext({key, cert})};
 }
 
+interface ImapLimits {
+  maxConnections: number;
+  maxConnectionsPerIp: number;
+  preAuthTimeoutMs: number;
+  maxLineBytes: number;
+  maxLiteralPreAuth: number;
+  maxLiteral: number;
+}
+
+/** Reads a positive integer env override; invalid values keep the default. */
+function readLimitEnv(name: string, fallback: number, min: number, max: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim().length === 0) return fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < min) {
+    console.error(`[imap] ignoring invalid ${name}="${raw}" (using ${fallback})`);
+    return fallback;
+  }
+  return Math.min(value, max);
+}
+
+function loadImapLimits(): ImapLimits {
+  return {
+    maxConnections: readLimitEnv('IMAP_MAX_CONNECTIONS', DEFAULT_MAX_CONNECTIONS, 1, 100_000),
+    maxConnectionsPerIp: readLimitEnv(
+      'IMAP_MAX_CONNECTIONS_PER_IP',
+      DEFAULT_MAX_CONNECTIONS_PER_IP,
+      1,
+      10_000,
+    ),
+    preAuthTimeoutMs: readLimitEnv(
+      'IMAP_PREAUTH_TIMEOUT_MS',
+      DEFAULT_PREAUTH_TIMEOUT_MS,
+      100,
+      3_600_000,
+    ),
+    maxLineBytes: readLimitEnv('IMAP_MAX_LINE_BYTES', DEFAULT_MAX_LINE_BYTES, 1024, 16 * 1024 * 1024),
+    maxLiteralPreAuth: readLimitEnv(
+      'IMAP_MAX_LITERAL_PREAUTH_BYTES',
+      DEFAULT_MAX_LITERAL_PREAUTH_BYTES,
+      1024,
+      16 * 1024 * 1024,
+    ),
+    maxLiteral: readLimitEnv('IMAP_MAX_LITERAL_BYTES', DEFAULT_MAX_LITERAL_BYTES, 1024, 128 * 1024 * 1024),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Connection
 // ---------------------------------------------------------------------------
@@ -1369,13 +1457,20 @@ class ImapConnection {
   private socket: Socket;
   /** Non-null when this connection was accepted on a STARTTLS-capable listener. */
   private readonly startTlsConfig: ImapTlsConfig | null;
-  private reader = new ImapCommandReader();
+  private reader: ImapCommandReader;
   private readonly state: ConnectionState = {authed: false, accountId: null, selected: null, idle: null, sasl: null};
   private closed = false;
   /** True once the socket has been upgraded with STARTTLS (or was accepted with implicit TLS). */
   private tlsActive = false;
+  /** True once the TLS handshake has completed on this socket (never plaintext). */
+  private tlsReady = false;
   /** Remote endpoint for diagnostics (e.g. 78.97.142.219:52344). */
   private readonly remote: string;
+  /** Remote IP alone, for auth throttling and connection accounting. */
+  private readonly remoteIp: string;
+  private readonly limits: ImapLimits;
+  /** Deadline for finishing authentication on this connection (null after auth). */
+  private preAuthTimer: ReturnType<typeof setTimeout> | null = null;
   /** Diagnostics counters (only logged when IMAP_DEBUG=1). */
   private readonly openedAt = Date.now();
   private debugCommands = 0;
@@ -1390,13 +1485,31 @@ class ImapConnection {
   private pumping = false;
   private readonly dataListener = (chunk: Buffer | string) => this.onData(chunk);
 
-  constructor(socket: Socket, startTlsConfig: ImapTlsConfig | null = null) {
+  constructor(socket: Socket, startTlsConfig: ImapTlsConfig | null = null, limits: ImapLimits = loadImapLimits()) {
     this.socket = socket;
     this.remote = `${socket.remoteAddress ?? '?'}:${socket.remotePort ?? '?'}`;
+    this.remoteIp = socket.remoteAddress ?? 'unknown';
     this.startTlsConfig = startTlsConfig;
+    this.limits = limits;
     this.tlsActive = typeof (socket as {encrypted?: boolean}).encrypted === 'boolean'
       ? Boolean((socket as {encrypted?: boolean}).encrypted)
       : false;
+    this.tlsReady = this.tlsActive;
+    this.reader = new ImapCommandReader({
+      maxLineLength: limits.maxLineBytes,
+      maxLiteral: limits.maxLiteralPreAuth,
+    });
+  }
+
+  /**
+   * True when a certificate is configured for STARTTLS but the connection is
+   * still plaintext: credentials must not be accepted until the client upgrades.
+   * Implicit TLS is `tlsActive` from the first byte; with no certificate (or
+   * IMAP_TLS_MODE=off) `startTlsConfig` is null and the dev plaintext LOGIN
+   * behaviour is kept.
+   */
+  private tlsRequired(): boolean {
+    return this.startTlsConfig !== null && !this.tlsActive;
   }
 
   /**
@@ -1405,9 +1518,16 @@ class ImapConnection {
    * AUTH= mechanisms are only advertised in the non-authenticated state).
    * Apple Mail prefers `AUTHENTICATE PLAIN <initial-response>` when SASL-IR is
    * advertised, and falls back to LOGIN otherwise.
+   *
+   * When a STARTTLS-capable certificate is configured, pre-TLS connections get
+   * LOGINDISABLED and no AUTH= mechanisms / SASL-IR: LOGIN and AUTHENTICATE are
+   * refused until the STARTTLS upgrade succeeds.
    */
   private capabilities(): string {
-    const authPart = this.state.authed ? '' : ' AUTH=PLAIN SASL-IR';
+    let authPart = '';
+    if (!this.state.authed) {
+      authPart = this.tlsRequired() ? ' LOGINDISABLED' : ' AUTH=PLAIN SASL-IR';
+    }
     const base = `${BASE_CAPABILITIES}${authPart}`;
     return this.startTlsConfig !== null && !this.tlsActive && !this.upgrading
       ? `${base} STARTTLS`
@@ -1416,6 +1536,7 @@ class ImapConnection {
 
   start(): void {
     this.write(`* OK [CAPABILITY ${this.capabilities()}] DinoMail IMAP ready\r\n`);
+    this.armPreAuthTimeout();
     if (IMAP_DEBUG) {
       console.log(`[imap] open ${this.remote} tls=${this.tlsActive ? 'yes' : 'no'}`);
     }
@@ -1437,10 +1558,63 @@ class ImapConnection {
 
   private cleanup(): void {
     this.closed = true;
+    this.clearPreAuthTimer();
     if (this.state.idle) {
       clearInterval(this.state.idle.timer);
       this.state.idle = null;
     }
+  }
+
+  /**
+   * Unauthenticated sockets get a bounded lifetime so a connection can sit idle
+   * (or trickle bytes) without ever logging in. Never writes plaintext while a
+   * TLS handshake is in flight; the 30 s handshake deadline covers that state.
+   */
+  private armPreAuthTimeout(): void {
+    this.clearPreAuthTimer();
+    if (this.state.authed) return;
+    this.preAuthTimer = setTimeout(() => {
+      this.preAuthTimer = null;
+      if (this.closed || this.state.authed) return;
+      if (IMAP_DEBUG) {
+        console.log(
+          `[imap] pre-auth timeout after ${this.limits.preAuthTimeoutMs}ms ${this.remote} tls=${this.tlsActive ? 'yes' : 'no'}`,
+        );
+      }
+      if (!this.upgrading && (!this.tlsActive || this.tlsReady)) {
+        this.write('* BYE [UNAVAILABLE] Pre-authentication timeout\r\n');
+        this.endConnection();
+      } else {
+        this.cleanup();
+        this.socket.destroy();
+      }
+    }, this.limits.preAuthTimeoutMs);
+    this.preAuthTimer.unref?.();
+  }
+
+  private clearPreAuthTimer(): void {
+    if (this.preAuthTimer !== null) {
+      clearTimeout(this.preAuthTimer);
+      this.preAuthTimer = null;
+    }
+  }
+
+  /**
+   * Flushes a final reply and half-closes the socket, force-destroying it if the
+   * peer keeps its side open so a rejected connection cannot hold resources.
+   */
+  private endConnection(): void {
+    this.cleanup();
+    try {
+      this.socket.end();
+    } catch {
+      this.socket.destroy();
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (!this.socket.destroyed) this.socket.destroy();
+    }, 1000);
+    timer.unref?.();
   }
 
   private write(data: string | Buffer): void {
@@ -1470,6 +1644,11 @@ class ImapConnection {
       this.write('+ Ready for literal data\r\n');
     }
     this.queue.push(...result.commands);
+    if (this.queue.length > MAX_QUEUED_COMMANDS) {
+      this.write('* BYE [UNAVAILABLE] Too many pipelined commands\r\n');
+      this.endConnection();
+      return;
+    }
     void this.pump();
   }
 
@@ -1502,7 +1681,12 @@ class ImapConnection {
     const rawSocket = this.socket;
     // From here the plaintext parser must not consume TLS handshake bytes.
     rawSocket.removeListener('data', this.dataListener);
-    this.reader = new ImapCommandReader();
+    this.reader = new ImapCommandReader({
+      maxLineLength: this.limits.maxLineBytes,
+      // STARTTLS is only valid before authentication, so the pre-auth literal
+      // cap applies to anything parsed on the upgraded socket.
+      maxLiteral: this.limits.maxLiteralPreAuth,
+    });
     this.queue.length = 0;
 
     await new Promise<void>(resolve => {
@@ -1545,10 +1729,14 @@ class ImapConnection {
     secureSocket.on('secure', () => {
       // The handshake succeeded: drop the handshake deadline and log the cipher.
       secureSocket.setTimeout(0);
+      this.tlsReady = true;
+      // Restart the pre-auth deadline so a slow handshake does not eat the
+      // client's time to LOGIN after the upgrade.
+      if (!this.state.authed) this.armPreAuthTimeout();
       const cipher = secureSocket.getCipher();
       console.log(`[imap] STARTTLS established (${cipher?.standardName ?? cipher?.name ?? 'unknown'}) remote=${this.remote}`);
     });
-    secureSocket.setTimeout(30_000, () => {
+    secureSocket.setTimeout(TLS_HANDSHAKE_TIMEOUT_MS, () => {
       if (this.closed) return;
       console.error('[imap] TLS handshake timeout');
       secureSocket.destroy();
@@ -1579,6 +1767,9 @@ class ImapConnection {
     if (commandName === 'LOGIN') {
       return `user=${argText(args[0])} password=<redacted>`;
     }
+    if (commandName === 'AUTHENTICATE') {
+      return `mechanism=${argText(args[0])} <redacted>`;
+    }
     const part = (arg: ImapArg): string => {
       if (arg.literal !== undefined) return `{literal ${arg.literal.length}b}`;
       if (arg.list !== undefined) return `(${arg.list.map(part).join(' ')})`;
@@ -1595,9 +1786,15 @@ class ImapConnection {
     const tokens = command.tokens;
     const first = argText(tokens[0]);
 
-    if (first === 'BAD_LITERAL') {
-      this.write('* BAD Literal too large\r\n');
-      this.socket.end();
+    // Framing limits enforced by the parser: the literal was never retained (or
+    // the line was never buffered past the cap). Reply with BAD and close
+    // cleanly instead of trying to resynchronise on an untrusted stream.
+    if (first === 'BAD_LITERAL' || first === 'BAD_LINE' || first === 'BAD_PARSE') {
+      const tag = first === 'BAD_LITERAL' ? argText(tokens[1]) : '';
+      const reason =
+        first === 'BAD_LITERAL' ? 'Literal too large' : first === 'BAD_LINE' ? 'Command line too long' : 'Malformed command';
+      this.write(`${tag ? `${tag} BAD` : '* BAD'} ${reason}\r\n`);
+      this.endConnection();
       return;
     }
 
@@ -1793,6 +1990,10 @@ class ImapConnection {
    * account) and is the only path that skips verification.
    */
   private async handleLogin(tag: string, args: ImapArg[]): Promise<void> {
+    if (this.tlsRequired()) {
+      this.write(`${tag} NO [PRIVACYREQUIRED] Use STARTTLS\r\n`);
+      return;
+    }
     const user = argText(args[0]).trim();
     const password = argText(args[1]);
     await this.verifyAndFinishAuth(tag, user, password, 'LOGIN');
@@ -1805,6 +2006,10 @@ class ImapConnection {
    * `BAD unsupported command` and looped/reconnected.
    */
   private async handleAuthenticate(tag: string, args: ImapArg[]): Promise<void> {
+    if (this.tlsRequired()) {
+      this.write(`${tag} NO [PRIVACYREQUIRED] Use STARTTLS\r\n`);
+      return;
+    }
     const mechanism = argText(args[0]).toUpperCase();
     if (mechanism !== 'PLAIN') {
       this.write(`${tag} NO [AUTHENTICATIONFAILED] Unsupported authentication mechanism\r\n`);
@@ -1851,28 +2056,46 @@ class ImapConnection {
   ): Promise<void> {
     const user = userInput.trim();
 
+    // Defense in depth: LOGIN/AUTHENTICATE already refuse plaintext when a
+    // certificate is configured, and SASL continuations replay through here.
+    if (this.tlsRequired()) {
+      this.write(`${tag} NO [PRIVACYREQUIRED] Use STARTTLS\r\n`);
+      return;
+    }
+
     if (authDisabled()) {
       const devAccount = devLoginAccount(user);
       if (devAccount) {
-        this.state.authed = true;
-        this.state.accountId = devAccount.id;
-        this.ensureStandardMailboxes(devAccount.id);
-        this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
+        this.finishAuthentication(devAccount, tag, verb);
       } else {
         this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
       }
       return;
     }
 
+    const attempt = {ip: this.remoteIp, username: user};
+    const throttle = checkAuthThrottle(attempt);
+    if (!throttle.allowed) {
+      const retryAfterSeconds = Math.max(1, Math.ceil(throttle.retryAfterMs / 1000));
+      console.warn(
+        `[imap] ${verb} throttled remote=${this.remote} user=${user || '(empty)'} retryAfter=${retryAfterSeconds}s`,
+      );
+      this.write(`${tag} NO [UNAVAILABLE] Too many failed attempts\r\n`);
+      return;
+    }
+
     if (user.length === 0 || password.length === 0) {
+      recordAuthFailure(attempt);
       this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
       return;
     }
 
     let account: MailAccount | null = null;
+    let verifyThrew = false;
     try {
       account = await verifyMailCredentials(user, password, 'imap');
     } catch (error) {
+      verifyThrew = true;
       console.error(`[imap] ${verb} verification failed`, error);
     }
 
@@ -1883,13 +2106,33 @@ class ImapConnection {
       console.log(`[imap] ${verb.toLowerCase()} ${account ? 'ok' : 'failed'} remote=${this.remote} user=${user}`);
     }
     if (account) {
-      this.state.authed = true;
-      this.state.accountId = account.id;
-      this.ensureStandardMailboxes(account.id);
-      this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
+      recordAuthSuccess(attempt);
+      this.finishAuthentication(account, tag, verb);
     } else {
+      // Internal verification errors are not the client's fault: do not lock the
+      // account out for them. Bad credentials (and empty ones) count.
+      if (!verifyThrew) recordAuthFailure(attempt);
       this.write(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
     }
+  }
+
+  /**
+   * Common success path: fix the account on the connection, stop the pre-auth
+   * deadline, raise the literal cap for authenticated APPENDs (the command
+   * queue is drained in order, so commands parsed from the next chunk already
+   * use the larger cap) and advertise the post-auth capabilities.
+   */
+  private finishAuthentication(
+    account: {id: string},
+    tag: string,
+    verb: 'LOGIN' | 'AUTHENTICATE',
+  ): void {
+    this.state.authed = true;
+    this.state.accountId = account.id;
+    this.clearPreAuthTimer();
+    this.reader.setMaxLiteral(this.limits.maxLiteral);
+    this.ensureStandardMailboxes(account.id);
+    this.write(`${tag} OK [CAPABILITY ${this.capabilities()}] ${verb} completed\r\n`);
   }
 
   /**
@@ -2908,14 +3151,48 @@ export function startImapServer(port = Number(process.env.IMAP_PORT ?? 1143), ho
     console.log('[imap] STARTTLS was requested but no certificate is configured; STARTTLS will be rejected');
   }
 
+  const limits = loadImapLimits();
   const startTlsConfig = mode === 'starttls' || mode === 'both' ? tlsConfig : null;
+  // Per-IP connection cap shared by the plain/STARTTLS and implicit-TLS
+  // listeners: one source cannot occupy every slot, whichever port it uses.
+  const perIpLimiter = new IpConnectionLimiter(limits.maxConnectionsPerIp);
+  /** Refuses an excess connection cleanly; on implicit TLS this is already encrypted. */
+  const rejectConnection = (socket: Socket, reason: string): void => {
+    console.warn(`[imap] refusing ${socket.remoteAddress ?? '?'}: ${reason}`);
+    try {
+      socket.write('* BYE [UNAVAILABLE] Too many connections\r\n');
+    } catch {
+      // Peer may already be gone; closing is still the right answer.
+    }
+    socket.end();
+    const timer = setTimeout(() => {
+      if (!socket.destroyed) socket.destroy();
+    }, 1000);
+    timer.unref?.();
+  };
+  const acceptConnection = (socket: Socket, connect: () => void): void => {
+    // `active` is the total across both listeners (both use this limiter).
+    if (perIpLimiter.active >= limits.maxConnections) {
+      rejectConnection(socket, `total connection limit ${limits.maxConnections} reached`);
+      return;
+    }
+    if (!perIpLimiter.tryAcquire(socket.remoteAddress)) {
+      rejectConnection(socket, `${limits.maxConnectionsPerIp} connections per IP already open`);
+      return;
+    }
+    const remoteIp = socket.remoteAddress;
+    socket.once('close', () => perIpLimiter.release(remoteIp));
+    connect();
+  };
   const plainHandler = (socket: Socket) => {
-    new ImapConnection(socket, startTlsConfig).start();
+    acceptConnection(socket, () => new ImapConnection(socket, startTlsConfig, limits).start());
   };
   const implicitHandler = (socket: Socket) => {
-    new ImapConnection(socket, null).start();
+    acceptConnection(socket, () => new ImapConnection(socket, null, limits).start());
   };
-  const tlsOptions: TlsOptions | null = tlsConfig ? {key: tlsConfig.key, cert: tlsConfig.cert} : null;
+  const tlsOptions: TlsOptions | null = tlsConfig
+    ? {key: tlsConfig.key, cert: tlsConfig.cert, handshakeTimeout: TLS_HANDSHAKE_TIMEOUT_MS}
+    : null;
 
   let server: Server;
   if (tlsOptions && mode === 'implicit') {
@@ -2926,6 +3203,9 @@ export function startImapServer(port = Number(process.env.IMAP_PORT ?? 1143), ho
   } else {
     server = createServer(plainHandler);
   }
+  // One slot above the documented total lets the first excess connection reach
+  // the handler for a clean BYE; Node's hard cap drops anything beyond that.
+  server.maxConnections = limits.maxConnections + 1;
   server.on('error', error => console.error('[imap] server error', error.message));
 
   if (mode === 'both') {
@@ -2934,6 +3214,7 @@ export function startImapServer(port = Number(process.env.IMAP_PORT ?? 1143), ho
       console.error(`[imap] IMAP_TLS_PORT equals IMAP_PORT (${port}); the implicit TLS listener is disabled`);
     } else {
       const implicitServer = createTlsServer(tlsOptions as TlsOptions, implicitHandler);
+      implicitServer.maxConnections = limits.maxConnections + 1;
       implicitServer.on('error', error => console.error('[imap] implicit TLS server error', error.message));
       implicitServer.on('tlsClientError', error => {
         console.error('[imap] TLS client error', (error as NodeJS.ErrnoException).code ?? '', error.message);
@@ -2952,6 +3233,11 @@ export function startImapServer(port = Number(process.env.IMAP_PORT ?? 1143), ho
         : mode === 'both'
           ? 'plain TCP + STARTTLS (plus implicit TLS)'
           : 'plain TCP';
+  console.log(
+    `[imap] limits: ${limits.maxConnections} connections total, ${limits.maxConnectionsPerIp} per IP, ` +
+      `${limits.preAuthTimeoutMs}ms pre-auth timeout, line ${limits.maxLineBytes}B, literal ` +
+      `${limits.maxLiteralPreAuth}B pre-auth / ${limits.maxLiteral}B authenticated`,
+  );
   server.listen(port, host, () => {
     console.log(`[imap] listening on ${host}:${port} (${description})`);
   });

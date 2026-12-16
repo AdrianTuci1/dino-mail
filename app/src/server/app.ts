@@ -7,6 +7,7 @@
  */
 
 import {Hono} from 'hono';
+import {HTTPException} from 'hono/http-exception';
 import type {AppEnv} from './env.js';
 import {runtimeName} from './env.js';
 import {agentRoutes} from './agent/routes.js';
@@ -28,11 +29,46 @@ import {formsAdminRoutes} from './forms/admin-routes.js';
 import {formsPublicRoutes} from './forms/public-routes.js';
 import {backupRoutes} from './storage/backup-routes.js';
 import {restoreRoutes} from './storage/restore-routes.js';
+import {
+  bodyLimit,
+  csrfProtection,
+  isHttpsRequest,
+  secureResponse,
+  securityHeaders,
+} from './security-middleware.js';
 
 /** Env type every route in this file is typed against. */
 type AppHonoEnv = {Bindings: AppEnv; Variables: AppVariables};
 
 export const app = new Hono<AppHonoEnv>();
+
+// Security middleware runs first, for EVERY request: the API routes below, the
+// mail routes and static/SPA middleware the Node entry adds later, the 404
+// handler and errors. See server/security-middleware.ts for the header policy,
+// the CSRF rules and the body limits.
+app.use('*', securityHeaders);
+app.use('*', csrfProtection);
+app.use('*', bodyLimit);
+
+// Unhandled errors never leak internals; HTTPException keeps its own response
+// (e.g. the shared 403 bodies thrown by `actingAccount`). The security headers
+// middleware still wraps the response because onError returns normally to it.
+app.onError((error, c) => {
+  if (error instanceof HTTPException) {
+    return secureResponse(error.getResponse(), isHttpsRequest(c));
+  }
+  console.error('[app] unhandled error', error);
+  return secureResponse(
+    new Response(
+      JSON.stringify({error: 'internal_error', message: 'An internal error occurred.'}),
+      {
+        status: 500,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      },
+    ),
+    isHttpsRequest(c),
+  );
+});
 
 app.get('/api/health', c =>
   c.json({ok: true, service: 'DinoMail', runtime: runtimeName(c.env)}),

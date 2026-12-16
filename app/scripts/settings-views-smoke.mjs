@@ -2587,7 +2587,7 @@ async function main() {
         return {
           hasSession: !!section,
           buttonText: button?.textContent?.trim() ?? '',
-          note: section?.textContent?.includes('App passwords stay valid') ?? false,
+          note: section?.textContent?.includes('Signing out only ends this browser') ?? false,
         };
       })()`);
       check(

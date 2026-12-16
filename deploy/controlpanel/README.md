@@ -203,12 +203,72 @@ startup; Caddy also loads them at startup):
 17 4 * * * docker run --rm -v /etc/morrow/letsencrypt:/etc/letsencrypt -v /etc/morrow/cloudflare.ini:/cloudflare.ini:ro certbot/dns-cloudflare renew --quiet && docker service update --force morrow_app >/dev/null && docker service update --force morrow_caddy >/dev/null
 ```
 
+## Security hardening (2026-12-16)
+
+See the repository [`SECURITY.md`](../../SECURITY.md) for the full summary.
+On this host we applied:
+
+- SSH key-only (`/etc/ssh/sshd_config.d/99-dino-hardening.conf`; the cloud-init
+  `50-cloud-init.conf` is changed to `PasswordAuthentication no` and
+  `/etc/cloud/cloud.cfg.d/99-ssh.cfg` has `ssh_pwauth: 0`). Test a **new** SSH
+  session before closing the old one after any sshd change.
+- UFW active (default deny incoming): 22 (rate-limited), 25, 80, 143, 443, 465,
+  587, 993. Swarm 2377/7946, app 3000 and Caddy 2019 are not internet-reachable.
+- fail2ban `sshd` jail (5 failures / 10 min -> 1 h ban, systemd backend).
+- App + Caddy `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]`,
+  `security_opt: [no-new-privileges:true]` (in `morrow.yml`).
+- `/etc/morrow/Caddyfile` sets HSTS, CSP, X-Frame-Options, nosniff,
+  Referrer-Policy, Permissions-Policy and `request_body { max_size 128MB }`;
+  the app also sets headers/body limits per route.
+- DNS: apex SPF (`include:_spf.forge.rmta.net ~all`), DMARC
+  `p=quarantine; pct=100; ...`, TLS-RPT `_smtp._tls`. Keep `send.staticlabs.ro`
+  SPF/DKIM and `resend._domainkey` untouched.
+
+## Backups
+
+Daily encrypted backup on the manager:
+
+```bash
+/usr/local/bin/morrow-backup.sh            # installed from deploy/controlpanel/backup.sh
+# /etc/cron.d/morrow-backup: 17 3 * * * root /usr/local/bin/morrow-backup.sh >> /var/log/morrow-backup.log 2>&1
+ls -la /var/backups/morrow                 # 0700 dir, 0600 encrypted archives, 14 kept
+```
+
+The script snapshots SQLite with `VACUUM INTO` in the running container, checks
+`PRAGMA integrity_check`, packs `mail.db` + `manifest.json` (deployed git
+revision + SHA-256), and encrypts with AES-256-CBC/PBKDF2 using
+`/etc/morrow/backup.key` (root-only, generated once). **The key is not in the
+archive and not in git** — escrow it in your password manager/offline safe, and
+copy the encrypted archives offsite (e.g. `rsync -a root@controlpanel:/var/backups/morrow/ ~/dino-mail-backups/`).
+A backup contains all mail, password/token hashes and provider credentials.
+
+Restore drill:
+
+```bash
+ssh controlpanel
+T=$(mktemp -d); chmod 700 "$T"
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:/etc/morrow/backup.key \
+  -in /var/backups/morrow/morrow-backup-<stamp>.tar.gz.enc | tar -xzf - -C "$T"
+python3 -c "import sqlite3;print(sqlite3.connect('$T/mail.db').execute('pragma integrity_check').fetchone())"
+# Disaster restore (brief downtime): stop app, replace the volume DB, start app.
+docker service scale morrow_app=0
+cp "$T/mail.db" /var/lib/docker/volumes/morrow_morrow-data/_data/mail.db
+rm -f /var/lib/docker/volumes/morrow_morrow-data/_data/mail.db-wal /var/lib/docker/volumes/morrow_morrow-data/_data/mail.db-shm
+chmod 600 /var/lib/docker/volumes/morrow_morrow-data/_data/mail.db
+docker service scale morrow_app=1
+```
+
 ## Operational notes
 
 - Logs: `docker service logs morrow_app`, `docker service logs morrow_caddy`.
-- Data: named volume `morrow_morrow-data`; back up with `cd app && pnpm backup`
-  or the admin NDJSON export (`GET /api/admin/backup`).
+  `IMAP_DEBUG=1` (command names + safe summaries) or `IMAP_DEBUG=2` (raw
+  incoming chunks, passwords redacted) can be added temporarily via
+  `docker service update --env-add IMAP_DEBUG=1 morrow_app` for Apple Mail /
+  IMAP client debugging; remove it afterwards (it logs addresses/command names).
+- Data: named volume `morrow_morrow-data`; manual export via `cd app && pnpm
+  backup` or the owner-only admin NDJSON export (`GET /api/admin/backup`).
 - The stack uses host-mode published ports pinned to the manager; worker2 never
   runs a DinoMail task and opens no mail ports.
-- The `app` service runs with `start-first` updates so a one-task stack keeps
-  serving during `docker service update`.
+- The `app` service rolls **stop-first** (host-mode ports cannot overlap on the
+  single task); `docker service update --force --image morrow:0.1.0 morrow_app`
+  briefly interrupts serving while the image swaps.

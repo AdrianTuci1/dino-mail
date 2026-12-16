@@ -4,9 +4,33 @@
 # DNS-01 (the same PEM pair the IMAP/SMTP listeners use), because the hostname
 # also has to answer on 25/143/993/587/465 — ports Cloudflare's proxy/tunnel
 # cannot carry. The hostname is therefore an unproxied A record.
+#
+# Security headers are set here at the edge (mirrored by the app's Hono
+# middleware so the Worker/direct paths get them too). CSP is kept in sync with
+# `app/src/server/app.ts`; `frame-ancestors 'none'` + X-Frame-Options DENY block
+# clickjacking, HSTS forces HTTPS after the first visit, and the email iframe
+# still loads remote images (`img-src ... https:`) and inline author CSS
+# (`style-src 'unsafe-inline'`).
 
 mail.staticlabs.ro {
 	tls /letsencrypt/live/mail.staticlabs.ro/fullchain.pem /letsencrypt/live/mail.staticlabs.ro/privkey.pem
+
+	# Hard upper bound on request bodies at the edge (app enforces its own
+	# limits: 64 KB on auth/booking, 16 MB default API, restore exempted).
+	request_body {
+		max_size 128MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		-Server
+	}
+
 	encode zstd gzip
 	reverse_proxy app:3000
 }

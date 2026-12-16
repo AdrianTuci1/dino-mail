@@ -8,7 +8,9 @@
  *
  *   routing      you+news@ -> tag news; alias+tag@; catch-all+tag@; you+@ (no tag);
  *                untagged you@; union of tags when two RCPTs share one copy;
- *                exact full address (alias) wins over the plus-stripped base
+ *                exact full address (alias) wins over the plus-stripped base;
+ *                reserved form categories (forms, form-*) are ignored in plus
+ *                addressing (base still resolves, no tag assigned)
  *   storage      message_tags rows, PRIMARY KEY (message_id, tag), index by
  *                (account_id, tag)
  *   API          GET /api/mail/tags, GET /api/mail/list?tag=, message tags,
@@ -317,6 +319,18 @@ async function main() {
     check('SMTP you@ accepted (untagged)', /^250/.test(await send('you@localhost', 's-untagged')));
     check('SMTP you+@ accepted (bogus plus behaves as base)', /^250/.test(await send('you+@localhost', 's-bogus-plus')));
     check(
+      'SMTP you+forms@ accepted (reserved form category ignored)',
+      /^250/.test(await send('you+forms@localhost', 's-reserved-forms')),
+    );
+    check(
+      'SMTP you+form-contact@ accepted (reserved form-* category ignored)',
+      /^250/.test(await send('you+form-contact@localhost', 's-reserved-form-contact')),
+    );
+    check(
+      'SMTP you+Form-HTML@ accepted (reserved form-* is case-insensitive)',
+      /^250/.test(await send('you+Form-HTML@localhost', 's-reserved-form-html-upper')),
+    );
+    check(
       'SMTP you+alpha@ + you+beta@ accepted (shared copy)',
       /^250/.test(await send(['you+alpha@localhost', 'you+beta@localhost'], 's-union')),
     );
@@ -354,6 +368,11 @@ async function main() {
     check('shared-copy tag alpha counted', byTag.get('alpha')?.count === 1);
     check('shared-copy tag beta counted', byTag.get('beta')?.count === 1);
     check('uppercase News == news (no separate "News" bucket)', byTag.has('News') === false);
+    check(
+      'reserved form categories cannot be created from plus addresses',
+      !byTag.has('forms') && !byTag.has('form-contact') && !byTag.has('form-html'),
+      JSON.stringify(tagItems.map(item => item.tag)),
+    );
     check('total = distinct tagged messages (3 news + promo + union = 5)', tags.body.total === 5, `total=${tags.body.total}`);
     check(
       'tags sorted: equal counts by tag asc',
@@ -365,7 +384,11 @@ async function main() {
     const inbox = await api('/api/mail/list?folder=inbox', {cookie: ownerCookie});
     requireCondition(inbox.status === 200, `inbox list: ${JSON.stringify(inbox.body)}`);
     const items = inbox.body.items;
-    check('inbox list has 7 delivered owner copies', items.length === 7, `length=${items.length}`);
+    check(
+      'inbox list has 10 delivered owner copies (7 plus-address cases + 3 reserved-tag cases)',
+      items.length === 10,
+      `length=${items.length}`,
+    );
     check('every list item carries tags: string[]', items.every(item => Array.isArray(item.tags)));
     check('inbox list has no s-exact-alias (exact alias routed elsewhere)', !items.some(item => item.subject === 's-exact-alias'));
 
@@ -376,6 +399,23 @@ async function main() {
     check('catch-all+tag item tags ["promo"]', (bySubject('s-catchall')?.tags ?? []).join(',') === 'promo');
     check('untagged you@ item tags []', (bySubject('s-untagged')?.tags ?? []).length === 0, JSON.stringify(bySubject('s-untagged')?.tags));
     check('you+@ (bogus plus) item tags []', (bySubject('s-bogus-plus')?.tags ?? []).length === 0, JSON.stringify(bySubject('s-bogus-plus')?.tags));
+    check(
+      'you+forms@ item tags [] (forms reserved; delivered to base)',
+      bySubject('s-reserved-forms') !== undefined && (bySubject('s-reserved-forms')?.tags ?? []).length === 0,
+      JSON.stringify(bySubject('s-reserved-forms')),
+    );
+    check(
+      'you+form-contact@ item tags [] (form-* reserved; delivered to base)',
+      bySubject('s-reserved-form-contact') !== undefined &&
+        (bySubject('s-reserved-form-contact')?.tags ?? []).length === 0,
+      JSON.stringify(bySubject('s-reserved-form-contact')),
+    );
+    check(
+      'you+Form-HTML@ item tags [] (reserved form-* ignored after normalisation)',
+      bySubject('s-reserved-form-html-upper') !== undefined &&
+        (bySubject('s-reserved-form-html-upper')?.tags ?? []).length === 0,
+      JSON.stringify(bySubject('s-reserved-form-html-upper')),
+    );
     const unionItem = bySubject('s-union');
     check('shared copy has union tags ["alpha","beta"]', (unionItem?.tags ?? []).join(',') === 'alpha,beta', JSON.stringify(unionItem?.tags));
     check('one message copy for the shared recipients', items.filter(item => item.subject === 's-union').length === 1);

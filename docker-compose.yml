@@ -21,7 +21,7 @@ services:
       - "993:993" # IMAP implicit TLS
       - "587:587" # SMTP submission STARTTLS
       - "465:465" # SMTP submission implicit TLS
-      - "3000:3000" # app (put Caddy in front for TLS)
+      - "127.0.0.1:3000:3000" # app: loopback only; reach it through Caddy
     volumes:
       - mail-data:/app/data
 

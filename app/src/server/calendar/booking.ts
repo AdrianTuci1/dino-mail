@@ -29,12 +29,26 @@
  * overridden time instead of the generated one. The slot grid and created event default to the owner's configured
  * `booking_timezone` (`GET/PATCH /api/calendar/settings`); a booking link can
  * still pin another IANA zone with `?tz=` / a `timezone` body field.
+ *
+ * Anti-abuse on the public write endpoint:
+ *   - `POST /api/book/:slug` is rate limited per client IP + slug (5 per 10
+ *     minutes, 20 per hour, in-memory like the forms/login limiters) and
+ *     answers 429 + `Retry-After`;
+ *   - bookings are capped at `BOOKING_HORIZON_DAYS` (180) days ahead (`400
+ *     beyond_horizon`) on both GET and POST;
+ *   - the conflicting-slot check and the insert run in one SQLite transaction
+ *     (`BEGIN IMMEDIATE` on Node; the Durable Object serializes requests and
+ *     treats BEGIN/COMMIT as no-ops), so two concurrent requests for the same
+ *     slot cannot both succeed.
  */
 
 import {Hono} from 'hono';
 import type {Context} from 'hono';
 import type {AppEnv} from '../env.js';
 import type {AppVariables} from '../roles.js';
+import {clientIp} from '../auth/session.js';
+import {checkBookingRateLimit} from '../booking-rate-limit.js';
+import {db} from '../mail/db.js';
 import {buildEventIcs, icsFilename} from './ics.js';
 import {
   clockMinutes,
@@ -63,6 +77,10 @@ export const bookingRoutes = new Hono<BookingEnv>();
 const MAX_NAME = 120;
 const MAX_TIMEZONE = 64;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Bookings may be made at most this many days ahead of today (booking timezone). */
+export const BOOKING_HORIZON_DAYS = 180;
+const HORIZON_MESSAGE = `Bookings can be made at most ${BOOKING_HORIZON_DAYS} days ahead.`;
 
 interface BookingSlot {
   /** UTC ISO instant of the slot start. */
@@ -133,6 +151,47 @@ function slotStarts(key: string, timeZone: string, settings: CalendarSettings): 
 
 function notFound(c: Context<BookingEnv>) {
   return c.json({error: 'not_found', message: 'No booking page with that slug.'}, 404);
+}
+
+/** Last local date (`YYYY-MM-DD`) that can still be booked, in `timeZone`. */
+function horizonDateKey(now: number, timeZone: string): string {
+  return dateKey(now + BOOKING_HORIZON_DAYS * DAY_MS, timeZone);
+}
+
+type BookingRow = ReturnType<typeof createEvent>;
+
+/**
+ * Atomically checks the slot window and inserts the booking event.
+ *
+ * `BEGIN IMMEDIATE` takes SQLite's write lock before the conflict read, so on
+ * the Node runtime two overlapping requests cannot both pass the check. On the
+ * Workers target Durable Object requests are serialized and BEGIN/COMMIT are
+ * no-ops (see worker/sqlite.ts); the same single-writer guarantee holds.
+ */
+function createBookingIfFree(
+  accountId: string,
+  startsAt: number,
+  durationMs: number,
+  input: Parameters<typeof createEvent>[1],
+): {ok: true; row: BookingRow} | {ok: false} {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const conflicts = listOccurrences(accountId, startsAt, startsAt + durationMs);
+    if (conflicts.length > 0) {
+      db.exec('ROLLBACK');
+      return {ok: false};
+    }
+    const row = createEvent(accountId, input);
+    db.exec('COMMIT');
+    return {ok: true, row};
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Already rolled back/aborted; rethrow the original error.
+    }
+    throw error;
+  }
 }
 
 /** True when `startsAt` is exactly one of the configured slots on its local day. */
@@ -214,6 +273,9 @@ bookingRoutes.get('/:slug', c => {
   if (!parseDateKey(date)) {
     return c.json({error: 'invalid_date', message: 'date must be YYYY-MM-DD.'}, 400);
   }
+  if (date > horizonDateKey(Date.now(), timeZone)) {
+    return c.json({error: 'beyond_horizon', message: HORIZON_MESSAGE}, 400);
+  }
 
   const weekday = weekdayOfKey(date);
   const slots = listSlots(date, Date.now(), timeZone, settings);
@@ -235,6 +297,22 @@ bookingRoutes.get('/:slug', c => {
 bookingRoutes.post('/:slug', async c => {
   const settings = getCalendarSettings(bookingAccountId());
   if (c.req.param('slug') !== settings.bookingSlug) return notFound(c);
+
+  // Per-client-IP + slug rate limit before any parsing/storage work. Every
+  // attempt that reaches the public write endpoint counts, so a script cannot
+  // hammer it; denied attempts are not recorded (see booking-rate-limit.ts).
+  const limit = checkBookingRateLimit(settings.bookingSlug, clientIp(c));
+  if (!limit.allowed) {
+    return c.json(
+      {
+        error: 'rate_limited',
+        message: 'Too many booking attempts. Please try again in a little while.',
+        retryAfterSeconds: limit.retryAfterSeconds,
+      },
+      429,
+      {'Retry-After': String(limit.retryAfterSeconds)},
+    );
+  }
 
   let body: unknown;
   try {
@@ -270,6 +348,10 @@ bookingRoutes.post('/:slug', async c => {
       400,
     );
   }
+  const now = Date.now();
+  if (dateKey(startsAt, timeZone) > horizonDateKey(now, timeZone)) {
+    return c.json({error: 'beyond_horizon', message: HORIZON_MESSAGE}, 400);
+  }
   const duration = settings.bookingDurationMinutes;
   if (!onSlotGrid(startsAt, timeZone, settings)) {
     return c.json(
@@ -280,20 +362,14 @@ bookingRoutes.post('/:slug', async c => {
       400,
     );
   }
-  if (startsAt <= Date.now()) {
+  if (startsAt <= now) {
     return c.json({error: 'slot_in_past', message: 'That slot has already passed.'}, 400);
   }
   const durationMs = duration * 60_000;
-  const conflicts = listOccurrences(bookingAccountId(), startsAt, startsAt + durationMs);
-  if (conflicts.length > 0) {
-    return c.json(
-      {error: 'slot_taken', message: 'That slot is no longer available. Pick another one.'},
-      409,
-    );
-  }
-
   // The event belongs to the default account, so the owner's calendar sees it.
-  const row = createEvent(bookingAccountId(), {
+  // Conflict check + insert are one transaction: a race for the same slot has
+  // exactly one winner, the other gets 409 slot_taken.
+  const booking = createBookingIfFree(bookingAccountId(), startsAt, durationMs, {
     title: `${settings.bookingTitle} · ${name}`,
     description: `Booked by ${name} <${email}>`,
     location: settings.bookingLocation,
@@ -301,6 +377,13 @@ bookingRoutes.post('/:slug', async c => {
     endsAt: startsAt + durationMs,
     timezone: timeZone,
   });
+  if (!booking.ok) {
+    return c.json(
+      {error: 'slot_taken', message: 'That slot is no longer available. Pick another one.'},
+      409,
+    );
+  }
+  const row = booking.row;
 
   const dateLabel = new Intl.DateTimeFormat('en-GB', {
     weekday: 'long',

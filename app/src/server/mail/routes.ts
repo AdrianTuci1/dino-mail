@@ -4,7 +4,14 @@ import {deleteCookie, getCookie, setCookie} from 'hono/cookie';
 import {HTTPException} from 'hono/http-exception';
 import type {AppEnv} from '../env.js';
 import {readEnv} from '../env.js';
-import {can, isRole, type Action, type AppVariables} from '../roles.js';
+import {
+  can,
+  isRole,
+  ownerProtectionError,
+  type Action,
+  type AppVariables,
+  type OwnerActionKind,
+} from '../roles.js';
 import {authDisabled, readSession} from '../auth/session.js';
 import {
   addMessageTag,
@@ -108,7 +115,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // ---------------------------------------------------------------------------
 
 /** A Hono request context typed like the mail routes. */
-type RequestContext = Parameters<MiddlewareHandler<{Bindings: AppEnv; Variables: AppVariables}>>[0];
+export type RequestContext = Parameters<MiddlewareHandler<{Bindings: AppEnv; Variables: AppVariables}>>[0];
 
 /** Remembers the account chosen with POST /api/mail/account. */
 const ACCOUNT_COOKIE = 'morrow_account';
@@ -118,7 +125,7 @@ const ACCOUNT_COOKIE_MAX_AGE = 30 * 24 * 60 * 60;
 type MailAccount = MailAccountRef;
 
 /** Effective access to one mailbox: owner/admin and own accounts are `manage`. */
-type MailPermission = MailboxPermission;
+export type MailPermission = MailboxPermission;
 
 /**
  * Grants the session holds on one account. An account-wide grant
@@ -132,7 +139,7 @@ interface AccountGrants {
   folders: Map<string, MailPermission>;
 }
 
-interface MailAccountContext {
+export interface MailAccountContext {
   /** Account whose mail this request reads/writes. */
   account: MailAccount;
   /** Account behind the signed session (AUTH_DISABLED: the seeded account). */
@@ -187,7 +194,7 @@ function permissionOn(
  * is not visible at all. Account-wide grants cover every folder; folder grants
  * add their permission on top of the account-wide one.
  */
-function folderPermissionOn(
+export function folderPermissionOn(
   context: MailAccountContext,
   mailboxId: string | null,
 ): MailPermission | null {
@@ -403,7 +410,7 @@ function mailContext(c: RequestContext): MailAccountContext {
 }
 
 /** Context with the unusable switch cookie already cleared. */
-function mailAccess(c: RequestContext): MailAccountContext {
+export function mailAccess(c: RequestContext): MailAccountContext {
   const context = mailContext(c);
   if (context.clearCookie) clearAccountCookie(c);
   return context;
@@ -444,13 +451,16 @@ function permissionRequiredByRequest(c: RequestContext): MailPermission {
 }
 
 /**
- * Acting account for other routers (attachments, send, drafts, app passwords).
+ * Acting-account context for other routers (attachments, send, drafts, app
+ * passwords).
  *
  * Enforces the sharing permission of the resolved account: a read-only grantee
  * cannot mutate through another router. Thrown as an HTTPException so Hono's
- * error handler renders the same JSON a route would return.
+ * error handler renders the same JSON a route would return. The returned
+ * context also carries the folder grants, so callers can scope per message or
+ * folder (`messageAccess` / `folderAccess`) beyond the account-level check.
  */
-export function actingAccount(c: Parameters<typeof accountForMail>[0]): MailAccount {
+export function actingMailContext(c: RequestContext): MailAccountContext {
   const context = mailAccess(c);
   const required = permissionRequiredByRequest(c);
   if (!permissionAllows(context.permission, required)) {
@@ -469,7 +479,16 @@ export function actingAccount(c: Parameters<typeof accountForMail>[0]): MailAcco
       message: 'Insufficient mailbox permission.',
     });
   }
-  return context.account;
+  return context;
+}
+
+/**
+ * Acting account for other routers (attachments, send, drafts, app passwords).
+ * Same sharing-permission check as `actingMailContext`, returning just the
+ * account.
+ */
+export function actingAccount(c: Parameters<typeof accountForMail>[0]): MailAccount {
+  return actingMailContext(c).account;
 }
 
 /**
@@ -477,11 +496,11 @@ export function actingAccount(c: Parameters<typeof accountForMail>[0]): MailAcco
  * granted on its own or through an account-wide grant; otherwise 403. Returns the
  * resolved `mailboxes.id` so callers can scope queries by mailbox.
  */
-type FolderAccess =
+export type FolderAccess =
   | {ok: true; mailboxId: string | null; permission: MailPermission}
   | {ok: false; response: Response};
 
-function folderAccess(
+export function folderAccess(
   c: RequestContext,
   context: MailAccountContext,
   folder: RealFolderKey,
@@ -529,11 +548,11 @@ function folderAccess(
  * ungranted folder is reported as `not_found` on reads, so a folder grant never
  * reveals that other folders exist.
  */
-type MessageAccess =
+export type MessageAccess =
   | {ok: true; mailboxId: string; permission: MailPermission}
   | {ok: false; response: Response};
 
-function messageAccess(
+export function messageAccess(
   c: RequestContext,
   context: MailAccountContext,
   messageId: string,
@@ -666,7 +685,11 @@ export const mailRoutes = new Hono<{Bindings: AppEnv; Variables: AppVariables}>(
 // need a mailbox role. Registered before the handlers on purpose.
 mailRoutes.use('/api/mail/*', guard('mailboxes.read'));
 mailRoutes.use('/api/send/status', guard('mailboxes.read'));
-mailRoutes.use('/api/send/test', guard('mailboxes.read'));
+// Sending a test message belongs to the Admin → Sending surface: it exercises
+// the install's outbound provider configuration, so it needs admin.access (not
+// merely a mailbox read/write grant). The handler below still resolves the
+// acting account and requires write access to it.
+mailRoutes.use('/api/send/test', guard('admin.access'));
 mailRoutes.use('/api/send/config', guard('admin.access'));
 mailRoutes.use('/api/send/verify', guard('admin.access'));
 mailRoutes.use('/api/send/dns', guard('admin.access'));
@@ -1484,8 +1507,14 @@ mailRoutes.delete('/api/mail/trash', guard('mailboxes.write'), c => {
 // Admin: mailboxes (addresses of the installation, real store rows)
 // ---------------------------------------------------------------------------
 
-/** GET /api/admin/mailboxes — real stores rows with message/unread counts. */
-mailRoutes.get('/api/admin/mailboxes', guard('mailboxes.read'), c => {
+/**
+ * GET /api/admin/mailboxes — real stores rows with message/unread counts.
+ *
+ * Admin-only: listing every mailbox of the installation is admin surface
+ * (`docs/roles.md`: owner/admin yes, member own only, viewer no). Members get
+ * their own/shared accounts from `GET /api/accounts` instead.
+ */
+mailRoutes.get('/api/admin/mailboxes', guard('admin.access'), c => {
   try {
     const items = listAdminMailboxes();
     return c.json({items, total: items.length});
@@ -1524,6 +1553,37 @@ mailRoutes.post('/api/admin/mailboxes', guard('mailboxes.write'), async c => {
   return c.json({item: result.mailbox}, 201);
 });
 
+/**
+ * Owner-account protection for the mailbox disable/delete routes.
+ *
+ * A non-owner admin may not disable or delete the owner account
+ * (`owner_protected`), and even the owner may not remove the last enabled
+ * owner (`last_owner`). Unknown ids answer the usual 404 first.
+ */
+function ownerManageable(
+  c: RequestContext,
+  accountId: string,
+  kind: OwnerActionKind,
+): {ok: true; account: MailAccount} | {ok: false; response: Response} {
+  const target = findMailAccount(accountId);
+  if (!target) return {ok: false, response: c.json({error: 'not_found'}, 404)};
+  const rejection = ownerProtectionError(
+    readSession(c)?.role ?? null,
+    {role: target.role, disabled: target.disabled ? 1 : 0},
+    kind,
+  );
+  if (rejection) {
+    return {
+      ok: false,
+      response: c.json(
+        {error: rejection.error, message: rejection.message, account: target.email},
+        rejection.status,
+      ),
+    };
+  }
+  return {ok: true, account: target};
+}
+
 /** PATCH /api/admin/mailboxes/:id — {disabled: boolean}. */
 mailRoutes.patch('/api/admin/mailboxes/:id', guard('mailboxes.write'), async c => {
   let body: unknown;
@@ -1535,13 +1595,22 @@ mailRoutes.patch('/api/admin/mailboxes/:id', guard('mailboxes.write'), async c =
   if (!isRecord(body) || typeof body.disabled !== 'boolean') {
     return c.json({error: 'invalid_body', message: 'disabled must be a boolean.'}, 400);
   }
+  // Disabling is an account-lifecycle action; re-enabling an owner is only
+  // allowed for an owner too, so non-owners get `manage` protection here.
+  const allowed = ownerManageable(c, c.req.param('id'), body.disabled ? 'disable' : 'manage');
+  if (!allowed.ok) return allowed.response;
   const item = setAdminMailboxDisabled(c.req.param('id'), body.disabled);
   if (!item) return c.json({error: 'not_found'}, 404);
   return c.json({ok: true, item});
 });
 
-/** DELETE /api/admin/mailboxes/:id — soft delete (disabled=1, messages kept). */
+/**
+ * DELETE /api/admin/mailboxes/:id — soft delete (disabled=1, messages kept).
+ * Same owner protection as disabling: the last enabled owner is never removed.
+ */
 mailRoutes.delete('/api/admin/mailboxes/:id', guard('mailboxes.write'), c => {
+  const allowed = ownerManageable(c, c.req.param('id'), 'disable');
+  if (!allowed.ok) return allowed.response;
   const item = deleteAdminMailbox(c.req.param('id'));
   if (!item) return c.json({error: 'not_found'}, 404);
   return c.json({ok: true, item});
@@ -2113,6 +2182,16 @@ mailRoutes.post('/api/mail/send', async c => {
     );
     return c.json(result);
   } catch (error) {
-    return c.json({error: 'send_failed', detail: String(error)}, 502);
+    // Never echo the provider/SMTP error: it can carry internal hostnames,
+    // credentials or upstream response bodies. Log it server-side and return a
+    // generic, actionable message with the stable `send_failed` code.
+    console.error('[mail] send failed', error);
+    return c.json(
+      {
+        error: 'send_failed',
+        detail: 'The message could not be sent. Check the sending configuration and try again.',
+      },
+      502,
+    );
   }
 });

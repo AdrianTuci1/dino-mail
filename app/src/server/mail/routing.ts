@@ -6,7 +6,9 @@
  *   2. an exact account address (an account of this installation),
  *   3. the same two lookups for the *base* of a plus address
  *      (`you+news@example.com` -> `you@example.com`); the requested tag rides
- *      along on the resolved copy (`tag: 'news'`),
+ *      along on the resolved copy (`tag: 'news'`). Tags reserved for form
+ *      notifications (`forms`, `form-*`) are ignored here: external mail must
+ *      not be able to create the Forms categories through a plus address,
  *   4. the catch-all row (`*@example.com`), but only for a receiving domain
  *      (see isReceivingDomain in aliases.ts),
  *   5. nothing: the caller rejects the recipient (SMTP 550).
@@ -67,6 +69,24 @@ export const MAX_TAG_LENGTH = 32;
 /** Anything outside this alphabet is dropped from a tag (so `News!` -> `news`). */
 const INVALID_TAG_CHARS = /[^a-z0-9._-]/g;
 
+/** Aggregate category owned by form notifications (`forms/inbox-tag.ts`). */
+export const RESERVED_FORM_TAG = 'forms';
+/** Prefix of per-form categories (default `form-<public_token>`). */
+export const RESERVED_FORM_TAG_PREFIX = 'form-';
+
+/**
+ * True for the categories the Forms module owns: the aggregate `forms` tag and
+ * every `form-*` per-form tag. Those categories identify form notifications in
+ * Mail → Categories, so plus-addressing must not assign them from external
+ * mail (`you+forms@host`, `you+form-contact@host`). Trusted form-notification
+ * tagging happens in `forms/delivery-tags.ts` and never goes through
+ * plus-address parsing, so real form mail keeps its categories.
+ */
+export function isReservedFormTag(tag: string | null | undefined): boolean {
+  if (typeof tag !== 'string' || tag.length === 0) return false;
+  return tag === RESERVED_FORM_TAG || tag.startsWith(RESERVED_FORM_TAG_PREFIX);
+}
+
 /**
  * Normalises the category part of a plus address.
  *
@@ -105,7 +125,8 @@ export interface ParsedPlusAddress {
  *
  * Examples (domain `host`): `you+news@host` -> base `you@host`, tag `news`;
  * `you+@host` -> base `you@host`, no tag; `you@host` -> no base, no tag;
- * `*@host` -> no base, no tag.
+ * `*@host` -> no base, no tag; `you+forms@host` -> base `you@host`, no tag
+ * (reserved form category ignored).
  */
 export function parsePlusAddress(address: unknown): ParsedPlusAddress | null {
   const normalized = normalizeAddress(address);
@@ -118,7 +139,11 @@ export function parsePlusAddress(address: unknown): ParsedPlusAddress | null {
   if (plus === -1) return {address: normalized, base: null, tag: null};
 
   const baseLocal = parts.localPart.slice(0, plus);
-  const tag = normalizeTag(parts.localPart.slice(plus + 1));
+  const normalizedTag = normalizeTag(parts.localPart.slice(plus + 1));
+  // `forms` / `form-*` are reserved for form notifications. Ignore the tag
+  // (the base address still resolves normally) so external plus-addressed mail
+  // cannot file itself under the Forms categories.
+  const tag = isReservedFormTag(normalizedTag) ? null : normalizedTag;
   // `+news@host` has no usable base: keep it a plain (exact-match) address, not a
   // plus address, so no tag leaks onto a literal `+news@` alias/account.
   if (baseLocal.length === 0) return {address: normalized, base: null, tag: null};

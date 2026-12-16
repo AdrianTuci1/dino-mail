@@ -6,6 +6,12 @@
  * session guard below is the same `requireRole('mailboxes.read')` the mail routes
  * use, so the data is never public (AUTH_DISABLED=1 resolves as owner).
  *
+ * Shared mailboxes are folder-scoped: thread, attachment and draft reads only
+ * include messages in folders the session may read (an ungranted message/folder
+ * answers 404, exactly like `GET /api/mail/message/:id`), and draft writes need
+ * write access on the Drafts folder (owner/admin and account-wide grants still
+ * cover every folder).
+ *
  * Reader endpoints (mounted under /api):
  *   GET /api/mail/message/:id/attachments             metadata list
  *   GET /api/mail/message/:id/attachments/:index      JSON base64, or raw bytes with ?download=1
@@ -28,7 +34,13 @@ import type {AppEnv} from '../env.js';
 import {requireRole} from '../roles.js';
 import type {AppVariables} from '../roles.js';
 import {db, ensureMailbox, nextUid} from './db.js';
-import {actingAccount} from './routes.js';
+import {
+  actingMailContext,
+  folderAccess,
+  folderPermissionOn,
+  mailAccess,
+  messageAccess,
+} from './routes.js';
 import {buildRawMessage} from './send/mime.js';
 import {bodyHtmlForRow, normalizeHtml} from './html.js';
 import {normalizeAddress} from './aliases.js';
@@ -91,9 +103,15 @@ function parseRecipients(toJson: string | null): string[] {
 /** Metadata for every attachment of one message (empty list when there are none). */
 extraRoutes.get('/mail/message/:id/attachments', requireRole('mailboxes.read'), async c => {
   try {
-    const attachments = await listAttachments(c.req.param('id'), actingAccount(c).id, c.env);
+    const context = actingMailContext(c);
+    const messageId = c.req.param('id');
+    // Attachments belong to a message in a folder: a folder-scoped grantee may
+    // only list attachments of messages in folders they can read.
+    const access = messageAccess(c, context, messageId, 'read');
+    if (!access.ok) return access.response;
+    const attachments = await listAttachments(messageId, context.account.id, c.env);
     if (!attachments) return c.json({error: 'not_found'}, 404);
-    return c.json({messageId: c.req.param('id'), attachments, count: attachments.length});
+    return c.json({messageId, attachments, count: attachments.length});
   } catch (error) {
     if (error instanceof HTTPException) return error.getResponse();
     console.error('[mail] attachment list failed', error);
@@ -128,13 +146,19 @@ function attachmentFailure(
 // ---------------------------------------------------------------------------
 
 extraRoutes.get('/mail/message/:id/attachments/:index', requireRole('mailboxes.read'), async c => {
+  const messageId = c.req.param('id');
+  // Check the message's folder before touching its bytes: JSON, inline, raw and
+  // streamed downloads all share this one authorization point.
+  const context = actingMailContext(c);
+  const access = messageAccess(c, context, messageId, 'read');
+  if (!access.ok) return access.response;
+
   const rawIndex = c.req.param('index');
   if (!/^\d{1,6}$/.test(rawIndex)) {
     return c.json({error: 'attachment_not_found', message: 'index must be a non-negative integer.'}, 404);
   }
   const index = Number(rawIndex);
-  const messageId = c.req.param('id');
-  const accountId = actingAccount(c).id;
+  const accountId = context.account.id;
   // `?inline=1` renders a raster image in the reader (cid: parts of the HTML
   // body): same bytes as a download, but `Content-Disposition: inline` with a
   // short private cache so the browser can show it in the sandboxed frame.
@@ -278,6 +302,7 @@ extraRoutes.on(
 interface ThreadRow {
   id: string;
   thread_id: string | null;
+  mailbox_id: string;
   from_name: string | null;
   from_email: string | null;
   to_json: string | null;
@@ -355,12 +380,14 @@ extraRoutes.get('/mail/thread/:threadId', requireRole('mailboxes.read'), async c
   }
 
   try {
-    const threadId = resolveThreadId(requested, actingAccount(c).id);
+    const context = actingMailContext(c);
+    const accountId = context.account.id;
+    const threadId = resolveThreadId(requested, accountId);
     if (!threadId) return c.json({error: 'not_found'}, 404);
 
     const rows = db
       .prepare(
-        `SELECT m.id, m.thread_id, m.from_name, m.from_email, m.to_json, m.subject,
+        `SELECT m.id, m.thread_id, m.mailbox_id, m.from_name, m.from_email, m.to_json, m.subject,
                 m.preview, m.body_text, m.body_html, m.raw, m.received_at, m.seen, m.flagged,
                 mb.role AS mailbox_role
            FROM messages m
@@ -368,28 +395,34 @@ extraRoutes.get('/mail/thread/:threadId', requireRole('mailboxes.read'), async c
           WHERE m.account_id = ? AND (m.thread_id = ? OR m.id = ?)
           ORDER BY m.received_at ASC, m.uid ASC`,
       )
-      .all(actingAccount(c).id, threadId, threadId) as unknown as ThreadRow[];
+      .all(accountId, threadId, threadId) as unknown as ThreadRow[];
+
+    // A thread can span folders. A folder-scoped grantee only gets the copies
+    // in folders they may read; if none is readable the thread answers 404, so
+    // mail outside the grant is never revealed (same rule as single messages).
+    const readableRows = rows.filter(row => folderPermissionOn(context, row.mailbox_id) !== null);
+    if (readableRows.length === 0) return c.json({error: 'not_found'}, 404);
 
     // Flattened attachments: one download descriptor per part, across messages.
     const flattened: ThreadAttachment[] = [];
     const messages: ThreadMessage[] = [];
     const tagsByMessage = new Map<string, string[]>();
-    if (rows.length > 0) {
-      const placeholders = rows.map(() => '?').join(',');
+    if (readableRows.length > 0) {
+      const placeholders = readableRows.map(() => '?').join(',');
       const tagRows = db
         .prepare(
           `SELECT message_id, tag FROM message_tags WHERE message_id IN (${placeholders}) ORDER BY tag ASC`,
         )
-        .all(...rows.map(row => row.id)) as unknown as Array<{message_id: string; tag: string}>;
+        .all(...readableRows.map(row => row.id)) as unknown as Array<{message_id: string; tag: string}>;
       for (const tagRow of tagRows) {
         const list = tagsByMessage.get(tagRow.message_id) ?? [];
         list.push(tagRow.tag);
         tagsByMessage.set(tagRow.message_id, list);
       }
     }
-    for (const row of rows) {
+    for (const row of readableRows) {
       const attachments = await attachmentInfosFor(row.id, row.raw);
-      const bodyHtml = await bodyHtmlForRow(actingAccount(c).id, row);
+      const bodyHtml = await bodyHtmlForRow(accountId, row);
       const sender = row.from_name || row.from_email || 'Unknown';
       const subject = row.subject ?? '(no subject)';
       messages.push({
@@ -795,7 +828,13 @@ extraRoutes.post('/mail/drafts', requireRole('mailboxes.read'), async c => {
   const parsed = await draftBody(c);
   if (!parsed.ok) return draftFailure(c, parsed);
   try {
-    const account = actingAccount(c);
+    // A draft is a message in the Drafts mailbox, so saving one needs
+    // read_write on that folder (owner/admin, own account and account-wide
+    // grants cover it; a folder grant only covers Drafts when it says so).
+    const context = mailAccess(c);
+    const access = folderAccess(c, context, 'drafts', 'read_write');
+    if (!access.ok) return access.response;
+    const account = context.account;
     const id = createDraft(account.id, account.email, parsed.fields);
     const row = findDraftRow(account.id, id);
     if (!row) return c.json({error: 'mail_store_error', message: 'The draft could not be read back.'}, 500);
@@ -815,9 +854,14 @@ extraRoutes.put('/mail/drafts/:id', requireRole('mailboxes.read'), async c => {
   const parsed = await draftBody(c);
   if (!parsed.ok) return draftFailure(c, parsed);
   try {
-    const account = actingAccount(c);
+    const context = mailAccess(c);
+    const account = context.account;
     const row = findDraftRow(account.id, c.req.param('id'));
     if (!row) return c.json({error: 'not_found', message: 'This draft no longer exists.'}, 404);
+    // Reopening/editing a draft is a read_write on the folder it lives in; an
+    // ungranted Drafts folder answers 404 just like an unknown draft.
+    const access = messageAccess(c, context, row.id, 'read_write');
+    if (!access.ok) return access.response;
     updateDraft(account.id, account.email, row, parsed.fields);
     const updated = findDraftRow(account.id, row.id);
     if (!updated) return c.json({error: 'mail_store_error', message: 'The draft could not be read back.'}, 500);
@@ -835,8 +879,13 @@ extraRoutes.put('/mail/drafts/:id', requireRole('mailboxes.read'), async c => {
 
 extraRoutes.get('/mail/drafts/:id', requireRole('mailboxes.read'), c => {
   try {
-    const row = findDraftRow(actingAccount(c).id, c.req.param('id'));
+    const context = actingMailContext(c);
+    const row = findDraftRow(context.account.id, c.req.param('id'));
     if (!row) return c.json({error: 'not_found', message: 'This draft no longer exists.'}, 404);
+    // Folder-scoped grantees can only reopen drafts in a folder they may read;
+    // an ungranted Drafts folder is reported as an unknown draft (404).
+    const access = messageAccess(c, context, row.id, 'read');
+    if (!access.ok) return access.response;
     return c.json(draftPayload(row));
   } catch (error) {
     if (error instanceof HTTPException) return error.getResponse();
@@ -851,9 +900,14 @@ extraRoutes.get('/mail/drafts/:id', requireRole('mailboxes.read'), c => {
 
 extraRoutes.delete('/mail/drafts/:id', requireRole('mailboxes.read'), c => {
   try {
-    const account = actingAccount(c);
+    const context = mailAccess(c);
+    const account = context.account;
     const row = findDraftRow(account.id, c.req.param('id'));
     if (!row) return c.json({error: 'not_found', message: 'This draft no longer exists.'}, 404);
+    // Deleting is a write on the draft's folder; outside the grant it is 404,
+    // inside a read-only folder it is 403 folder_read_only.
+    const access = messageAccess(c, context, row.id, 'read_write');
+    if (!access.ok) return access.response;
     db.prepare('DELETE FROM draft_meta WHERE message_id = ?').run(row.id);
     db.prepare('DELETE FROM messages WHERE id = ? AND account_id = ?').run(row.id, account.id);
     // IMAP side tables key on the message row id (not the Message-ID header).

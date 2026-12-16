@@ -93,7 +93,8 @@ Two paths, same logical data:
 GET /api/admin/backup
 ```
 
-- Owner/admin session (`admin.access`), i.e. the same login as the app.
+- Owner session (`backup.manage`). Full-database export/restore is owner-only
+  (an `admin` gets 403); it is effectively root over the installation.
 - Streams NDJSON, gzip when `Accept-Encoding: gzip`.
 - `Content-Disposition: attachment; filename="morrow-backup-<iso>.ndjson.gz"`.
   The `morrow-backup-` prefix and the `morrow-backup` manifest `format` are legacy
@@ -108,14 +109,14 @@ re-hashing every attachment):
 ```bash
 cd app
 node scripts/backup.mjs --http https://mail.example.com \
-  --cookie "morrow_session=<owner/admin cookie>" \
+  --cookie "morrow_session=<owner cookie>" \
   --out /var/backups/dino-mail
 # → /var/backups/dino-mail/morrow-backup-<iso>.ndjson.gz
 ```
 
 On a dev/`AUTH_DISABLED=1` instance no cookie is needed. Productive instances
 require the cookie: copy it from the browser devtools (Application → Cookies →
-`morrow_session`) or log in as an owner/admin and use that session.
+`morrow_session`) or log in as the owner and use that session.
 
 ### VPS export (consistent SQLite snapshot)
 
@@ -214,10 +215,10 @@ Notes:
 
 ```bash
 cd app
-node scripts/restore.mjs --http https://mail.example.com   --file /var/backups/dino-mail/morrow-backup-….ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --dry-run
+node scripts/restore.mjs --http https://mail.example.com   --file /var/backups/dino-mail/morrow-backup-….ndjson.gz   --cookie "morrow_session=<owner cookie>" --dry-run
 
 # then the real thing: merge (safe, additive) or replace --yes (exact)
-node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --mode replace --yes
+node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner cookie>" --mode replace --yes
 ```
 
 The same endpoint can be driven by hand (streamed NDJSON, gzip accepted,

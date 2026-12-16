@@ -11,6 +11,8 @@ Source layout:
 | --- | --- |
 | `app/src/server/mail/imap.ts` | listeners (implicit TLS / plain / STARTTLS), command dispatch, mailboxes, FETCH, STORE, SEARCH, APPEND, MOVE, EXPUNGE, IDLE, CONDSTORE, QRESYNC, STARTTLS |
 | `app/src/server/mail/imap/parser.ts` | command framing (literals) and argument tokenizer |
+| `app/src/server/mail/auth-rate-limit.ts` | shared in-memory auth-failure throttle (IMAP + SMTP submission) |
+| `app/src/server/mail/connection-limit.ts` | per-IP connection caps for the raw-TCP mail listeners |
 | `app/src/server/mail/imap/mime.ts` | MIME parser over the stored raw message |
 | `app/src/server/mail/imap/envelope.ts` | RFC 3501 ENVELOPE + date formatting |
 | `app/src/server/mail/imap/bodystructure.ts` | BODY / BODYSTRUCTURE |
@@ -18,10 +20,12 @@ Source layout:
 | `app/src/server/mail/imap/condstore.ts` | RFC 7162 CONDSTORE mod-sequence tables and helpers |
 | `app/src/server/mail/imap/qresync.ts` | RFC 7162 QRESYNC per-mailbox expunge history (UID + mod-sequence) |
 
-The server is single-tenant: the seeded account (`ADMIN_EMAIL`, default
-`you@localhost`) owns every mailbox. Authentication is `LOGIN` with the web
-account password or a revocable **app password** (Admin → App passwords); the
-other `AUTHENTICATE` mechanisms are not implemented.
+Every IMAP connection serves exactly the account it authenticates, using that
+account's web password or a revocable **app password** (Admin → App passwords).
+`LOGIN` and `AUTHENTICATE PLAIN` (with `SASL-IR`, which Apple Mail uses) are
+supported; other `AUTHENTICATE` mechanisms are not implemented. When a
+certificate is configured, both are refused until the connection has upgraded
+with STARTTLS or arrived over implicit TLS (see [TLS](#tls)).
 
 ## Capabilities
 
@@ -29,12 +33,19 @@ The greeting and the `CAPABILITY` response advertise:
 
 ```
 IMAP4rev1 UIDPLUS MOVE IDLE NAMESPACE UNSELECT ID SORT
-THREAD=ORDEREDSUBJECT THREAD=REFERENCES CONDSTORE ENABLE QRESYNC [STARTTLS]
+THREAD=ORDEREDSUBJECT THREAD=REFERENCES CONDSTORE ENABLE SPECIAL-USE LITERAL+
+[QRESYNC] [AUTH=PLAIN SASL-IR] [LOGINDISABLED] [STARTTLS]
 ```
 
 `QRESYNC` is only advertised when the expunge-history side table can be
 created; otherwise the server degrades to the CONDSTORE-only behaviour
 described below.
+
+`AUTH=PLAIN SASL-IR` is only advertised in the non-authenticated state on a
+connection that is already protected (implicit TLS or after STARTTLS), or when
+no certificate is configured (plaintext dev mode). On a STARTTLS-capable plain
+listener before the upgrade, the server advertises `LOGINDISABLED` instead and
+refuses `LOGIN`/`AUTHENTICATE` with `NO [PRIVACYREQUIRED] Use STARTTLS`.
 
 `STARTTLS` is only present on a plain listener with a configured certificate,
 and only before the TLS handshake.
@@ -53,10 +64,13 @@ and only before the TLS handshake.
 | THREAD=ORDEREDSUBJECT, THREAD=REFERENCES | yes | RFC 5256 base-subject rules, references graph; `UID THREAD` |
 | CONDSTORE | yes (subset) | `MODSEQ`, `HIGHESTMODSEQ`, `CHANGEDSINCE`, `STORE UNCHANGEDSINCE` + `MODIFIED`, `ENABLE CONDSTORE` |
 | STARTTLS | yes (when configured) | plain listener only, rejected without a certificate |
+| LOGINDISABLED | yes (when configured) | advertised pre-TLS on a STARTTLS-capable listener; cleared after the upgrade |
+| LITERAL+ | yes | non-synchronizing literals; still bounded by the pre-auth/post-auth literal caps |
+| SPECIAL-USE | yes | `\Sent`, `\Drafts`, `\Archive`, `\Junk`, `\Trash` on `LIST` |
 | QRESYNC / VANISHED | yes | `ENABLE QRESYNC`, `SELECT/EXAMINE (QRESYNC …)`, `VANISHED`/`VANISHED (EARLIER)`, `UID FETCH … (CHANGEDSINCE n VANISHED)`; see [QRESYNC](#qresync-rfc-7162-32) |
 | UTF8=ACCEPT / UTF-8 mailbox names | no | mailbox names are ASCII (`Inbox`, `Sent`, `Drafts`, `Archive`, `Trash`, custom names) |
 | I18NLEVEL=1 | not advertised | SORT/THREAD string order is case-insensitive Unicode code-unit order |
-| AUTHENTICATE (AUTH=PLAIN/LOGIN/…) | no | `LOGIN` only |
+| AUTH=PLAIN, SASL-IR, LOGIN | yes | `LOGIN` and `AUTHENTICATE PLAIN` (with or without initial response); other mechanisms return `NO [AUTHENTICATIONFAILED]` |
 | COMPRESS, QUOTA, ACL, METADATA, THREAD other algorithms | no | |
 
 ## TLS
@@ -91,11 +105,21 @@ Notes:
 - `STARTTLS` is only valid before authentication and only once. After the
   tagged `OK` the server sends nothing until the TLS handshake, so clients that
   check for plaintext injection (as imapflow does) accept it. Capabilities are
-  recomputed after the upgrade — `STARTTLS` is no longer advertised.
-- LOGIN over plaintext is still allowed (the capability list does not include
-  `LOGINDISABLED`): a plaintext listener is meant for localhost/private
-  networks. Prefer `implicit` or `both` when the port is reachable from the
-  internet.
+  recomputed after the upgrade — `STARTTLS` is no longer advertised, and
+  `AUTH=PLAIN SASL-IR` replaces `LOGINDISABLED`.
+- **Credentials are refused on a plaintext STARTTLS listener.** When a
+  certificate is configured, a connection that has not upgraded (or did not
+  arrive over implicit TLS) advertises `LOGINDISABLED` and no
+  `AUTH=PLAIN`/`SASL-IR`; `LOGIN` and `AUTHENTICATE` answer
+  `NO [PRIVACYREQUIRED] Use STARTTLS`. Implicit TLS (993) and post-STARTTLS
+  connections authenticate normally. Apple Mail uses 993 or upgrades 143 first.
+- With **no certificate** (or `IMAP_TLS_MODE=off`), the server keeps the
+  plaintext dev/localhost behaviour: `AUTH=PLAIN SASL-IR` is advertised and
+  `LOGIN` works without TLS. The same applies to a STARTTLS-capable listener
+  when the certificate could not be loaded (mode falls back to `off`).
+- The TLS handshake after `STARTTLS` (and the implicit TLS handshake) has a
+  30-second deadline; unauthenticated plaintext sockets get the pre-auth
+  timeout described under [Security limits and throttling](#security-limits-and-throttling).
 
 Example — IMAPS on 993 (Apple Mail default):
 
@@ -129,15 +153,21 @@ networks.
 | --- | --- |
 | `SUBMISSION_PORT` | plain/STARTTLS submission listener (dev `2587`; production `587`) |
 | `SUBMISSION_TLS_KEY` / `SUBMISSION_TLS_CERT` | PEM pair; fall back to `IMAP_TLS_KEY`/`IMAP_TLS_CERT` so one mail-hostname certificate covers IMAP and submission |
-| `SUBMISSION_TLS_MODE` | `both` (default with a cert: STARTTLS on `SUBMISSION_PORT` + implicit TLS on `SUBMISSION_TLS_PORT`), `starttls`, `implicit`, `off` |
+| `SUBMISSION_TLS_MODE` | `both` (default with a cert: STARTTLS on `SUBMISSION_PORT` + implicit TLS on `SUBMISSION_TLS_PORT`), `starttls`, `implicit` (implicit TLS only; no plaintext listener), `off` |
 | `SUBMISSION_TLS_PORT` | implicit-TLS port used by `both`/`implicit` (default `465`) |
 | `SMTP_TLS_KEY` / `SMTP_TLS_CERT` | optional cert for the inbound listener on port 25; it advertises STARTTLS but never requires it (fall back to IMAP certs too) |
 
 Notes:
 
 - When TLS is available, AUTH is refused before the upgrade (`allowInsecureAuth`
-  is off), so credentials never cross the network in clear text. Clients that
-  skip STARTTLS get a `53x` reply instead of a login prompt.
+  is off, plus a defensive check in `onAuth`), so credentials never cross the
+  network in clear text. Clients that skip STARTTLS get a `538` reply instead
+  of a login prompt.
+- In `implicit` mode the plaintext listener is **not started at all**: a port
+  that cannot upgrade must never accept credentials. Only
+  `SUBMISSION_TLS_PORT` (465) listens; clients must use implicit TLS. `both`
+  keeps 587 for STARTTLS and 465 for implicit TLS; `starttls` serves only the
+  STARTTLS listener.
 - Without certificates the listener allows plaintext AUTH, as before, and logs
   `no STARTTLS`. A configured but unreadable certificate is treated as absent
   and logged; the listener stays plain rather than failing startup.
@@ -163,6 +193,112 @@ SMTP_IN_PORT=25
 SMTP_TLS_KEY=/etc/morrow/mail.key
 SMTP_TLS_CERT=/etc/morrow/mail.crt
 ```
+
+## Security limits and throttling
+
+The mail listeners are reachable from the internet, so they bound
+authentication attempts, connections and protocol frame sizes. Counters are
+process-local (one process owns the SQLite store) and reset on restart. Every
+limit has a default and, where useful, an environment override.
+
+### Authentication brute-force throttle
+
+`mail/auth-rate-limit.ts` is shared by IMAP (`LOGIN` / `AUTHENTICATE PLAIN`) and
+SMTP submission (`AUTH PLAIN` / `LOGIN`):
+
+| Counter | Key | Limit | First lockout |
+| --- | --- | --- | --- |
+| Per account | remote IP + normalised username | 10 failures / 5 min | 5 min |
+| Per source | remote IP (all usernames) | 50 failures / 5 min | 5 min |
+
+- Reaching a limit locks the key. Lockouts double on each subsequent lockout
+  for the same key (5, 10, 20, 40 min … capped at 1 hour). A successful
+  authentication clears both the IP+username and the IP counters (including the
+  lockout level).
+- Locked attempts are refused before any scrypt verification runs: IMAP answers
+  `NO [UNAVAILABLE] Too many failed attempts`; SMTP submission answers
+  `454 4.7.0 Too many failed authentication attempts, try again later`. A
+  correct password is also refused while the key is locked; attempts during a
+  lockout do not extend it.
+- The key is shared across protocols: an IMAP lockout also blocks submission for
+  the same IP + username, and vice versa. Unknown usernames and wrong passwords
+  produce the same generic error (and the same hashing cost).
+- `AUTH_DISABLED=1` (the dev-only IMAP bypass) skips the limiter along with
+  password verification; never set it on an internet-facing deployment.
+- There is no Redis/SQLite backing: a restart clears the counters, and multiple
+  processes would count separately (not supported — one process owns
+  `MAIL_DB_PATH`).
+
+### IMAP connection, timeout and framing limits
+
+| Limit | Default | Override | Behaviour when exceeded |
+| --- | --- | --- | --- |
+| Total connections | 200 | `IMAP_MAX_CONNECTIONS` | `* BYE [UNAVAILABLE] Too many connections`, then close (Node's hard cap is one above so the first excess gets the BYE) |
+| Concurrent connections per IP | 12 | `IMAP_MAX_CONNECTIONS_PER_IP` | `* BYE [UNAVAILABLE] Too many connections`, then close |
+| Unauthenticated lifetime | 90 s | `IMAP_PREAUTH_TIMEOUT_MS` | `* BYE [UNAVAILABLE] Pre-authentication timeout`, then close |
+| STARTTLS / implicit TLS handshake | 30 s | — | socket destroyed |
+| Command line length | 128 KiB | `IMAP_MAX_LINE_BYTES` | `* BAD Command line too long`, then close |
+| Literal size before authentication | 8 KiB | `IMAP_MAX_LITERAL_PREAUTH_BYTES` | tagged `BAD Literal too large`, then close |
+| Literal size after authentication | 32 MiB | `IMAP_MAX_LITERAL_BYTES` | tagged `BAD Literal too large`, then close |
+
+- The total and per-IP caps are shared by the plain/STARTTLS and implicit-TLS
+  listeners. Apple Mail normally holds several connections (typically 4-6), so
+  12 leaves headroom; a connection above either cap is rejected with the same
+  `BYE` before the IMAP session starts (on implicit TLS the `BYE` is sent
+  inside TLS). `net.Server.maxConnections` is set one above the total cap so the
+  first excess connection can be answered cleanly; anything beyond is dropped.
+- The pre-auth deadline starts at connect, restarts when a STARTTLS handshake
+  completes, and is cleared on successful authentication. Established and IDLE
+  connections have no idle timeout (Apple Mail keeps IDLE open).
+- Literal caps are checked at the `{n}` marker **before** any literal bytes are
+  retained. The connection closes after the tagged `BAD` (or untagged `* BAD`
+  when no safe tag can be echoed), so bytes a client already pipelined cannot
+  desynchronise the stream. Before authentication only small literals (LOGIN
+  arguments etc.) are accepted; after authentication the cap rises to 32 MiB so
+  normal `APPEND`s work (SMTP accepts up to 25 MiB; attachment parsing caps at
+  25 MiB).
+- Pipelined command bursts are capped at 512 queued commands; beyond that the
+  connection gets `* BYE [UNAVAILABLE] Too many pipelined commands`.
+- Pathologically nested parenthesized argument lists are refused as malformed
+  (`* BAD Malformed command`, then close) instead of recursing, and SEARCH
+  `NOT`/`OR`/list evaluation is depth-bounded as well.
+- With a certificate configured, plaintext `LOGIN`/`AUTHENTICATE` is refused
+  before STARTTLS (see [TLS](#tls)); with no certificate or
+  `IMAP_TLS_MODE=off`, these caps still apply but credentials may be sent in
+  clear text for localhost/dev use.
+
+### Inbound SMTP (port 25) limits
+
+`mail/smtp.ts` accepts mail from other MTAs, so it bounds connection and message
+volume per source. Inbound mail still never requires TLS or AUTH, and recipient
+resolution (exact alias → account → plus-stripped base → catch-all, `550` for
+unknown recipients) is unchanged.
+
+| Limit | Default | Override | Behaviour |
+| --- | --- | --- | --- |
+| Total connections | 200 | `SMTP_IN_MAX_CONNECTIONS` | smtp-server `maxClients` refuses with `421` |
+| Concurrent connections per IP | 20 | `SMTP_IN_MAX_CONNECTIONS_PER_IP` | `421 4.7.0 Too many connections from this IP, try again later` |
+| Messages per IP | 60 per 10 min | `SMTP_IN_RATE_LIMIT_MAX`, `SMTP_IN_RATE_LIMIT_WINDOW_MS` | `451 4.7.0 Too many messages from this IP, try again later` (temporary failure so a legitimate MTA retries) |
+
+- The message budget is a sliding window per remote IP; rejected messages do not
+  extend it. `SMTP_IN_RATE_LIMIT_MAX=0` disables the message limit (connection
+  caps still apply).
+- No SPF/DKIM/DMARC verification is performed on inbound mail, and the form
+  header guard is not a substitute for it (see [`forms.md`](forms.md)); these
+  limits are volume controls only.
+
+### SMTP submission connection limits
+
+`mail/submission.ts` caps concurrent connections per source as well:
+
+| Limit | Default | Override | Behaviour |
+| --- | --- | --- | --- |
+| Total connections | 200 | `SUBMISSION_MAX_CONNECTIONS` | smtp-server `maxClients` refuses with `421` |
+| Concurrent connections per IP | 12 | `SUBMISSION_MAX_CONNECTIONS_PER_IP` | `421 4.7.0 Too many connections from this IP, try again later` |
+
+The per-IP budget is shared between the STARTTLS and implicit-TLS listeners.
+smtp-server's idle timeout (1 minute by default) still closes stalled
+connections.
 
 ## Apple Mail / iPhone settings
 
@@ -356,6 +492,15 @@ keyword is the normalised category name: trimmed, lowercased, restricted to
 `[a-z0-9._-]`, at most 32 chars (`normalizeTag` in `server/mail/routing.ts`).
 Those characters are legal in an IMAP atom, so the tag itself is the keyword.
 
+**Reserved form categories.** The aggregate category `forms` and every
+`form-*` category belong to the Forms module. Plus-addressing never assigns
+them: `you+forms@host` and `you+form-contact@host` resolve to `you@host` with
+**no tag**, so external mail cannot file itself under the Forms categories.
+Real form notifications still get `forms` + the form's category from the
+trusted header guard (`X-DinoMail-Form*`, see
+[`forms.md`](forms.md#separate-inbox--categories)), and users/IMAP clients can
+still add or remove reserved names explicitly like any other category.
+
 | Command | Behaviour |
 | --- | --- |
 | `FETCH … FLAGS` | includes every category of the message as a keyword, sorted |
@@ -433,12 +578,18 @@ PORT=3402 IMAP_PORT=1246 SMTP_IN_PORT=2728 MAIL_DB_PATH=./data/test-imap.db \
   node --import tsx src/server/node.ts
 ```
 
-`AUTH_DISABLED=1` is the dev-only bypass: `LOGIN you@localhost <anything>`
-works. Without it, use an app password (or the web password). A TLS-capable
-client can then verify STARTTLS (imapflow: `secure: false`, `doSTARTTLS: true`,
-`tls: {rejectUnauthorized: false}` for the self-signed cert), SORT/THREAD
-(`SORT (SUBJECT) UTF-8 ALL`, `THREAD REFERENCES UTF-8 ALL`), and CONDSTORE
-(`client.fetch(..., {changedSince})`, `client.messageFlagsAdd(..., {unchangedSince})`).
+With a certificate configured, `LOGIN`/`AUTHENTICATE` over the plaintext port
+are refused until STARTTLS (`NO [PRIVACYREQUIRED]`). `AUTH_DISABLED=1` is the
+dev-only bypass: after the client upgrades with STARTTLS,
+`LOGIN you@localhost <anything>` works. Without `AUTH_DISABLED`, use an app
+password (or the web password). With no certificate (or `IMAP_TLS_MODE=off`),
+the dev bypass works over plaintext too.
+
+A TLS-capable client can verify STARTTLS (imapflow: `secure: false`,
+`doSTARTTLS: true`, `tls: {rejectUnauthorized: false}` for the self-signed
+cert), SORT/THREAD (`SORT (SUBJECT) UTF-8 ALL`, `THREAD REFERENCES UTF-8 ALL`),
+and CONDSTORE (`client.fetch(..., {changedSince})`,
+`client.messageFlagsAdd(..., {unchangedSince})`).
 
 For QRESYNC with imapflow, create the connection with `qresync: true` (it then
 issues `ENABLE QRESYNC` on connect), remember `mailbox.uidValidity` and
@@ -451,16 +602,29 @@ without `qresync: true` must keep seeing plain `EXPUNGE` responses and plain
 `SELECT (CONDSTORE)`; `app/scripts/imap-smoke.mjs` covers those base paths
 against port `1144`.
 
+`app/scripts/mail-security-smoke.mjs` is the self-contained suite for the
+hardening described in [Security limits and throttling](#security-limits-and-throttling):
+pre-TLS `LOGINDISABLED`/`[PRIVACYREQUIRED]` behaviour with a self-signed cert,
+STARTTLS + implicit TLS (143/993 paths), submission `both`/`starttls`/`implicit`
+modes, auth brute-force lockout and reset, per-IP connection caps, IMAP
+pre-auth timeout, literal/line limits, inbound SMTP message rate limiting,
+reserved form tags in plus addressing, and synthetic-clock unit checks. Run it
+with `node scripts/mail-security-smoke.mjs`.
+
 ## Operational notes
 
 - `IMAP_PORT`, `SMTP_IN_PORT`, `SUBMISSION_PORT`, `SUBMISSION_TLS_PORT`, the
   `*_TLS_*` certificate variables and `SMTP_TLS_*` are read by
   `mail/imap.ts`, `mail/smtp.ts` and `mail/submission.ts` respectively;
-  `MAIL_DB_PATH` points at the SQLite file.
+  `MAIL_DB_PATH` points at the SQLite file. The limit/throttle overrides
+  (`IMAP_*`, `SMTP_IN_*`, `SUBMISSION_MAX_CONNECTIONS*`) are read by the same
+  modules when their listener starts; see
+  [Security limits and throttling](#security-limits-and-throttling).
 - The selected mailbox is polled once per second for `IDLE`; there is no push
   from SMTP to IMAP.
-- One IMAP process serves the single account; running two processes against the
-  same SQLite file is not supported.
+- Each IMAP connection is scoped to its authenticated account; running two
+  processes against the same SQLite file is not supported (the auth-throttle
+  and connection counters are process-local too).
 - Mailboxes: `Inbox` (advertised as `INBOX`), `Sent`, `Drafts`, `Archive`,
-  `Trash` are auto-created on demand; `CREATE` makes additional flat mailboxes.
-  `DELETE`/`RENAME` are not implemented.
+  `Spam` (advertised as `\Junk`), `Trash` are auto-created on demand; `CREATE`
+  makes additional flat mailboxes. `DELETE`/`RENAME` are not implemented.

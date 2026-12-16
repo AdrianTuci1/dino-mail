@@ -42,7 +42,7 @@
  *
  *   # Workers / remote: POST the bytes to the admin endpoint
  *   node scripts/restore.mjs --http https://mail.example.com --file morrow-backup-….ndjson.gz \
- *     --cookie "morrow_session=<owner/admin cookie>"
+ *     --cookie "morrow_session=<owner cookie>"
  *
  *   # VPS snapshot archive (stop the app first!)
  *   node scripts/restore.mjs --file /var/backups/dino-mail/morrow-backup-….tar.gz --dry-run
@@ -1159,9 +1159,9 @@ async function restoreOverHttp(args, filePath) {
         if (response.statusCode !== 200 || report.ok !== true) {
           const hint =
             response.statusCode === 401
-              ? ' (sign in as owner/admin and pass --cookie "morrow_session=…")'
+              ? ' (sign in as the owner and pass --cookie "morrow_session=…")'
               : response.statusCode === 403
-                ? ' (the session role needs admin.access)'
+                ? ' (the session role needs backup.manage; owner only)'
                 : '';
           reject(new Error(`restore rejected with HTTP ${response.statusCode}${hint}`));
           return;

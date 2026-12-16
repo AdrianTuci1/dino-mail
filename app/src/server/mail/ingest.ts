@@ -2,7 +2,7 @@ import PostalMime from 'postal-mime';
 import {randomUUID} from 'node:crypto';
 import {authDisabled} from '../auth/session.js';
 import {db, defaultAccount, inboxMailboxId, nextUid} from './db.js';
-import {normalizeTag} from './routing.js';
+import {isReservedFormTag, normalizeTag} from './routing.js';
 import {normalizeHtml} from './html.js';
 import {
   MAX_ATTACHMENTS,
@@ -195,7 +195,14 @@ export async function ingestRaw(
 
   // Plus-addressing tags of the RCPT union with the form categories (`forms` +
   // the form's inbox category); normalizedTags() normalises + dedupes both.
-  storeTags(id, route.accountId, normalizedTags([...(route.tags ?? []), ...formTags]));
+  // Reserved form categories may only come from the trusted header guard above:
+  // drop any that somehow reached the target through plus-addressing/callers so
+  // external mail can never claim `forms` or `form-*`.
+  const plusTags = (route.tags ?? []).filter(raw => {
+    const tag = normalizeTag(raw);
+    return tag !== null && !isReservedFormTag(tag);
+  });
+  storeTags(id, route.accountId, normalizedTags([...plusTags, ...formTags]));
 
   // Content-addressed attachment store: decode each part once and link it to
   // this stored copy. `persistAttachmentParts` swallows per-part failures, and

@@ -2291,8 +2291,9 @@ export function SettingsScreen({
           </form>
           <div className="settings-inline-hint">
             Forgot your current password? An owner or admin can send you a one-time reset link
-            from <b>Admin → Accounts → Reset</b>; the link replaces the password and signs you
-            in. App passwords keep working after a password change.
+            from <b>Admin → Accounts → Reset</b>; the link replaces the password, signs you in,
+            and revokes all app passwords and agent tokens for this account. Changing or resetting
+            the password also signs out every other browser session.
           </div>
         </section>
 
@@ -2323,8 +2324,10 @@ export function SettingsScreen({
               {signingOut ? 'Signing out…' : 'Sign out'}
             </button>
             <span style={NOTE}>
-              You will be returned to the sign-in screen. App passwords stay valid; a password
-              change keeps this browser signed in.
+              You will be returned to the sign-in screen. Signing out only ends this browser
+              session; app passwords and agent tokens stay active until revoked. A password change
+              keeps this browser signed in and revokes all app passwords and agent tokens for this
+              account.
             </span>
           </div>
         </section>

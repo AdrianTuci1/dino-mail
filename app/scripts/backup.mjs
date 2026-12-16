@@ -23,7 +23,7 @@
  *
  * Notes:
  *   - AUTH_DISABLED=1 deployments need no cookie; production does (send the
- *     session cookie of an owner/admin account).
+ *     session cookie of the owner account; export is owner-only).
  *   - In sqlite mode the attachments ARE part of mail.db, so the DB snapshot is
  *     the whole install. In fs mode the attachments directory is added to the
  *     archive. R2 attachments are not copied by this script; back them up with
@@ -425,9 +425,9 @@ function downloadBackup(args) {
         response.on('end', () => {
           const hint =
             response.statusCode === 401
-              ? ' (sign in as an owner/admin and pass --cookie "morrow_session=…")'
+              ? ' (sign in as the owner and pass --cookie "morrow_session=…")'
               : response.statusCode === 403
-                ? ' (the session role needs admin.access)'
+                ? ' (the session role needs backup.manage; owner only)'
                 : '';
           reject(
             new Error(

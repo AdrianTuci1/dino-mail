@@ -2,8 +2,9 @@
  * `GET /api/admin/backup` — stream the whole installation as NDJSON, gzipped
  * when the client accepts it.
  *
- * Owner/admin only (`admin.access`), same session guard as the rest of
- * `/api/admin/*`. The response is a download: `Content-Disposition` names the
+ * Owner only (`backup.manage`): a full-install export includes every account,
+ * session and credential, so it is effectively root and `admin` cannot call it.
+ * The response is a download: `Content-Disposition` names the
  * file `morrow-backup-<iso>.ndjson.gz` (legacy name kept for restore-script
  * compatibility; `.ndjson` when the client does not
  * accept gzip), and the body is produced by `storage/backup.ts` as a stream, so
@@ -34,7 +35,7 @@ export function backupFilename(createdAt: Date, gzipped: boolean): string {
   return `morrow-backup-${stamp}.ndjson${gzipped ? '.gz' : ''}`;
 }
 
-backupRoutes.get('/api/admin/backup', requireRole('admin.access'), c => {
+backupRoutes.get('/api/admin/backup', requireRole('backup.manage'), c => {
   const acceptEncoding = c.req.header('accept-encoding') ?? '';
   const gzipped = canGzip() && /(^|,)\s*gzip\s*(;|,|$)/i.test(acceptEncoding);
   const createdAt = new Date();

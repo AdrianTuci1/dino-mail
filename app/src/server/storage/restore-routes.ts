@@ -1,8 +1,9 @@
 /**
  * `POST /api/admin/restore` — import an NDJSON backup (plain or gzipped).
  *
- * The restore counterpart of `GET /api/admin/backup`: owner/admin only
- * (`admin.access`), same session guard as every other `/api/admin/*` route.
+ * The restore counterpart of `GET /api/admin/backup`: owner only
+ * (`backup.manage`), because an import can rewrite every table (including
+ * accounts and sessions) and is effectively root.
  *
  * Request:
  *
@@ -155,7 +156,7 @@ function fail(
   return c.json(failureBody(mode, dryRun, runtimeName(c.env), code, message), status);
 }
 
-restoreRoutes.post('/api/admin/restore', requireRole('admin.access'), async c => {
+restoreRoutes.post('/api/admin/restore', requireRole('backup.manage'), async c => {
   const rawMode = c.req.query('mode');
   const mode = (rawMode ?? 'merge').trim().toLowerCase();
   if (!isRestoreMode(mode)) {

@@ -4,6 +4,12 @@
 # `email you@example.com` above the site block.
 
 {$APP_DOMAIN:app.example.com} {
+	# Body cap at the edge (the app enforces tighter per-route limits: 64 KB on
+	# auth/booking, 16 MB default API; /api/admin/restore is owner-only).
+	request_body {
+		max_size 128MB
+	}
+
 	encode zstd gzip
 
 	# Everything else is the app: Hono serves both /api/* and the built client.
@@ -12,6 +18,10 @@
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		-Server
 	}
 }

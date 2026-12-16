@@ -18,6 +18,13 @@
  * (client, out of scope here) still renders only the v1 checkboxes, so a
  * `calendar.write` / `delete` token has to be minted through this endpoint until
  * the UI owner adds those checkboxes.
+ *
+ * Viewer accounts are read-only (docs/roles.md: no "send as", no mailbox
+ * writes). They may mint a token only with the read-only scopes `read` and
+ * `calendar`; asking for `send`, `calendar.write` or `delete` (including the
+ * omitted-scopes default triple, which contains `send`) is a `403
+ * viewer_read_only`, so a viewer cannot get a bearer token that sends mail or
+ * mutates mail/calendar while the web UI refuses the same actions.
  */
 
 import {Hono} from 'hono';
@@ -41,6 +48,13 @@ import {
 type TokenRoutesEnv = {Bindings: AppEnv; Variables: AppVariables};
 
 export const agentTokenRoutes = new Hono<TokenRoutesEnv>();
+
+/**
+ * Scopes a `viewer` account may mint: mail reads + calendar reads only. `send`
+ * covers reply/send/flags/move/trash, `calendar.write` covers event writes and
+ * `delete` covers permanent deletion, so none of them is viewable as read-only.
+ */
+const VIEWER_AGENT_SCOPES: readonly string[] = ['read', 'calendar'];
 
 /** The account whose tokens this request manages. */
 type OwnerResult = {ok: true; account: AgentTokenAccount} | {ok: false; response: Response};
@@ -109,6 +123,28 @@ agentTokenRoutes.post('/api/agent-tokens', async c => {
       },
       400,
     );
+  }
+
+  // A viewer account is read-only (docs/roles.md): it can only mint a token
+  // that cannot send, mutate or delete. Check the target account's role, not
+  // the session role, so an owner/admin acting on a viewer mailbox is bound by
+  // the same rule.
+  const targetRole = findAccountById(resolved.account.id)?.role ?? null;
+  if (targetRole === 'viewer') {
+    const disallowed = scopes.filter(scope => !VIEWER_AGENT_SCOPES.includes(scope));
+    if (disallowed.length > 0) {
+      return c.json(
+        {
+          error: 'forbidden',
+          reason: 'viewer_read_only',
+          message:
+            `Viewer accounts can only create read-only agent tokens (${VIEWER_AGENT_SCOPES.join(', ')}). ` +
+            `Disallowed scope(s): ${disallowed.join(', ')}.`,
+          allowedScopes: [...VIEWER_AGENT_SCOPES],
+        },
+        403,
+      );
+    }
   }
 
   const created = createAgentToken(resolved.account.id, label, scopes);

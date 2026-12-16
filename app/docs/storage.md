@@ -181,7 +181,7 @@ attachment parts, identical in the store, the fallback and the composer.
 
 ```
 GET /api/admin/backup
-Authorization: session cookie; role owner/admin (admin.access)
+Authorization: session cookie; role owner (backup.manage)
 Accept-Encoding: gzip          -> gzip body, Content-Disposition: …ndjson.gz
 ```
 
@@ -249,7 +249,7 @@ node scripts/backup.mjs --docker app --compose-dir .. --store sqlite
 
 # Workers / remote: download the same NDJSON.gz the admin endpoint streams
 node scripts/backup.mjs --http https://mail.example.com \
-  --cookie "morrow_session=<owner/admin session cookie>" --out /var/backups/dino-mail
+  --cookie "morrow_session=<owner session cookie>" --out /var/backups/dino-mail
 ```
 
 Outputs:
@@ -325,7 +325,7 @@ Conflict policy details:
 
 ```
 POST /api/admin/restore?mode=merge|replace&dryRun=0|1
-Authorization: session cookie; role owner/admin (admin.access)
+Authorization: session cookie; role owner (backup.manage)
 Content-Encoding: gzip            (optional; the body is streamed and gunzipped)
 ```
 
@@ -382,8 +382,8 @@ node scripts/restore.mjs --file …ndjson.gz --db /srv/dino-mail/data/mail.db   
 node scripts/restore.mjs --file …ndjson.gz --mode replace --yes
 
 # Workers / remote over HTTP (the server does the restore through AttachmentStore)
-node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --dry-run
-node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner/admin cookie>" --mode replace --yes
+node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner cookie>" --dry-run
+node scripts/restore.mjs --http https://mail.example.com --file …ndjson.gz   --cookie "morrow_session=<owner cookie>" --mode replace --yes
 
 # A .tar.gz from backup.mjs is a full SQLite snapshot: extract it over --db
 # (stop the app first; --yes is required, there is no merge for snapshots)
