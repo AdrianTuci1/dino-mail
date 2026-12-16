@@ -29,6 +29,7 @@ import {sendRoutes} from './mail/send-routes.js';
 import {formsAdminRoutes} from './forms/admin-routes.js';
 import {formsPublicRoutes} from './forms/public-routes.js';
 import {backupRoutes} from './storage/backup-routes.js';
+import {backupViewRoutes} from './storage/backup-view-routes.js';
 import {restoreRoutes} from './storage/restore-routes.js';
 import {
   bodyLimit,
@@ -138,6 +139,13 @@ app.route('/', sendRoutes);
 // when the client accepts it). Owner/admin only; see storage/backup-routes.ts
 // and docs/storage.md for the format and scripts/backup.mjs for the VPS copy.
 app.route('/', backupRoutes);
+
+// Settings → Backup (owner-only): the host's encrypted daily archives
+// (GET /api/admin/backup/status + /archives/:name) and on-demand requests
+// (POST /api/admin/backup/run) via the shared control directory. Node/VPS only:
+// Workers answers `available:false` / 503 without touching the filesystem. See
+// storage/backup-view-routes.ts and docs/settings.md "Backup".
+app.route('/', backupViewRoutes);
 
 // Restore/import of those backups: POST /api/admin/restore streams the NDJSON
 // (gzip accepted) into storage/restore.ts. Owner/admin only; `?mode=merge`

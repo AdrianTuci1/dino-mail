@@ -2,9 +2,11 @@
 
 Settings used to be one long scrolling page (Profile, Appearance, Sender
 identity, Change password, App passwords, Agent access, Delivery & booking,
-Manage, Session). It is now split into **nine focused views** with their own
+Manage, Session). It is now split into **ten focused views** with their own
 deep links, so changing a password (or the mail layout, theme, signature, …)
-is one click away instead of a scroll hunt.
+is one click away instead of a scroll hunt. The tenth view, **Backup**, is
+owner-only: it shows the host's encrypted daily backups, makes them
+downloadable and can request an on-demand backup (see [Backup](#backup)).
 
 - Screen: `app/src/client/screens/Settings.tsx`
 - Styles: `app/src/client/settings-extra.css` (imported from `Settings.tsx`;
@@ -12,12 +14,14 @@ is one click away instead of a scroll hunt.
 - URL: `/settings?view=<id>` (default `/settings` = **Profile**)
 - Tests: `app/scripts/settings-views-smoke.mjs` (headless Chrome, disposable
   server, real auth), `app/scripts/security-2fa-ui-smoke.mjs` (the Two-factor
-  view + login step-up + Admin Reset 2FA), plus the updated
+  view + login step-up + Admin Reset 2FA), `app/scripts/backup-ui-smoke.mjs`
+  and `app/scripts/backup-view-smoke.mjs` (the Backup view + API), plus the updated
   `appearance-ui-smoke.mjs` and `branding-ui-smoke.mjs` (only their Settings
   URLs changed — see [Tests](#tests))
 - Screenshots: `docs/screens/settings.png`, `settings-mail.png`,
   `settings-appearance.png`, `settings-password.png`,
-  `settings-two-factor.png`, `settings-identity.png`, `settings-mobile.png`
+  `settings-two-factor.png`, `settings-identity.png`, `settings-backup.png`,
+  `settings-mobile.png`
   (see [Screenshots](#screenshots)); the login second step is
   `docs/screens/login-two-factor.png` (captured by `security-2fa-ui-smoke.mjs`)
 
@@ -30,7 +34,7 @@ view chips sit in a pinned strip under the header, followed by a
 
 | `?view=` | Tab label | Default URL | What lives there |
 | --- | --- | --- | --- |
-| `profile` | Profile | `/settings` (and `/settings?view=profile`) | Account summary (email, name, role, mailbox type, messages, created, read-only note), **Jump to** cards (Mail layout, Appearance, Sender identity, **Change password** highlighted, Two-factor authentication) and **More** links (App passwords, Agent tokens, Advanced) |
+| `profile` | Profile | `/settings` (and `/settings?view=profile`) | Account summary (email, name, role, mailbox type, messages, created, read-only note), **Jump to** cards (Mail layout, Appearance, Sender identity, **Change password** highlighted, Two-factor authentication, and Backup for the owner) and **More** links (App passwords, Agent tokens, Advanced) |
 | `mail` | Mail | `/settings?view=mail` | Mail layout: **Gmail style — single column** (recommended default: full-width list, message opens full-width with Back) vs **Split — list + reading pane** (classic two columns); Save, saved line + badge, per-mailbox note, inline notice |
 | `appearance` | Appearance | `/settings?view=appearance` | Theme cards (Light, Dark, Sand, Ocean, Midnight), background image upload/preview/remove, background opacity, Save — see [`appearance.md`](appearance.md) |
 | `signature` | Signature | `/settings?view=signature` | Sender identity & signature: display name, signature/footer text, profile image (topbar avatar + HTML signature logo), env defaults, Save |
@@ -39,11 +43,15 @@ view chips sit in a pinned strip under the header, followed by a
 | `app-passwords` | App passwords | `/settings?view=app-passwords` | Apple Mail / IMAP + SMTP credentials: create, one-time secret, list, revoke |
 | `agent-tokens` | Agent tokens | `/settings?view=agent-tokens` | Agent access: bearer tokens for MCP servers / HTTP agents, scopes, one-time token, list, revoke, audit rows |
 | `advanced` | Advanced | `/settings?view=advanced` | Read-only **Delivery & booking** summary (sending provider, from address, provider detail, booking slug, booking timezone) and **Manage** shortcuts (Domains, Mailboxes, Accounts — owner/admin only; Calendar, Booking page for everyone), plus a link to Password for sign-out |
+| `backup` | Backup (owner only) | `/settings?view=backup` | Encrypted host daily backups: schedule/retention, latest archive + relative age/size, archive table with streaming downloads, **Create backup now** (on-demand host trigger), escrow key path + warning, portable NDJSON export, restore hint — see [Backup](#backup) |
 
 Every existing section and action is still reachable; only its location
 changed. **Change password** is its own view (`?view=password`), highlighted on
 the Profile view, and **Session → Sign out** lives in that same view. The
 former "Delivery & booking" + "Manage" sections are grouped under **Advanced**.
+**Backup** is hidden from the nav for `admin`/`member`/`viewer` (the server
+enforces `backup.manage` with 403; a deep link shows an in-app notice instead of
+the controls).
 
 ### Aliases, legacy links and canonicalisation
 
@@ -59,13 +67,15 @@ values fall back to Profile and the URL is rewritten in place
 | `?view=security`, `?view=change-password` | Password |
 | `?view=2fa`, `?view=totp`, `?view=mfa`, `?view=twofactor`, `?view=two-factor-authentication` | Two-factor |
 | `?view=admin`, `?view=delivery`, `?view=shortcuts` | Advanced |
+| `?view=backups`, `?view=export`, `?view=restore`, `?view=archives` | Backup (owner only) |
 | `?view=account` | Profile |
 | `?view=bogus` (anything unknown) | Profile, URL canonicalised to `?view=profile` |
 
 The old `#section` bookmarks keep working: `/settings#appearance`,
 `#sender-identity`, `#password`, `#change-password`, `#two-factor`, `#2fa`,
-`#app-passwords`, `#agent-access`, `#agent-tokens`, `#advanced` and `#profile`
-open the matching view and are canonicalised to `/settings?view=<id>`.
+`#app-passwords`, `#agent-access`, `#agent-tokens`, `#advanced`, `#backup`,
+`#backups`, `#export`, `#restore` and `#profile` open the matching view and are
+canonicalised to `/settings?view=<id>`.
 
 A plain `/settings` load keeps the clean URL (no `?view=` is forced on first
 paint); clicking the Profile tab canonicalises it to `?view=profile`.
@@ -86,8 +96,14 @@ paint); clicking the Profile tab canonicalises it to `?view=profile`.
 - **Keyboard / ARIA**: the strip is a `role="tablist"` (`aria-label="Settings
   views"`), each chip is `role="tab"` with `aria-selected`, `aria-controls` and
   roving `tabindex`; the panel is `role="tabpanel"` labelled by the active tab.
-  Arrow keys (←/→/↑/↓), Home and End move selection and focus; Enter/Space on a
+  Arrow keys (←/→/↑/↓), Home and End move selection and focus across the tabs
+  the current role can see (Backup is skipped for non-owners); Enter/Space on a
   focused chip follows its link.
+- **Owner-only views**: a view marked `ownerOnly` (only Backup today) is
+  filtered out of the nav and the Profile Jump-to cards for
+  `admin`/`member`/`viewer`; a deep link still sets `data-settings-view="backup"`
+  but renders an owner-only notice (`[data-backup-owner-only]`) with no Backup
+  controls and no API call. The server returns 403 on the backup API regardless.
 - **Pinned on scroll**: the chip strip is `position: sticky` inside the
   settings scroll container (below the app topbar) and stays visible while a
   view scrolls. In background-image mode it uses the same translucent
@@ -244,6 +260,119 @@ refresh, everything else → error notice with the server `message`.
   `twoFactorEnabled` for this. Reset removes 2FA + challenges and revokes the
   target's sessions while keeping the password and app passwords.
 
+## Backup
+
+The **Backup** view (`/settings?view=backup`, nav label `Backup`, owner-only)
+makes the host's encrypted daily backups visible, downloadable and triggerable
+on demand. It is the UI over the host backup scripts and archives described in
+[`storage.md`](storage.md#settings--backup-encrypted-host-archives-owner-ui);
+the full env/API/protocol reference lives there. This section is the
+UI contract.
+
+### Visibility and permissions
+
+- The nav chip and the Profile **Jump to** card (`[data-settings-link="backup"]`)
+  are rendered only when `me.role === 'owner'`. `admin`, `member` and `viewer`
+  see neither.
+- A non-owner deep link (`/settings?view=backup`) renders the panel with an
+  in-app owner-only notice (`[data-backup-owner-only]`, `data-backup-forbidden`):
+  no run button, archives, export link, key path or status request. It never
+  crashes and the crumb still reads `Settings › Backup`.
+- The API is the boundary: every backup route uses
+  `requireRole('backup.manage')` → owner only; an owner session is required
+  (401 anonymous, 403 admin/member/viewer).
+
+### API contract (implemented in `app/src/server/storage/backup-view-routes.ts`)
+
+| Method | Path | Auth | Response |
+| --- | --- | --- | --- |
+| `GET` | `/api/admin/backup/status` | owner (`backup.manage`) | `{available, runtime, dir, keyPath, schedule, keep, triggerAvailable, latest, archives, count, totalBytes, request, warnings}`; `Cache-Control: private, no-store` |
+| `POST` | `/api/admin/backup/run` | owner (`backup.manage`), JSON body `{}` | `202 {queued:true, id, message}`; `429` + `Retry-After` (one per account per 30 s); `409 backup_already_pending` when a request already waits; `503 backup_trigger_unavailable` when the control dir is unavailable |
+| `GET` | `/api/admin/backup/archives/:name` | owner (`backup.manage`) | Archive bytes: `application/octet-stream`, `Content-Disposition: attachment; filename="<name>"`, `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Length`, streamed; `404 not_found` for invalid/junk/missing/non-regular names; `503 backup_unavailable` when `BACKUP_DIR` is unavailable |
+| `GET` | `/api/admin/backup` | owner (`backup.manage`) | Existing portable NDJSON export (unchanged; Node **and** Workers) |
+| `POST` | `/api/admin/restore` | owner (`backup.manage`) | Existing restore/import endpoint (unchanged) |
+
+Only archives matching `^(morrow|dino-mail)-backup-\d{8}T\d{6}Z\.tar\.gz\.enc$`
+are listed/downloadable; `createdAt` is the UTC stamp in the name, sizes are
+exact, newest first, at most 20 rows returned with `count`/`totalBytes` for all,
+and `latest` mirrors the newest row.
+
+`request` follows the host trigger protocol: `pending` while `request.json`
+waits, `running`/`done`/`error` when `status.json` matches, otherwise the last
+`status.json` run or `idle`. Host `file` values (currently the full archive
+path) are normalised to the bare archive name. Warnings include
+`No automatic backups found yet.`, `Latest backup is older than 26 hours.`,
+unavailable-mount explanations and the Workers notice. On Cloudflare Workers
+`GET status` returns `{available:false, runtime:'workers', dir:null,
+triggerAvailable:false, archives:[], request:{state:'idle'}, warnings:[…]}`
+without touching `node:fs`; download and run answer 503.
+
+### Settings UI behaviour
+
+Root section: `#backup[data-backup-view]`, with
+`data-backup-available`, `data-backup-runtime` and
+`data-backup-trigger-available` reflecting the last status.
+
+1. **Automatic encrypted backups** (`[data-backup-auto]`): schedule +
+   retention (`daily at 03:17 server time · keep 14 archives`), latest backup
+   (name · relative age · size), archive count/total, backup directory, and the
+   encryption key **path** with an **escrow** warning
+   (`[data-backup-escrow]`): the key is not in the archive, copy it offline and
+   keep archives offsite. Only the path is displayed; the app never reads or
+   returns key contents. `warnings` from the API render as
+   `[data-backup-warning]` rows.
+   - When `available=false` (Workers or a missing/unreadable `BACKUP_DIR`) an
+     explanatory empty state appears (`[data-backup-empty="unavailable"]`) and
+     the NDJSON export card stays available.
+   - When `triggerAvailable=true`: **Create backup now** (`#mm-backup-run`,
+     `[data-backup-run]`). Clicking it sends `POST /api/admin/backup/run` (202),
+     shows the ok notice “Backup requested — it starts within a minute.”, sets
+     the request to `pending`, disables the button and polls
+     `GET /api/admin/backup/status` every ~3 s for up to ~75 s, stopping when
+     the host reports `done`/`error` or a new archive appears. Success/error
+     notices (`[data-backup-notice]`) name the archive or the host error; the
+     list refreshes in place; polling stops on leaving the view or unmounting,
+     and resumes on return/Refresh if a request is still in flight. While a
+     request is `pending`/`running` the button stays disabled
+     (“Backup in progress…”).
+   - When `triggerAvailable=false` the button is replaced by an
+     `on-demand unavailable` badge (`[data-backup-trigger-unavailable]`) plus a
+     note explaining the missing trigger control directory.
+   - A **Refresh** button (`[data-backup-refresh]`) reloads the status; the
+     header Refresh also reloads it while the view is open.
+   - Request state renders in `[data-backup-request]` with
+     `data-backup-request-state="pending|running|done|error"`: queued message,
+     “host is running…”, last completed archive + timestamp, or the host error.
+2. **Archives** (`[data-backup-archives-card]`): `[data-backup-archive="<name>"]`
+   rows newest first — archive name, created date/time + relative age, size,
+   and a **Download** anchor (`[data-backup-download="<name>"]`, `<a download>`
+   to `/api/admin/backup/archives/<url-encoded name>`; the browser downloads
+   through the session cookie). Empty state (`[data-backup-empty="archives"]`)
+   when there are none or the directory is unavailable. When `count > 20`, a
+   note says the newest 20 of N are shown.
+3. **Portable export (NDJSON)** (`[data-backup-export-card]`): explanation +
+   **Download NDJSON export** anchor (`[data-backup-export]`, `href`
+   `/api/admin/backup`) and a note that restore/import is done with
+   `POST /api/admin/restore` or `node scripts/restore.mjs`. Works on Node and
+   Workers; the full-install export is owner-only.
+4. **How restore works** (`[data-backup-restore-hint]`): no destructive restore
+   button in the UI. Decrypt an encrypted archive on the host with the escrowed
+   key and run `scripts/restore.mjs`, or post an NDJSON export to
+   `/api/admin/restore?mode=merge|replace&dryRun=1`; details link to
+   `docs/storage.md` on GitHub.
+
+Attributes for tests: `data-backup-view`, `data-backup-run`,
+`data-backup-refresh`, `data-backup-archive`, `data-backup-empty`,
+`data-backup-request`, `data-backup-notice`, `data-backup-warning`,
+`data-backup-export`, `data-backup-escrow`, `data-backup-owner-only`.
+
+`app/scripts/backup-ui-smoke.mjs` covers the owner/member UI end-to-end with a
+host-trigger simulator (`request.json` → `running` → archive + `done`), and
+`app/scripts/backup-view-smoke.mjs` covers the API (including the Workers
+runtime branch). `app/scripts/settings-views-smoke.mjs` includes the Backup
+view in its 10-tab owner checks, dark contrast audit and tablet overflow loop,
+and verifies the member gets 9 tabs (no Backup).
+
 ## Mail layout preference
 
 The Mail view controls how the Mail screen presents messages. The preference
@@ -298,21 +427,24 @@ switching accounts in the topbar switches the layout with it.
 ## Responsive layout
 
 - **1440px / 768px**: header + pinned chip strip + breadcrumb + readable
-  column (`max-width: 980px`). All nine chips fit at 1440; the strip scrolls
+  column (`max-width: 980px`). All ten owner chips fit at 1440; the strip scrolls
   horizontally when narrower. Tables stay tables above 820px.
 - **≤ 820px**: app-password and agent-token rows stack into cards (column
   headers hidden, label + action on the first row, metadata lines with
   `Protocol · …` / `Created · …` / `Last used · …` labels); the password form
-  becomes one column; Mail layout cards and Profile Jump-to cards stack; long
-  tokens wrap (`overflow-wrap: anywhere`).
+  becomes one column; Mail layout cards and Profile Jump-to cards stack; the
+  Backup archive rows stack into 2-column cards (archive name + Download on
+  top, Created/Size lines underneath) and Backup cards lose their side padding;
+  long tokens/archive names wrap (`overflow-wrap: anywhere`).
 - **768×900**: covered by the smoke's overflow report on every view, chip
   strip scrolling, one-column password form, stacked mail-layout cards and
   card-style table rows.
 - **390×844**: no horizontal page/settings-pane scroll on any view; the chip
-  strip is the only horizontal scroller (9 chips wider than the viewport,
-  `overflow-x: auto`, scrolled to reveal Advanced). Covered by the smoke's
-  overflow report (page, body and `.admin` scroll widths + per-element
-  bounding-box offenders, ignoring the intentional chip scroller).
+  strip is the only horizontal scroller (10 owner chips wider than the viewport,
+  `overflow-x: auto`, scrolled to reveal Advanced/Backup). Covered by the
+  smoke's overflow report (page, body and `.admin` scroll widths + per-element
+  bounding-box offenders, ignoring the intentional chip scroller); the Backup
+  view is separately checked at 768×900 and 390×844 by `backup-ui-smoke.mjs`.
 
 ## Tests
 
@@ -320,6 +452,8 @@ Run from `app/` after `pnpm build`:
 
 ```bash
 node scripts/settings-views-smoke.mjs
+node scripts/backup-view-smoke.mjs     # Backup API (Node server + Workers branch)
+node scripts/backup-ui-smoke.mjs       # Settings → Backup UI (owner + member)
 node scripts/appearance-ui-smoke.mjs   # updated: ?view=appearance + Signature view
 node scripts/branding-ui-smoke.mjs     # updated: ?view=signature
 ```
@@ -329,8 +463,9 @@ SQLite DB, real auth via `/api/setup` + `/api/auth/login`) and drives headless
 Chrome through:
 
 1. default `/settings` = Profile only (no Appearance/Signature/Password/
-   Two-factor/App password/Agent token/Mail/Advanced nodes in the DOM), 9 tabs with ARIA
-   wiring and `?view=` hrefs, Profile content + Jump-to cards;
+   Two-factor/App password/Agent token/Mail/Advanced/Backup nodes in the DOM),
+   10 tabs with ARIA wiring and `?view=` hrefs, Profile content + Jump-to cards
+   (including the owner-only Backup card);
 2. tab clicks update `?view=`, breadcrumb and active panel, scroll resets to
    top, ArrowRight/ArrowLeft move selection + focus, Back/Forward across
    profile → appearance → password;
@@ -359,8 +494,10 @@ Chrome through:
 10. Advanced: delivery/booking summary + owner's five Manage shortcuts, link to
     Password, no Sign out in Advanced;
 11. Dark theme on every view: contrast audit (primary ≥ 7, secondary ≥ 4.5,
-    muted ≥ 4) and sampled surfaces stay dark; then restores Light;
-12. Tablet 768×900: no horizontal overflow on any of the 9 views, chip strip
+    muted ≥ 4) and sampled surfaces stay dark — now including Backup
+    (card heading, archive names, metadata, escrow, export button); then
+    restores Light;
+12. Tablet 768×900: no horizontal overflow on any of the 10 views, chip strip
     scrolls horizontally, password form/cards/tables are one column/cards;
 13. Mobile 390×844: no overflow on Profile/Mail/Password/App passwords/Agent
     tokens/Appearance, chip strip scrollable + Advanced reachable, one-column
@@ -368,10 +505,33 @@ Chrome through:
     `settings-mobile.png`;
 14. Sign out from Password → Session returns to the login screen; reload stays
     logged out;
-15. a non-admin member signs in through the login form, gets all 9 views, and
-    Advanced shows only Calendar + Booking page with the "Admin shortcuts need
-    owner/admin." note (admin shortcuts hidden); the member can open Password;
+15. a non-admin member signs in through the login form, gets the 9 non-backup
+    views (no Backup tab), and Advanced shows only Calendar + Booking page with
+    the "Admin shortcuts need owner/admin." note (admin shortcuts hidden); the
+    member can open Password;
 16. no uncaught page exceptions.
+
+`backup-view-smoke.mjs` (server, disposable) covers the Backup API: archive
+listing rules (regular files only, junk/dirs/symlinks ignored, newest first,
+name-derived UTC createdAt + age, exact sizes, count/total), env-driven display
+fields, the key path without key contents (canary), exact download bytes and
+headers, traversal/junk/missing 404s, 401/403, NDJSON export unchanged,
+`request.json` atomic write + 202, 429 + `Retry-After`, 409 for a second owner,
+pending → running → done / error with a new archive and normalised full-path
+`file`, missing trigger/backup dirs, warnings, and a Workers-runtime child call
+answering `available:false` / 503 without touching the filesystem.
+
+`backup-ui-smoke.mjs` (headless Chrome, disposable server) covers the owner-only
+Backup view end-to-end: 10 tabs + Profile Backup card → deep link, schedule /
+latest / archives / key path + escrow / export / restore hint, archive rows and
+download hrefs, **Create backup now** against a host-trigger simulator
+(`request.json` → running → new archive + done, polling pending → running →
+done, success notice, button re-enable, no reload), in-view Refresh picking up
+an archive added/removed on disk, the unavailable-mount empty state (warning +
+export kept, no run button) and recovery after remount, reload,
+`backups`/`export`/`restore` aliases, 768×900 + 390×844 overflow, and a member
+with no Backup tab and an owner-only notice on deep link (+ 403 API); zero CSP
+violations/page errors; it writes `settings-backup.png`.
 
 `appearance-ui-smoke.mjs` was adapted minimally for the split:
 
@@ -411,6 +571,7 @@ writes the `login-two-factor.png` screenshot into `docs/screens/`.
 | [`screens/settings-identity.png`](screens/settings-identity.png) | Signature (light, regenerated by `branding-ui-smoke.mjs`): identity form + topbar avatar |
 | [`screens/settings-password.png`](screens/settings-password.png) | Password (light): Change password + Session/Sign out |
 | [`screens/settings-two-factor.png`](screens/settings-two-factor.png) | Two-factor (light): setup panel with QR code, manual key, recovery codes and confirm-code form |
+| [`screens/settings-backup.png`](screens/settings-backup.png) | Backup (light, owner): schedule/latest/archives, escrow key path warning, Create backup now with completed request, archive table with Download |
 | [`screens/settings-mobile.png`](screens/settings-mobile.png) | Profile at 390×844: horizontally scrollable chips, stacked Jump-to cards |
 | [`screens/login-two-factor.png`](screens/login-two-factor.png) | Login second step (code / recovery-code field, Back) |
 | [`screens/appearance.png`](screens/appearance.png) | Appearance view (light, regenerated by `appearance-ui-smoke.mjs`; same view as `settings-appearance.png`) |
@@ -429,12 +590,15 @@ Dark/extra themes are shown on Mail/Calendar/Admin in
 | `app/src/client/screens/Settings.tsx` | All views (including Two-factor: status, QR setup, recovery codes, enable/disable/regenerate), URL sync, navigation, Mail/Password/App-password/Agent-token handlers, Appearance preview scoping |
 | `app/src/client/settings-extra.css` | Settings-only styles: pinned chip strip, Jump-to cards, mail layout cards/swatches, 2FA setup/QR/recovery-code panels, responsive tables/forms, breadcrumb |
 | `app/src/client/settings-api.ts` | Settings API helpers, including `/api/auth/2fa/*` and `/api/admin/accounts/:id/2fa/reset` |
+| `app/src/server/storage/backup-view-routes.ts` | Owner-only Backup API: `GET /api/admin/backup/status`, `GET /api/admin/backup/archives/:name`, `POST /api/admin/backup/run`; host archive listing + request/status protocol; Workers branch |
+| `app/src/server/env.ts`, `app/src/server/app.ts`, `app/src/server/worker/fs.ts` | `BACKUP_*` AppEnv bindings, route mount, Workers `node:fs` shim exports used by the Backup module |
 | `app/src/client/Login.tsx`, `app/src/client/auth-api.ts` | Two-step login (challenge in component state, single code/recovery input, Back, attempts/rate-limit errors); link redemption with 2FA |
 | `app/src/client/screens/AccountsAdmin.tsx` | 2FA badge + Reset 2FA action (owner protection/self rules mirrored) |
 | `app/src/server/auth/two-factor.ts`, `two-factor-routes.ts`, `routes.ts`, `account-routes.ts`, `schema.ts` | TOTP/recovery/challenge store + routes; login step-up; reset/invite never bypassing 2FA; boot migration |
 | `app/src/server/mail/prefs.ts`, `app/src/server/mail/routes.ts` | `GET/PUT /api/settings/mail` (Mail layout work) |
 | `app/src/client/screens/Mail.tsx` | Gmail/Split rendering + `dino-mail:mail-prefs-changed` listener (Mail layout work) |
 | `app/scripts/settings-views-smoke.mjs` | Headless UI smoke + screenshots |
+| `app/scripts/backup-view-smoke.mjs`, `app/scripts/backup-ui-smoke.mjs` | Backup API and Backup UI smokes (see [Backup](#backup)) |
 | `app/scripts/security-2fa-smoke.mjs`, `security-2fa-ui-smoke.mjs` | 2FA API and UI smokes (see [`security.md`](security.md)) |
 | `app/scripts/appearance-ui-smoke.mjs`, `app/scripts/branding-ui-smoke.mjs` | Minimally adapted Settings URLs |
 | `docs/settings.md` | This document |
@@ -462,3 +626,11 @@ Dark/extra themes are shown on Mail/Calendar/Admin in
   tokens are not gated by TOTP and survive Reset 2FA; revoke them separately
   when a device is lost. The QR is generated locally in the browser (`qrcode`
   package → `data:` image); no external QR service is involved.
+- **Backup is owner-only and host-dependent**: the view lists/downloads the
+  host's encrypted archives and requests a run; it cannot decrypt archives,
+  read the key, or restore them (restore stays an operator action, see
+  [`storage.md`](storage.md#settings--backup-encrypted-host-archives-owner-ui)).
+  On Cloudflare Workers (or a Node deploy without the `BACKUP_DIR` /
+  `BACKUP_CONTROL_DIR` mounts) the view shows an explanatory unavailable state
+  and keeps the NDJSON export; the on-demand rate limit is in-memory per
+  account (30 s) and resets on restart.

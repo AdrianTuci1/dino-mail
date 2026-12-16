@@ -87,12 +87,19 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   a mailbox has no image.
 - **Settings** — split into deep-linkable views (`/settings?view=…`): Profile,
   Mail (layout), Appearance, Signature, Password (+ Session), Two-factor, App
-  passwords, Agent tokens, Advanced — with scrollable tabs on mobile. See
+  passwords, Agent tokens, Advanced and **Backup** (owner-only) — with scrollable
+  tabs on mobile. See
   [`docs/settings.md`](docs/settings.md).
 - **Agents** — docs and scoped bearer tokens for `/api/agent`, plus a stdio
   **MCP server** (15 tools) for Claude Desktop, Cursor and DeepSeek Harness.
 - **Storage adapters** — attachments in SQLite (VPS + Worker), `fs` or R2;
   NDJSON backup/restore; orphan GC and backend migration.
+- **Backup in Settings** (owner-only) — **Settings → Backup** shows the host's
+  encrypted daily backups: schedule/retention, latest archive + age, archive
+  list with streaming downloads, **Create backup now** (host trigger, live
+  status), key-path/escrow reminder, and the portable NDJSON export. Hidden from
+  non-owners; reports unavailable on Workers (export still works). See
+  [`docs/storage.md`](docs/storage.md#settings--backup).
 - **One command, two targets** — release installer (`install.sh`) or
   `pnpm ship vps` / `pnpm ship worker`; **Deploy to Cloudflare** quicklink for
   Workers. Docs: [`docs/deploy.md`](docs/deploy.md), [`docs/workers.md`](docs/workers.md).
@@ -114,6 +121,7 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [settings](docs/screens/settings.png) · [settings: mail layout](docs/screens/settings-mail.png) ·
 [settings: password](docs/screens/settings-password.png) ·
 [settings: two-factor](docs/screens/settings-two-factor.png) · [login: two-factor](docs/screens/login-two-factor.png) ·
+[settings: backup](docs/screens/settings-backup.png) ·
 [sender identity](docs/screens/settings-identity.png) ·
 [appearance](docs/screens/appearance.png) · [dark mail](docs/screens/dark-mail.png) ·
 [dark calendar](docs/screens/dark-calendar.png) · [dark admin](docs/screens/dark-admin.png) ·
@@ -172,6 +180,37 @@ Quicklinks row has a **Cloudflare Workers** shortcut.
 
 **Manual / development:** clone the repo and use `pnpm ship vps` / `pnpm ship
 worker` (see below); the installer just automates that flow.
+
+## First login
+
+- **Fresh install / Workers:** open the printed URL. Until an owner password
+  exists, DinoMail shows the **Setup** screen (`/setup`): enter the owner email,
+  name and a password (at least 8 characters). The first account becomes the
+  **owner** and is signed in immediately — no invite or email is needed. After
+  setup, the same page becomes the normal **Sign in** screen (email + password).
+  The installer's `--admin-email` only pre-fills the owner email; the password is
+  always chosen in this setup form.
+- **Invited accounts:** **Admin → Accounts → Invite/Reset** creates a one-time
+  link (24 h). Opening it sets the password and signs the user in; invite/reset
+  redemption never bypasses 2FA. Invitations can be emailed (when Resend/SMTP is
+  configured) or copied from the result popup.
+- **2FA:** after signing in, enable it in **Settings → Two-factor** (scan the QR
+  or enter the manual key, save the 10 recovery codes). The next sign-in asks for
+  the password first and then a 6-digit TOTP code (or one recovery code). Lost
+  device: **Admin → Accounts → Reset 2FA** (owner-protected). App passwords
+  (IMAP/SMTP) and agent tokens are separate credentials and are not 2FA-gated.
+- **Apple Mail / iPhone:** create an app password in **Settings → App passwords**
+  and use it in Mail — server `mail.example.com`, IMAP 993 SSL, submission 465
+  SSL (or 587 STARTTLS), user = mailbox address, password = app password. Do not
+  use the web password in mail clients.
+- **Lost password:** there is no unauthenticated “forgot password” form. A
+  signed-in owner/admin creates a reset link from **Admin → Accounts**; the owner
+  can reset their own password while signed in. If the sole owner is locked out,
+  use the server-side break-glass documented in [`SECURITY.md`](SECURITY.md)
+  (one-time reset link/DB access) — never send passwords over chat.
+- **Production `mail.staticlabs.ro`:** already set up with owner
+  `hello@staticlabs.ro`; sign in with the existing password (2FA is currently
+  disabled for that account).
 
 ## Quick start (VPS, manual)
 
@@ -265,8 +304,10 @@ Hardening applied in 1.0.0 is documented in [`SECURITY.md`](SECURITY.md) and
 protection, folder-scoped IDOR fixes, CSRF/Origin + JSON checks, body/rate
 limits, viewer restrictions, security headers/CSP, IMAP/SMTP TLS-only auth with
 brute-force throttling and pre-auth limits, owner-only backup/restore,
-encrypted daily backups + restore drill, SSH key-only + fail2ban + UFW on the
-reference host, container capability drop + `NoNewPrivileges`, SPF/DMARC
+encrypted daily backups + restore drill (visible/downloadable/triggerable from
+owner-only Settings → Backup; archives stream as attachments, names validated,
+key never read by the app), SSH key-only + fail2ban + UFW on the reference
+host, container capability drop + `NoNewPrivileges`, SPF/DMARC
 quarantine/TLS-RPT/CAA and an on-host health/backup/cert alert script
 ([`deploy/controlpanel/healthcheck.sh`](deploy/controlpanel/healthcheck.sh)).
 
@@ -313,7 +354,7 @@ Claude Desktop / Cursor config and the DeepSeek Harness plugin bundle are in
 ## Docs
 
 - [`SECURITY.md`](SECURITY.md) — security posture, applied hardening, open risks, incident checklist
-- [`CHANGELOG.md`](CHANGELOG.md) — release history · [v1.0.0 release notes](docs/release-notes/1.0.0.md)
+- [`CHANGELOG.md`](CHANGELOG.md) — release history · [v1.1.0](docs/release-notes/1.1.0.md) / [v1.0.0](docs/release-notes/1.0.0.md) release notes
 - [`docs/deploy.md`](docs/deploy.md) — VPS vs Workers, installer, env, DNS, troubleshooting
 - [`docs/workers.md`](docs/workers.md) — Workers target, Durable Object SQLite, Email Routing, Deploy-to-Cloudflare
 - [`docs/security.md`](docs/security.md) — headers/CSP, CSRF, body/rate limits, 2FA design, verification

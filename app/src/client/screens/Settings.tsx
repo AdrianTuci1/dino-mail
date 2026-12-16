@@ -18,6 +18,7 @@ import {
   Copy,
   Download,
   Globe,
+  HardDriveDownload,
   KeyRound,
   KeySquare,
   LockKeyhole,
@@ -53,6 +54,8 @@ import {
   type BackgroundMimeType,
 } from '../appearance-api';
 import {
+  BACKUP_EXPORT_URL,
+  backupArchiveUrl,
   changeAccountPassword,
   createAppPassword,
   disableTwoFactor,
@@ -63,15 +66,20 @@ import {
   fetchSessionAccount,
   fetchSenderIdentity,
   fetchTwoFactorStatus,
+  getBackupStatus,
   listAppPasswords,
   notifyIdentityChanged,
   regenerateRecoveryCodes,
   revokeAppPassword,
+  runBackupNow,
   saveSenderIdentity,
   setupTwoFactor,
   signOut,
   type AccountSummary,
   type AppPasswordSummary,
+  type BackupArchive,
+  type BackupRequest,
+  type BackupStatus,
   type CalendarSettings,
   type CreatedAppPassword,
   type SenderIdentity,
@@ -106,7 +114,8 @@ type SettingsViewId =
   | 'two-factor'
   | 'app-passwords'
   | 'agent-tokens'
-  | 'advanced';
+  | 'advanced'
+  | 'backup';
 
 type MailLayout = 'gmail' | 'split';
 
@@ -125,6 +134,11 @@ interface SettingsViewDef {
   title: string;
   /** Short one-line note shown next to the title. */
   note: string;
+  /**
+   * Owner-only view: hidden from the nav for admin/member/viewer (the server
+   * also refuses the backing API with 403). A deep link shows an in-app notice.
+   */
+  ownerOnly?: boolean;
 }
 
 const SETTINGS_VIEWS: ReadonlyArray<SettingsViewDef> = [
@@ -191,6 +205,14 @@ const SETTINGS_VIEWS: ReadonlyArray<SettingsViewDef> = [
     title: 'Delivery, booking & shortcuts',
     note: 'Read-only summary; edit in Admin / Calendar.',
   },
+  {
+    id: 'backup',
+    label: 'Backup',
+    icon: HardDriveDownload,
+    title: 'Backup & restore',
+    note: 'Automatic encrypted host backups, archives and export.',
+    ownerOnly: true,
+  },
 ];
 
 const SETTINGS_VIEW_IDS = new Set<string>(SETTINGS_VIEWS.map(view => view.id));
@@ -218,6 +240,10 @@ const SETTINGS_VIEW_ALIASES: Record<string, SettingsViewId> = {
   admin: 'advanced',
   delivery: 'advanced',
   shortcuts: 'advanced',
+  backups: 'backup',
+  export: 'backup',
+  restore: 'backup',
+  archives: 'backup',
 };
 
 /** Legacy `#section` hashes (the pre-views page used `#appearance`, `#sender-identity`). */
@@ -238,6 +264,10 @@ const SETTINGS_HASH_VIEWS: Record<string, SettingsViewId> = {
   'agent-access': 'agent-tokens',
   'agent-tokens': 'agent-tokens',
   advanced: 'advanced',
+  backup: 'backup',
+  backups: 'backup',
+  export: 'backup',
+  restore: 'backup',
 };
 
 const MAIL_LAYOUT_OPTIONS: ReadonlyArray<{
@@ -533,6 +563,94 @@ function fmtDay(value: number | null): string {
 }
 
 // ---------------------------------------------------------------------------
+// Settings → Backup helpers (mirror server/storage/backup-view-routes.ts).
+// ---------------------------------------------------------------------------
+
+/** Status polling cadence and ceiling while an on-demand backup is in flight. */
+const BACKUP_POLL_INTERVAL_MS = 3000;
+const BACKUP_POLL_TIMEOUT_MS = 75000;
+
+/** `1234567` → `1.2 MB`; compact enough for the archive table. */
+function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(digits)} ${units[index] ?? 'B'}`;
+}
+
+/** Relative age from the API's `ageSeconds` (`5 min ago`, `3 h ago`, `1 d ago`). */
+function fmtAge(ageSeconds: number): string {
+  if (!Number.isFinite(ageSeconds) || ageSeconds < 0) return '—';
+  const seconds = Math.floor(ageSeconds);
+  if (seconds < 60) return seconds <= 5 ? 'just now' : `${seconds} s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}
+
+function fmtArchiveDateTime(iso: string): string {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? new Date(ms).toLocaleString() : '—';
+}
+
+/** Copy for the in-flight/last on-demand request (`data-backup-request`). */
+function backupRequestInfo(request: BackupRequest): {tone: Notice['tone']; text: string} {
+  const at = request.at ? fmtArchiveDateTime(request.at) : '';
+  switch (request.state) {
+    case 'pending':
+      return {
+        tone: 'warn',
+        text: 'Backup requested — waiting for the host trigger to pick it up (it runs every minute).',
+      };
+    case 'running':
+      return {
+        tone: 'warn',
+        text: `The host is running the backup now${at ? ` (started ${at})` : ''}…`,
+      };
+    case 'done':
+      return {
+        tone: 'ok',
+        text: `Last on-demand backup completed${request.file ? `: ${request.file}` : ''}${
+          at ? ` · ${at}` : ''
+        }.`,
+      };
+    case 'error':
+      return {
+        tone: 'error',
+        text: `Last on-demand backup failed: ${request.error ?? 'the host trigger reported an error'}${
+          at ? ` · ${at}` : ''
+        }.`,
+      };
+    default:
+      return {tone: 'ok', text: ''};
+  }
+}
+
+/** Archive list summary: `3 archives · 12.3 MB` (+ truncation note when > 20). */
+function backupArchiveSummary(status: BackupStatus): string {
+  const label = `${status.count} archive${status.count === 1 ? '' : 's'} · ${fmtBytes(status.totalBytes)}`;
+  if (status.count > status.archives.length) {
+    return `${label} · showing the newest ${status.archives.length}`;
+  }
+  return label;
+}
+
+/** Latest archive one-liner: name · relative age · size (or `None yet`). */
+function backupLatestSummary(archive: BackupArchive | null): string {
+  if (!archive) return 'None yet';
+  return `${archive.name} · ${fmtAge(archive.ageSeconds)} · ${fmtBytes(archive.size)}`;
+}
+
+// ---------------------------------------------------------------------------
 // Sender identity & signature helpers (limits mirror server/branding/store.ts).
 // ---------------------------------------------------------------------------
 
@@ -714,6 +832,25 @@ export function SettingsScreen({
   const [twoFactorNotice, setTwoFactorNotice] = useState<Notice | null>(null);
   const [twoFactorCopied, setTwoFactorCopied] = useState<'secret' | 'codes' | null>(null);
 
+  // Settings → Backup (owner-only): host archives + on-demand trigger state.
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [backupLoadError, setBackupLoadError] = useState<string | null>(null);
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [backupRequesting, setBackupRequesting] = useState(false);
+  const [backupPolling, setBackupPolling] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<Notice | null>(null);
+  /** Latest poll/timer handle; one poll at a time, cancelled on leave/unmount. */
+  const backupPollRef = useRef<{
+    cancelled: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+    token: number;
+  } | null>(null);
+  const backupPollSeqRef = useRef(0);
+  /** `{latest, count}` before the request so a new archive proves completion. */
+  const backupBaselineRef = useRef<{latest: string | null; count: number} | null>(null);
+  /** True while an owner is actually looking at the Backup view. */
+  const backupViewActiveRef = useRef(false);
+
   // App passwords.
   const [appLabel, setAppLabel] = useState('Apple Mail');
   const [appProtocols, setAppProtocols] = useState({imap: true, smtp: true});
@@ -840,6 +977,154 @@ export function SettingsScreen({
     void load();
   }, [load]);
 
+  // -------------------------------------------------------------------------
+  // Settings → Backup: status loading + on-demand polling (owner-only)
+  // -------------------------------------------------------------------------
+
+  /** Cancels an in-flight poll and clears its baseline. Safe after unmount. */
+  const stopBackupPolling = useCallback(() => {
+    const current = backupPollRef.current;
+    backupPollRef.current = null;
+    backupPollSeqRef.current += 1;
+    backupBaselineRef.current = null;
+    if (current) {
+      current.cancelled = true;
+      if (current.timer !== null) clearTimeout(current.timer);
+    }
+    setBackupPolling(false);
+  }, []);
+
+  /**
+   * Polls `GET /api/admin/backup/status` every ~3 s until the host reports the
+   * request done/error, a new archive appears, or ~75 s pass. The host trigger
+   * runs from cron every minute; the app only waits on `status.json` and never
+   * writes it. `baseline` is the archive state before the request, so a new
+   * archive proves completion even if `request.json` and `status.json` race.
+   */
+  const startBackupPolling = useCallback((baseline: {latest: string | null; count: number}) => {
+    const previous = backupPollRef.current;
+    if (previous) {
+      previous.cancelled = true;
+      if (previous.timer !== null) clearTimeout(previous.timer);
+    }
+    const token = backupPollSeqRef.current + 1;
+    backupPollSeqRef.current = token;
+    backupBaselineRef.current = baseline;
+    const state: {cancelled: boolean; timer: ReturnType<typeof setTimeout> | null; token: number} = {
+      cancelled: false,
+      timer: null,
+      token,
+    };
+    backupPollRef.current = state;
+    setBackupPolling(true);
+    const startedAt = Date.now();
+    const isCurrent = (): boolean => !state.cancelled && backupPollSeqRef.current === token;
+
+    const finish = (notice: Notice | null): void => {
+      if (!isCurrent()) return;
+      state.cancelled = true;
+      if (state.timer !== null) clearTimeout(state.timer);
+      backupPollRef.current = null;
+      backupPollSeqRef.current += 1;
+      backupBaselineRef.current = null;
+      setBackupPolling(false);
+      if (notice) setBackupNotice(notice);
+    };
+
+    const tick = async (): Promise<void> => {
+      if (!isCurrent()) return;
+      const result = await getBackupStatus();
+      if (!isCurrent()) return;
+      if (!result.ok) {
+        finish({
+          tone: 'error',
+          text: `Could not refresh the backup status: ${result.message}`,
+        });
+        return;
+      }
+      const data = result.data;
+      setBackupStatus(data);
+      setBackupLoadError(null);
+      const request = data.request;
+      const latestName = data.latest?.name ?? null;
+      const newArchive = latestName !== baseline.latest || data.count > baseline.count;
+      if (request.state === 'done') {
+        const file = request.file ?? latestName;
+        const archive =
+          data.archives.find(item => item.name === file) ?? (newArchive ? data.latest : null);
+        finish({
+          tone: 'ok',
+          text: file
+            ? `Backup completed: ${file}${
+                archive ? ` (${fmtBytes(archive.size)})` : ''
+              }. It is listed under Archives below.`
+            : 'Backup completed. The new archive is listed under Archives below.',
+        });
+        return;
+      }
+      if (request.state === 'error') {
+        finish({
+          tone: 'error',
+          text: `Backup failed: ${request.error ?? 'the host trigger reported an error.'}`,
+        });
+        return;
+      }
+      if (newArchive) {
+        finish({
+          tone: 'ok',
+          text: latestName
+            ? `Backup completed: ${latestName}. It is listed under Archives below.`
+            : 'Backup completed. The new archive is listed under Archives below.',
+        });
+        return;
+      }
+      if (Date.now() - startedAt >= BACKUP_POLL_TIMEOUT_MS) {
+        finish({
+          tone: 'warn',
+          text: 'The backup is still running on the host (the trigger runs every minute). Refresh in a moment to see the result.',
+        });
+        return;
+      }
+      state.timer = setTimeout(() => void tick(), BACKUP_POLL_INTERVAL_MS);
+    };
+
+    state.timer = setTimeout(() => void tick(), BACKUP_POLL_INTERVAL_MS);
+  }, []);
+
+  /** Loads the owner-only backup snapshot; `autoPoll` resumes waiting on a pending/running request. */
+  const loadBackupStatus = useCallback(
+    async (options?: {autoPoll?: boolean}): Promise<void> => {
+      setBackupLoading(true);
+      try {
+        const result = await getBackupStatus();
+        // The user may have left the view while the request was in flight:
+        // never start (or keep) polling for a view that is no longer open.
+        if (!backupViewActiveRef.current) return;
+        if (!result.ok) {
+          setBackupLoadError(result.message);
+          return;
+        }
+        setBackupLoadError(null);
+        setBackupStatus(result.data);
+        const request = result.data.request;
+        if (
+          options?.autoPoll &&
+          (request.state === 'pending' || request.state === 'running') &&
+          backupPollRef.current === null
+        ) {
+          const baseline = backupBaselineRef.current ?? {
+            latest: result.data.latest?.name ?? null,
+            count: result.data.count,
+          };
+          startBackupPolling(baseline);
+        }
+      } finally {
+        setBackupLoading(false);
+      }
+    },
+    [startBackupPolling],
+  );
+
   // Keep the active view in sync with the URL: popstate covers browser
   // Back/Forward (and programmatic popstate from the shell router); hashchange
   // covers legacy `#appearance` / `#sender-identity` links. Alias or unknown
@@ -924,6 +1209,11 @@ export function SettingsScreen({
   // true for every member). Keep the two gates in sync: a member must not be
   // offered shortcuts that /admin would refuse. The server stays the boundary.
   const isAdmin = me?.role === 'owner' || me?.role === 'admin';
+  // Settings → Backup is owner-only (the server enforces backup.manage): the
+  // nav chip and the Profile card are hidden for admin/member/viewer and a
+  // deep link renders an in-app notice instead of the controls.
+  const isOwner = me?.role === 'owner';
+  const visibleViews = SETTINGS_VIEWS.filter(view => !view.ownerOnly || isOwner);
   const initials = (me?.email ?? '··').trim().slice(0, 2).toUpperCase() || '··';
   // The account the identity section (and outgoing mail) applies to: the acting
   // account, which is the session's own unless an owner/admin switched.
@@ -937,6 +1227,85 @@ export function SettingsScreen({
       : avatarDraft !== null
         ? avatarDraft.previewUrl
         : profileAvatarUrl;
+
+  // -------------------------------------------------------------------------
+  // Settings → Backup: load when an owner opens the view, poll while queued
+  // -------------------------------------------------------------------------
+
+  const backupInFlight =
+    backupRequesting ||
+    backupPolling ||
+    backupStatus?.request.state === 'pending' ||
+    backupStatus?.request.state === 'running';
+
+  // Only the owner ever calls the backup API; non-owners get the notice.
+  useEffect(() => {
+    if (!isOwner || activeView !== 'backup') return;
+    void loadBackupStatus({autoPoll: true});
+  }, [isOwner, activeView, loadBackupStatus]);
+
+  // Stop polling when leaving the Backup view (or losing owner role) and clear
+  // Backup-only notices; returning reloads the status and resumes polling when
+  // a request is still pending/running.
+  useEffect(() => {
+    const active = isOwner && activeView === 'backup';
+    backupViewActiveRef.current = active;
+    if (active) return;
+    stopBackupPolling();
+    setBackupNotice(null);
+  }, [isOwner, activeView, stopBackupPolling]);
+
+  // Unmount (leaving Settings entirely): never keep a poll timer alive.
+  useEffect(() => stopBackupPolling, [stopBackupPolling]);
+
+  /**
+   * Queue an on-demand backup (`POST /api/admin/backup/run`, 202) and poll for
+   * the host trigger's result. The button is disabled while a request is
+   * pending/running; the archive list refreshes when it completes.
+   */
+  async function requestBackupNow(): Promise<void> {
+    if (backupInFlight) return;
+    const baseline = {
+      latest: backupStatus?.latest?.name ?? null,
+      count: backupStatus?.count ?? 0,
+    };
+    setBackupRequesting(true);
+    setBackupNotice(null);
+    const result = await runBackupNow();
+    setBackupRequesting(false);
+    // If the view was left while the POST was in flight, the request is
+    // already queued; returning to Backup reloads the status and resumes polling.
+    if (!backupViewActiveRef.current) return;
+    if (!result.ok) {
+      setBackupNotice({tone: 'error', text: result.message});
+      // 409/429 means the host is already working on (or just finished) a
+      // request: re-read the real state and resume polling if it is in flight.
+      if (result.status === 409 || result.status === 429) {
+        void loadBackupStatus({autoPoll: true});
+      }
+      return;
+    }
+    // Show the queued request immediately, then poll until the host reports
+    // done/error or the new archive appears.
+    setBackupStatus(current =>
+      current
+        ? {
+            ...current,
+            request: {
+              state: 'pending',
+              id: result.data.id,
+              at: new Date().toISOString(),
+            },
+          }
+        : current,
+    );
+    setBackupNotice({
+      tone: 'ok',
+      text: 'Backup requested — it starts within a minute. Keep this page open or refresh to see the result.',
+    });
+    backupBaselineRef.current = baseline;
+    startBackupPolling(baseline);
+  }
 
   // -------------------------------------------------------------------------
   // Appearance (per-mailbox theme + optional background image)
@@ -1703,10 +2072,11 @@ export function SettingsScreen({
     const navKeys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
     if (!navKeys.includes(event.key)) return;
     event.preventDefault();
-    const count = SETTINGS_VIEWS.length;
+    // Keyboard nav cycles the tabs a role can see (Backup is owner-only).
+    const count = visibleViews.length;
     const currentIndex = Math.max(
       0,
-      SETTINGS_VIEWS.findIndex(view => view.id === currentId),
+      visibleViews.findIndex(view => view.id === currentId),
     );
     let nextIndex = currentIndex;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
@@ -1718,7 +2088,7 @@ export function SettingsScreen({
     } else if (event.key === 'End') {
       nextIndex = count - 1;
     }
-    const next = SETTINGS_VIEWS[nextIndex];
+    const next = visibleViews[nextIndex];
     if (!next) return;
     openView(next.id);
     window.requestAnimationFrame(() => {
@@ -1805,6 +2175,18 @@ export function SettingsScreen({
     },
   ];
 
+  const backupRequestState = backupStatus?.request.state ?? 'idle';
+  const backupRequestView =
+    backupStatus && backupRequestState !== 'idle' ? backupRequestInfo(backupStatus.request) : null;
+  const backupRequestBadge: {className: string; label: string; style?: CSSProperties} =
+    backupRequestState === 'done'
+      ? {className: 'badge ok', label: 'done'}
+      : backupRequestState === 'error'
+        ? {className: 'badge warn', label: 'error', style: noticeBadgeStyle('error')}
+        : backupRequestState === 'running'
+          ? {className: 'badge warn', label: 'running'}
+          : {className: 'badge info', label: 'queued'};
+
   return (
     <div
       className="admin settings-screen"
@@ -1818,7 +2200,12 @@ export function SettingsScreen({
           className="btn secondary sm"
           type="button"
           data-settings-refresh
-          onClick={() => void load()}>
+          onClick={() => {
+            void load();
+            // Header Refresh also re-reads the owner-only backup snapshot and
+            // resumes polling if an on-demand request is still in flight.
+            if (isOwner && activeView === 'backup') void loadBackupStatus({autoPoll: true});
+          }}>
           <RotateCw size={14} strokeWidth={1.7} aria-hidden />
           Refresh
         </button>
@@ -1845,7 +2232,7 @@ export function SettingsScreen({
           role="tablist"
           aria-label="Settings views"
           data-settings-tabs>
-          {SETTINGS_VIEWS.map(view => {
+          {visibleViews.map(view => {
             const Icon = view.icon;
             const active = view.id === activeView;
             return (
@@ -1883,7 +2270,14 @@ export function SettingsScreen({
           className="settings-panel"
           id={`settings-panel-${activeView}`}
           role="tabpanel"
-          aria-labelledby={`settings-tab-${activeView}`}
+          aria-labelledby={
+            visibleViews.some(view => view.id === activeView)
+              ? `settings-tab-${activeView}`
+              : undefined
+          }
+          aria-label={
+            visibleViews.some(view => view.id === activeView) ? undefined : activeViewDef.title
+          }
           data-settings-panel={activeView}>
         {activeView === 'profile' ? (
         <section
@@ -2054,6 +2448,32 @@ export function SettingsScreen({
                 className="settings-linkcard-arrow"
               />
             </a>
+            {isOwner ? (
+              <a
+                className="settings-linkcard"
+                data-settings-link="backup"
+                href={settingsViewHref('backup')}
+                onClick={event => onViewLinkClick(event, 'backup')}>
+                <span className="settings-linkcard-icon" aria-hidden="true">
+                  <HardDriveDownload size={16} strokeWidth={1.7} />
+                </span>
+                <span className="settings-linkcard-body">
+                  <span className="settings-linkcard-title">
+                    Backup
+                    <span className="badge info">owner</span>
+                  </span>
+                  <span className="settings-linkcard-desc">
+                    Automatic encrypted host backups, archives and NDJSON export.
+                  </span>
+                </span>
+                <ChevronRight
+                  size={15}
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                  className="settings-linkcard-arrow"
+                />
+              </a>
+            ) : null}
           </div>
           <div className="settings-more" data-settings-more>
             <span className="settings-more-label">More</span>
@@ -3521,6 +3941,387 @@ export function SettingsScreen({
             .
           </div>
         </section>
+        ) : null}
+
+        {/* ------------------------------------------------------------- */}
+        {/* Backup (owner-only): host archives, on-demand run + export     */}
+        {/* ------------------------------------------------------------- */}
+        {activeView === 'backup' ? (
+          me === null ? (
+            <section
+              id="backup"
+              data-section="backup"
+              data-backup-view
+              className="settings-view"
+              style={SECTION}>
+              <SectionHead
+                title="Backup"
+                note="Automatic encrypted host backups, archives and export."
+              />
+              <div className="settings-inline-hint" data-backup-loading>
+                {loadError ? `Could not verify your role: ${loadError}` : 'Loading backup status…'}
+              </div>
+            </section>
+          ) : !isOwner ? (
+            <section
+              id="backup"
+              data-section="backup"
+              data-backup-view
+              data-backup-forbidden
+              className="settings-view"
+              style={SECTION}>
+              <SectionHead title="Backup" note="Owner-only controls." />
+              <div className="settings-backup-forbidden" data-backup-owner-only>
+                <span className="badge warn">owner only</span>{' '}
+                <b style={{color: 'var(--ink)'}}>
+                  Only the installation owner can view or manage backups.
+                </b>{' '}
+                A full-install backup or export contains every account, session and credential, so
+                it is reserved for the owner role (your role is <b>{me.role}</b>). Ask an owner if
+                you need an export.
+              </div>
+            </section>
+          ) : (
+            <section
+              id="backup"
+              data-section="backup"
+              data-backup-view
+              data-backup-available={
+                backupStatus ? (backupStatus.available ? 'true' : 'false') : undefined
+              }
+              data-backup-runtime={backupStatus?.runtime}
+              data-backup-trigger-available={
+                backupStatus ? (backupStatus.triggerAvailable ? 'true' : 'false') : undefined
+              }
+              className="settings-view"
+              style={SECTION}>
+              <SectionHead
+                title="Backup"
+                note="Automatic encrypted host backups, archives and export."
+              />
+              <div style={{...NOTE, marginTop: 8, lineHeight: 1.5}}>
+                DinoMail runs an encrypted backup on the host every{' '}
+                <b style={{color: 'var(--ink2)'}}>{backupStatus?.schedule ?? 'day'}</b>. The app
+                lists those archives, lets you download them, and can ask the host to take one now.
+                The encryption key never leaves the host.
+              </div>
+
+              {backupLoadError ? (
+                <div className="settings-inline-hint" data-backup-load-error role="alert">
+                  Could not load the backup status: {backupLoadError}{' '}
+                  <button
+                    className="btn secondary sm"
+                    type="button"
+                    data-backup-retry
+                    disabled={backupLoading}
+                    onClick={() => void loadBackupStatus({autoPoll: true})}>
+                    Retry
+                  </button>
+                </div>
+              ) : null}
+
+              {backupStatus && backupStatus.warnings.length > 0 ? (
+                <div className="settings-backup-warnings" data-backup-warnings>
+                  {backupStatus.warnings.map(warning => (
+                    <div key={warning} className="settings-backup-warning" data-backup-warning>
+                      <span className="badge warn">attention</span>
+                      <span>{warning}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {backupNotice ? (
+                <div
+                  className="settings-inline-hint"
+                  data-backup-notice
+                  data-tone={backupNotice.tone}
+                  role={backupNotice.tone === 'error' ? 'alert' : 'status'}>
+                  <span
+                    className={noticeBadge(backupNotice.tone).className}
+                    style={noticeBadgeStyle(backupNotice.tone)}>
+                    {noticeBadge(backupNotice.tone).label}
+                  </span>{' '}
+                  <span style={{color: 'var(--ink2)'}}>{backupNotice.text}</span>
+                </div>
+              ) : null}
+
+              {!backupStatus ? (
+                <div className="settings-inline-hint" data-backup-loading>
+                  {backupLoading ? 'Loading backup status…' : 'No backup status loaded yet.'}
+                </div>
+              ) : (
+                <>
+                  {/* ---- Automatic encrypted backups -------------------- */}
+                  <div className="settings-backup-card" data-backup-auto>
+                    <div className="settings-backup-card-head">
+                      <h3>Automatic encrypted backups</h3>
+                      <span
+                        className={`badge ${backupStatus.available ? 'ok' : 'warn'}`}
+                        data-backup-state>
+                        {backupStatus.available ? 'available' : 'unavailable'}
+                      </span>
+                      <div style={{flex: 1}} />
+                      <button
+                        className="btn secondary sm"
+                        type="button"
+                        data-backup-refresh
+                        disabled={backupLoading}
+                        onClick={() => void loadBackupStatus({autoPoll: true})}>
+                        <RotateCw size={13} strokeWidth={1.7} aria-hidden />
+                        {backupLoading ? 'Refreshing…' : 'Refresh'}
+                      </button>
+                    </div>
+
+                    {backupStatus.available ? (
+                      <>
+                        <FlatRow
+                          label="Schedule"
+                          value={`${backupStatus.schedule}${
+                            backupStatus.keep > 0 ? ` · keep ${backupStatus.keep} archives` : ''
+                          }`}
+                        />
+                        <FlatRow
+                          label="Latest backup"
+                          value={backupLatestSummary(backupStatus.latest)}
+                        />
+                        <FlatRow label="Archives" value={backupArchiveSummary(backupStatus)} />
+                        {backupStatus.dir ? (
+                          <FlatRow label="Backup directory" value={backupStatus.dir} mono />
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="settings-backup-empty" data-backup-empty="unavailable">
+                        <span className="settings-backup-empty-icon" aria-hidden="true">
+                          <HardDriveDownload size={20} strokeWidth={1.6} />
+                        </span>
+                        <div>
+                          <b>
+                            {backupStatus.runtime === 'workers'
+                              ? 'Automatic host backups are not available on Cloudflare Workers.'
+                              : 'Automatic host backups are not available: the backup directory is not mounted or not readable.'}
+                          </b>
+                          <p>
+                            {backupStatus.runtime === 'workers'
+                              ? 'This deployment has no mounted host backup directory. Use the portable NDJSON export below to take a full-install copy off the server.'
+                              : `No encrypted archives can be listed from ${
+                                  backupStatus.dir ?? 'BACKUP_DIR'
+                                }. Check the BACKUP_DIR mount in the container; the portable NDJSON export below still works.`}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    {backupStatus.runtime === 'node' ? (
+                      <>
+                        {!backupStatus.available ? (
+                          <FlatRow label="Schedule" value={backupStatus.schedule} />
+                        ) : null}
+                        <FlatRow label="Encryption key" value={backupStatus.keyPath} mono />
+                        <div className="settings-backup-escrow" data-backup-escrow>
+                          <span className="badge warn">escrow</span>{' '}
+                          Keep the key at <code style={MONO}>{backupStatus.keyPath}</code> offline
+                          (password manager or printed escrow) and keep encrypted archives offsite.
+                          The key is <b>not</b> stored in the archive and cannot be recovered from
+                          it — without the key, a <code>.tar.gz.enc</code> file cannot be restored.
+                          The app only displays the path; it never reads or exposes the key.
+                        </div>
+                      </>
+                    ) : null}
+
+                    <div className="settings-actions-row">
+                      {backupStatus.triggerAvailable ? (
+                        <button
+                          className="btn primary sm"
+                          type="button"
+                          id="mm-backup-run"
+                          data-backup-run
+                          disabled={backupInFlight}
+                          onClick={() => void requestBackupNow()}>
+                          <HardDriveDownload size={14} strokeWidth={1.7} aria-hidden />
+                          {backupInFlight ? 'Backup in progress…' : 'Create backup now'}
+                        </button>
+                      ) : (
+                        <span className="badge warn" data-backup-trigger-unavailable>
+                          on-demand unavailable
+                        </span>
+                      )}
+                      <span style={NOTE}>
+                        {backupStatus.triggerAvailable
+                          ? 'Queues the host backup script; it starts within a minute. The page polls for the result.'
+                          : 'On-demand backups need the writable trigger control directory (BACKUP_CONTROL_DIR). It is not mounted or not writable on this server.'}
+                      </span>
+                    </div>
+
+                    {backupRequestView ? (
+                      <div
+                        className="settings-inline-hint settings-backup-request"
+                        data-backup-request
+                        data-backup-request-state={backupRequestState}
+                        data-tone={backupRequestView.tone}
+                        role={backupRequestView.tone === 'error' ? 'alert' : 'status'}>
+                        <span
+                          className={backupRequestBadge.className}
+                          style={backupRequestBadge.style}>
+                          {backupRequestBadge.label}
+                        </span>{' '}
+                        <span style={{color: 'var(--ink2)'}}>{backupRequestView.text}</span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* ---- Archives --------------------------------------- */}
+                  <div className="settings-backup-card" data-backup-archives-card>
+                    <div className="settings-backup-card-head">
+                      <h3>Archives</h3>
+                      <span className="count">{backupStatus.count}</span>
+                      <div style={{flex: 1}} />
+                      <span style={NOTE}>Encrypted host snapshots, newest first</span>
+                    </div>
+                    {backupStatus.available && backupStatus.archives.length > 0 ? (
+                      <>
+                        <div
+                          className="mtable settings-table"
+                          data-backup-archives
+                          style={{marginTop: 12}}>
+                          <div
+                            className="mhead"
+                            style={{gridTemplateColumns: 'minmax(0, 2.2fr) 1.1fr .7fr 96px'}}>
+                            <span>Archive</span>
+                            <span>Created</span>
+                            <span>Size</span>
+                            <span />
+                          </div>
+                          {backupStatus.archives.map(archive => (
+                            <div
+                              key={archive.name}
+                              className="mrow2 settings-data-row"
+                              data-backup-archive={archive.name}
+                              style={{
+                                gridTemplateColumns: 'minmax(0, 2.2fr) 1.1fr .7fr 96px',
+                                cursor: 'default',
+                              }}>
+                              <span
+                                className="nm2 settings-cell-label settings-backup-archive-name"
+                                data-backup-archive-name
+                                title={archive.name}>
+                                {archive.name}
+                              </span>
+                              <span
+                                className="settings-cell-meta"
+                                data-label="Created"
+                                style={{fontSize: 11.5, color: 'var(--ink3)'}}>
+                                {fmtArchiveDateTime(archive.createdAt)} · {fmtAge(archive.ageSeconds)}
+                              </span>
+                              <span
+                                className="settings-cell-meta"
+                                data-label="Size"
+                                data-backup-archive-size={archive.size}
+                                style={{fontSize: 11.5, color: 'var(--ink3)'}}>
+                                {fmtBytes(archive.size)}
+                              </span>
+                              <a
+                                className="btn secondary sm settings-cell-action settings-backup-download"
+                                data-backup-download={archive.name}
+                                href={backupArchiveUrl(archive.name)}
+                                download={archive.name}
+                                aria-label={`Download ${archive.name}`}>
+                                <Download size={13} strokeWidth={1.7} aria-hidden />
+                                Download
+                              </a>
+                            </div>
+                          ))}
+                        </div>
+                        {backupStatus.count > backupStatus.archives.length ? (
+                          <div className="settings-inline-hint" data-backup-archives-note>
+                            Showing the newest {backupStatus.archives.length} of {backupStatus.count}{' '}
+                            archives ({fmtBytes(backupStatus.totalBytes)} total). The host keeps the
+                            newest {backupStatus.keep} and rotates older ones.
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div
+                        className="settings-backup-empty"
+                        data-backup-empty="archives"
+                        style={{marginTop: 12}}>
+                        <span className="settings-backup-empty-icon" aria-hidden="true">
+                          <HardDriveDownload size={20} strokeWidth={1.6} />
+                        </span>
+                        <div>
+                          <b>
+                            {backupStatus.available
+                              ? 'No encrypted archives yet.'
+                              : 'Archives are not available on this deployment.'}
+                          </b>
+                          <p>
+                            {backupStatus.available
+                              ? `Automatic backups run ${
+                                  backupStatus.schedule
+                                } and are kept in ${backupStatus.dir ?? 'BACKUP_DIR'}.${
+                                  backupStatus.triggerAvailable
+                                    ? ' Use “Create backup now” to request one immediately.'
+                                    : ''
+                                }`
+                              : 'The host backup directory is not mounted here; use the portable NDJSON export below.'}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ---- Portable export (NDJSON) ----------------------- */}
+                  <div className="settings-backup-card" data-backup-export-card>
+                    <div className="settings-backup-card-head">
+                      <h3>Portable export (NDJSON)</h3>
+                      <div style={{flex: 1}} />
+                      <span style={NOTE}>Works on Node and Workers</span>
+                    </div>
+                    <div className="settings-inline-hint" style={{maxWidth: 'none', marginTop: 10}}>
+                      A full-install export of every table and attachment as newline-delimited JSON
+                      (gzipped when the browser accepts it). It includes accounts, sessions and
+                      credentials, so it is owner-only; it is streamed on demand and nothing is
+                      stored on the server. This is the backup path that also works on Cloudflare
+                      Workers.
+                    </div>
+                    <div className="settings-actions-row">
+                      <a
+                        className="btn secondary sm"
+                        href={BACKUP_EXPORT_URL}
+                        data-backup-export
+                        download>
+                        <Download size={14} strokeWidth={1.7} aria-hidden />
+                        Download NDJSON export
+                      </a>
+                      <span style={NOTE}>
+                        Restore/import: <code style={MONO}>POST /api/admin/restore</code> or{' '}
+                        <code style={MONO}>node scripts/restore.mjs</code>.
+                      </span>
+                    </div>
+                    <div className="settings-inline-hint" data-backup-restore-hint>
+                      <b>How restore works:</b> restoring is an operator action, so there is no
+                      destructive restore button here. On the host, decrypt an encrypted{' '}
+                      <code style={MONO}>.tar.gz.enc</code> archive with the escrowed key and run{' '}
+                      <code style={MONO}>node scripts/restore.mjs --file &lt;archive&gt; --yes</code>
+                      ; for an NDJSON export use{' '}
+                      <code style={MONO}>
+                        POST /api/admin/restore?mode=merge|replace&amp;dryRun=1
+                      </code>{' '}
+                      or the same script. Details:{' '}
+                      <a
+                        data-backup-docs
+                        href="https://github.com/AdrianTuci1/dino-mail/blob/main/docs/storage.md"
+                        target="_blank"
+                        rel="noreferrer">
+                        docs/storage.md
+                      </a>
+                      .
+                    </div>
+                  </div>
+                </>
+              )}
+            </section>
+          )
         ) : null}
         </div>
       </div>

@@ -118,6 +118,17 @@ Application (see commits around 2026-12-16):
 - `GET /api/admin/mailboxes` and `POST /api/send/test` require admin; `viewer`
   cannot mint agent tokens or app passwords; 500 responses return generic
   messages instead of raw `error.message`.
+- **Backup visibility** is owner-only (`backup.manage`):
+  `GET /api/admin/backup/status`, `GET /api/admin/backup/archives/:name` and
+  `POST /api/admin/backup/run` (Settings → Backup). Only regular files matching
+  `(morrow|dino-mail)-backup-<UTC>.tar.gz.enc` in the read-only `BACKUP_DIR`
+  mount are listed/served (traversal, symlinks and junk names → 404); downloads
+  stream as `application/octet-stream` attachment with `private, no-store` +
+  `nosniff`. The app never reads the encryption key — only its path is shown
+  with an escrow warning. On-demand runs are JSON/CSRF-protected, rate-limited
+  (30 s per owner → 429 + `Retry-After`), refuse to overwrite a queued request
+  (409), and are written to the host control dir; a root cron trigger runs
+  `morrow-backup.sh` and records status. Non-owners get 403 and no nav item.
 
 ## Open risks / recommended next steps
 

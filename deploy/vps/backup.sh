@@ -6,6 +6,8 @@
 # /var/backups/dino-mail. Restore: see deploy/vps/README (or deploy/controlpanel/README.md).
 set -euo pipefail
 umask 077
+exec 9>/var/lock/dino-mail-backup.lock
+flock -w 120 9 || { echo "ERROR: another backup is running" >&2; exit 1; }
 . /etc/dino-mail/install.conf
 BACKUP_DIR=${BACKUP_DIR:-/var/backups/dino-mail}
 KEY_FILE=${BACKUP_KEY_FILE:-/etc/dino-mail/backup.key}

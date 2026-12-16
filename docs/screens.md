@@ -80,10 +80,10 @@ See [`booking.png`](screens/booking.png) and
 
 ## Settings — `/settings`
 
-PURPOSE: per-account preferences, split into nine focused views instead of one
+PURPOSE: per-account preferences, split into ten focused views instead of one
 long scroll: **Profile** · **Mail** · **Appearance** · **Signature** ·
 **Password** · **Two-factor** · **App passwords** · **Agent tokens** ·
-**Advanced**. Each view
+**Advanced** · **Backup** (owner-only). Each view
 is deep-linkable as `/settings?view=<id>` (default `/settings` = Profile;
 unknown → Profile); the view chips are pinned under the header and become a
 horizontally scrollable row on phones. Back/Forward, reload and direct links
@@ -92,7 +92,7 @@ all work; the left app sidebar, Settings header + Refresh and the `Settings ›
 
 | View (`?view=`) | Purpose |
 | --- | --- |
-| Profile (`profile`, default) | account email/role/mailbox summary (read-only), "Jump to" cards (Mail layout, Appearance, Sender identity, **Change password** highlighted, Two-factor authentication) + More links |
+| Profile (`profile`, default) | account email/role/mailbox summary (read-only), "Jump to" cards (Mail layout, Appearance, Sender identity, **Change password** highlighted, Two-factor authentication, and Backup for the owner) + More links |
 | Mail (`mail`) | per-mailbox mail layout: **Gmail style — single column** (default; full-width list, a message opens full-width with Back) vs **Split — list + reading pane**; Save → `GET/PUT /api/settings/mail` |
 | Appearance (`appearance`) | theme cards (Light, Dark, Sand, Ocean, Midnight), optional per-account background image (PNG/JPEG/WebP ≤ 2 MiB), background opacity slider, Save; live preview is scoped to the view (leaving reverts unsaved drafts); saved per mailbox and following the topbar account switch — see [`appearance.md`](appearance.md) |
 | Signature (`signature`) | Sender identity & signature: From display name, signature/footer text, profile image (topbar avatar + HTML signature logo) |
@@ -101,6 +101,7 @@ all work; the left app sidebar, Settings header + Refresh and the `Settings ›
 | App passwords (`app-passwords`) | Apple Mail / IMAP + SMTP credentials: create, one-time secret, list, revoke |
 | Agent tokens (`agent-tokens`) | Agent access: bearer tokens for MCP servers / HTTP agents with scopes, create/revoke + audit rows |
 | Advanced (`advanced`) | read-only Delivery & booking summary (provider, from, booking slug/timezone) + Manage shortcuts to Admin/Domains/Accounts (owner/admin only), Calendar, Booking |
+| Backup (`backup`, **owner only**; aliases `backups`, `export`, `restore`, `archives`) | encrypted host daily backups: schedule/retention, latest archive + age/size, archive table with streaming **Download** links, **Create backup now** (host trigger; polls pending → running → done/error), encryption key path + escrow warning, portable NDJSON export, restore hint. Hidden from admin/member/viewer; a deep link shows an owner-only notice. Unavailable state on Workers / missing mounts, still offering the NDJSON export. |
 
 Screenshots: [`settings.png`](screens/settings.png) (Profile),
 [`settings-mail.png`](screens/settings-mail.png) (Mail layout),
@@ -109,6 +110,8 @@ Screenshots: [`settings.png`](screens/settings.png) (Profile),
 [`settings-password.png`](screens/settings-password.png) (Password),
 [`settings-two-factor.png`](screens/settings-two-factor.png) (Two-factor setup
 panel with QR + recovery codes),
+[`settings-backup.png`](screens/settings-backup.png) (Backup: schedule/latest,
+escrow key path, completed on-demand run, archive table + Download),
 [`settings-identity.png`](screens/settings-identity.png) (Signature + topbar
 avatar), [`settings-mobile.png`](screens/settings-mobile.png) (Profile at
 390×844). Dark/extra themes are shown on Mail/Calendar/Admin
@@ -205,3 +208,18 @@ Enter submit, wrong code with attempts left, valid TOTP, recovery code, Back,
 challenge not persisted), Admin → Accounts 2FA badge + Reset 2FA + notice +
 session revocation + post-reset password-only login, with zero CSP violations
 or page errors; it writes `settings-two-factor.png` and `login-two-factor.png`.
+
+`app/scripts/backup-ui-smoke.mjs` (headless Chrome, disposable server) covers
+Settings → Backup end-to-end: the owner's 10th tab + Profile Backup card, the
+Backup view's schedule/latest/archives/key path + escrow/export/restore hint,
+**Create backup now** against a host-trigger simulator (`request.json` →
+running → new archive + `status.json` done, polling pending → running → done,
+success notice, button re-enable, no reload), in-view Refresh, reload, the
+`backups`/`export`/`restore` aliases, the unavailable-mount empty state (export
+kept, no run button), 768×900 + 390×844 overflow, and a member with no Backup
+tab and an owner-only notice on deep link; it writes
+[`settings-backup.png`](screens/settings-backup.png). The matching API smoke
+(`app/scripts/backup-view-smoke.mjs`) covers archive listing rules, exact
+download bytes/headers, traversal 404s, 401/403, the atomic request protocol,
+429/409, warnings, unavailable mounts and the Workers-runtime branch; see
+[`storage.md`](storage.md#settings--backup-encrypted-host-archives-owner-ui).

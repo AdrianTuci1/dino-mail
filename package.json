@@ -1,6 +1,6 @@
 {
   "name": "dino-mail",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "license": "MIT",
   "description": "DinoMail: self-hosted mail, calendar, booking and admin \u2014 one codebase, deployed to a VPS or to Cloudflare Workers.",

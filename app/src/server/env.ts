@@ -16,6 +16,16 @@ export interface AppEnv {
   APP_URL?: string;
   /** Optional store for app-side state (roles, bookings, audit). Never mail. */
   DATABASE_URL?: string;
+  /** Settings → Backup: directory holding encrypted host archives (Node only). */
+  BACKUP_DIR?: string;
+  /** Settings → Backup: display-only path of the encryption key escrow (never read). */
+  BACKUP_KEY_PATH?: string;
+  /** Settings → Backup: on-demand trigger protocol dir, mounted rw (Node only). */
+  BACKUP_CONTROL_DIR?: string;
+  /** Settings → Backup: human-readable schedule label shown in the UI. */
+  BACKUP_SCHEDULE?: string;
+  /** Settings → Backup: how many archives the host retention keeps (display only). */
+  BACKUP_ARCHIVES_KEEP?: string;
   /** Session cookie signing key. */
   SESSION_SECRET?: string;
   /** Node only: port for @hono/node-server. */

@@ -57,6 +57,19 @@ deploys the Worker, writes `SESSION_SECRET`/`INGEST_SECRET` (and
 plus Email Routing steps. The **Deploy to Cloudflare** button in the README is
 the dashboard equivalent.
 
+## First login
+
+A fresh install has no password: the first visit shows the **Setup** screen
+(`POST /api/setup`) and the first account becomes the owner (email, optional
+name, password ≥ 8 characters). No invite or mail delivery is required for this
+step. After setup `/setup` reports `needsSetup:false` and the same page is the
+normal sign-in form. If 2FA is enabled, login is a challenge followed by a
+TOTP/recovery-code step. Other accounts join via **Admin → Accounts →
+Invite/Reset** one-time links (24 h, single use); there is no anonymous
+forgot-password flow — a signed-in owner/admin issues the reset link. Apple
+Mail/iPhone use an app password from **Settings → App passwords**, not the web
+password.
+
 ## One command (manual)
 
 From the repository root:

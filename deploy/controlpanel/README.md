@@ -252,6 +252,16 @@ On this host we applied:
 
 ## Backups
 
+**In the app:** the owner sees the automatic backups in **Settings → Backup**
+(archives list, latest age, download encrypted archive, portable NDJSON export,
+and **Create backup now**; non-owners get 403 / no nav item). The app mounts
+`/var/backups/morrow` read-only and `/var/lib/morrow-backup-control` at
+`/run/morrow-backup`; `/etc/cron.d/morrow-backup-trigger` runs
+`/usr/local/bin/morrow-backup-trigger.sh` every minute and executes
+`morrow-backup.sh` when the app writes `request.json`, recording
+`status.json` for the UI. Both scripts share `/var/lock/morrow-backup.lock`, so
+on-demand and scheduled runs never overlap.
+
 Daily encrypted backup on the manager:
 
 ```bash

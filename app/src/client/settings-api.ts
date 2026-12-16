@@ -27,6 +27,10 @@
  *   GET    /api/send/status
  *   GET    /api/settings/identity
  *   PUT    /api/settings/identity
+ *   GET    /api/admin/backup/status
+ *   POST   /api/admin/backup/run
+ *   GET    /api/admin/backup/archives/:name            (download, owner-only)
+ *   GET    /api/admin/backup                           (NDJSON export, owner-only)
  *   POST   /api/auth/logout
  */
 
@@ -208,6 +212,92 @@ export function notifyIdentityChanged(): void {
   window.dispatchEvent(new CustomEvent(IDENTITY_CHANGED_EVENT));
 }
 
+// ---------------------------------------------------------------------------
+// Settings → Backup (owner-only). Mirrors server/storage/backup-view-routes.ts.
+// ---------------------------------------------------------------------------
+
+/** One encrypted host archive (`morrow-backup-<UTC>.tar.gz.enc`). */
+export interface BackupArchive {
+  name: string;
+  /** Exact file size in bytes. */
+  size: number;
+  /** ISO timestamp derived from the UTC stamp in the archive name. */
+  createdAt: string;
+  ageSeconds: number;
+}
+
+export type BackupRequestState = 'idle' | 'pending' | 'running' | 'done' | 'error';
+
+/** In-flight / last on-demand request, read from the host trigger's status.json. */
+export interface BackupRequest {
+  state: BackupRequestState;
+  id?: string;
+  /** Archive name (never a path) for a finished request. */
+  file?: string | null;
+  error?: string | null;
+  /** requestedAt (pending), startedAt (running) or finishedAt (done/error). */
+  at?: string | null;
+}
+
+/** GET /api/admin/backup/status: host backups, archives and trigger state. */
+export interface BackupStatus {
+  /** Backup dir exists and is readable (always false on Workers). */
+  available: boolean;
+  runtime: 'node' | 'workers';
+  /** Backup dir path, or null on Workers. */
+  dir: string | null;
+  /** Display-only escrow path of the encryption key (contents are never read). */
+  keyPath: string;
+  schedule: string;
+  /** Host retention count (display only). */
+  keep: number;
+  /** The on-demand trigger control dir exists and is writable. */
+  triggerAvailable: boolean;
+  latest: BackupArchive | null;
+  /** Newest archives (at most 20), newest first. */
+  archives: BackupArchive[];
+  /** Total matching archives on disk (may exceed `archives.length`). */
+  count: number;
+  totalBytes: number;
+  request: BackupRequest;
+  warnings: string[];
+}
+
+/** POST /api/admin/backup/run: 202 Accepted. */
+export interface BackupRunResult {
+  queued: true;
+  id: string;
+  message: string;
+}
+
+/** Download URL for one encrypted host archive (owner-only, same-origin). */
+export function backupArchiveUrl(name: string): string {
+  return `/api/admin/backup/archives/${encodeURIComponent(name)}`;
+}
+
+/** URL of the portable full-install NDJSON export (owner-only, Node and Workers). */
+export const BACKUP_EXPORT_URL = '/api/admin/backup';
+
+/** GET /api/admin/backup/status — owner-only; 403 for admin/member/viewer. */
+export function getBackupStatus(): Promise<ApiResult<BackupStatus>> {
+  return request<BackupStatus>('/api/admin/backup/status');
+}
+
+/**
+ * POST /api/admin/backup/run — queue an on-demand host backup (202).
+ *
+ * The app writes the request file; the host cron starts it within a minute and
+ * reports through status.json, which the Backup view polls via `getBackupStatus`.
+ * 429 carries Retry-After info in the message; 503 means the trigger dir is
+ * not mounted/writable (or this is Workers); 409 means one is already queued.
+ */
+export function runBackupNow(): Promise<ApiResult<BackupRunResult>> {
+  return request<BackupRunResult>('/api/admin/backup/run', {
+    method: 'POST',
+    ...jsonBody({}),
+  });
+}
+
 /** A failed call, with the machine code the server returned (or a fetch fallback). */
 export interface ApiFailure {
   ok: false;
@@ -244,6 +334,10 @@ const FRIENDLY_MESSAGE: Record<string, string> = {
   invalid_signature: 'Signatures can be up to 4000 characters.',
   invalid_avatar: 'Upload a PNG, JPEG or WebP image.',
   avatar_too_large: 'Profile images can be up to 512 KiB.',
+  backup_trigger_unavailable: 'On-demand backups are unavailable on this server.',
+  backup_unavailable: 'Backup archives are unavailable on this server.',
+  backup_already_pending: 'A backup request is already waiting for the host trigger.',
+  rate_limited: 'A backup was requested recently. Try again in a moment.',
 };
 
 function messageFor(status: number, code: string, serverMessage: unknown): string {

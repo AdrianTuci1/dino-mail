@@ -4,7 +4,8 @@
  *
  * Settings is no longer one long scroll: `/settings?view=<id>` opens one focused
  * view (Profile · Mail · Appearance · Signature · Password · Two-factor · App
- * passwords · Agent tokens · Advanced) with a pinned, mobile-scrollable tab strip. This
+ * passwords · Agent tokens · Advanced · Backup [owner-only]) with a pinned,
+ * mobile-scrollable tab strip. This
  * smoke starts a DISPOSABLE server (own ports + own SQLite file, real auth) on
  * the freshly built client (`pnpm build`, served from dist/client) and drives
  * the real React UI in headless Chrome:
@@ -34,7 +35,8 @@
  *     horizontally, tables stack into cards, password form is one column;
  *   - Sign out from Password → Session returns to the login screen;
  *   - a non-admin member signs in through the login form and sees only the
- *     Calendar + Booking page shortcuts in Advanced (admin shortcuts hidden);
+ *     Calendar + Booking page shortcuts in Advanced (admin shortcuts hidden)
+ *     and no owner-only Backup view/tab;
  *   - no uncaught page exceptions.
  *
  * Screenshots written to docs/screens/:
@@ -83,6 +85,8 @@ const NEW_PASSWORD = 'owner-pass-456';
 const CHROME =
   process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SCREENSHOT_DIR = process.env.SCREENSHOT_DIR ?? path.resolve(APP_DIR, '..', 'docs', 'screens');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const BACKUP_CONTROL_DIR = path.join(DATA_DIR, 'control');
 
 const VIEW_IDS = [
   'profile',
@@ -94,6 +98,7 @@ const VIEW_IDS = [
   'app-passwords',
   'agent-tokens',
   'advanced',
+  'backup',
 ];
 const VIEW_LABELS = {
   profile: 'Profile',
@@ -105,6 +110,7 @@ const VIEW_LABELS = {
   'app-passwords': 'App passwords',
   'agent-tokens': 'Agent tokens',
   advanced: 'Advanced',
+  backup: 'Backup',
 };
 const SECTION_IDS = {
   profile: ['profile'],
@@ -116,6 +122,7 @@ const SECTION_IDS = {
   'app-passwords': ['app-passwords'],
   'agent-tokens': ['agent-tokens'],
   advanced: ['advanced'],
+  backup: ['backup'],
 };
 
 const failures = [];
@@ -630,6 +637,14 @@ async function checkDarkReadable(cdp, label, expectations, surfaceSelectors = []
 // ---------------------------------------------------------------------------
 async function main() {
   mkdirSync(DATA_DIR, {recursive: true});
+  // Deterministic backup fixtures for the owner-only Backup view (dark audit,
+  // tablet overflow, and the tab count): a temp archive dir + a fresh archive
+  // plus a writable trigger dir, exactly like the host mounts.
+  mkdirSync(BACKUP_DIR, {recursive: true});
+  mkdirSync(BACKUP_CONTROL_DIR, {recursive: true});
+  const backupStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const backupArchiveName = `morrow-backup-${backupStamp}.tar.gz.enc`;
+  writeFileSync(path.join(BACKUP_DIR, backupArchiveName), Buffer.alloc(4096, 7));
   requireCondition(existsSync(CHROME), `Chrome not found at ${CHROME} (set CHROME_PATH)`);
   requireCondition(
     existsSync(path.join(APP_DIR, 'dist/client/index.html')),
@@ -656,6 +671,11 @@ async function main() {
     'MAIL_FROM_NAME',
     'MAIL_SIGNATURE_TEXT',
     'BOOKING_SLUG',
+    'BACKUP_DIR',
+    'BACKUP_CONTROL_DIR',
+    'BACKUP_KEY_PATH',
+    'BACKUP_SCHEDULE',
+    'BACKUP_ARCHIVES_KEEP',
   ]) {
     delete env[key];
   }
@@ -670,6 +690,11 @@ async function main() {
     SESSION_SECRET,
     APP_URL: appUrl,
     SEND_PROVIDER: 'local',
+    BACKUP_DIR,
+    BACKUP_CONTROL_DIR,
+    BACKUP_KEY_PATH: path.join(DATA_DIR, 'backup.key'),
+    BACKUP_SCHEDULE: 'daily at 03:17 server time',
+    BACKUP_ARCHIVES_KEEP: '14',
   });
 
   const server = spawn(process.execPath, ['--import', 'tsx', 'src/server/node.ts'], {
@@ -827,7 +852,7 @@ async function main() {
     // =========================================================================
     // 1. Default `/settings` = Profile only + tab strip structure
     // =========================================================================
-    console.log('\n[1] default /settings → Profile view only, 9 view tabs, navigation cards');
+    console.log('\n[1] default /settings → Profile view only, 10 view tabs, navigation cards');
     {
       const info = await cdp.evaluate(`(() => {
         const tabs = [...document.querySelectorAll('[data-settings-tab]')];
@@ -853,6 +878,7 @@ async function main() {
           hasAppPasswords: !!document.querySelector('#app-passwords'),
           hasAgentTokens: !!document.querySelector('#agent-tokens'),
           hasAdvanced: !!document.querySelector('#advanced'),
+          hasBackup: !!document.querySelector('#backup'),
           hasMail: !!document.querySelector('#mail'),
           hasThemeCards: document.querySelectorAll('[data-theme-id]').length,
           hasAppearanceSave: !!document.querySelector('#mm-appearance-save'),
@@ -863,7 +889,7 @@ async function main() {
         };
       })()`);
       check(
-        'settings has 9 view tabs in order: Profile, Mail, Appearance, Signature, Password, Two-factor, App passwords, Agent tokens, Advanced',
+        'settings has 10 view tabs in order: Profile, Mail, Appearance, Signature, Password, Two-factor, App passwords, Agent tokens, Advanced, Backup',
         JSON.stringify(info.tabs.map(tab => tab.id)) === JSON.stringify(VIEW_IDS) &&
           JSON.stringify(info.tabs.map(tab => tab.label)) ===
             JSON.stringify(VIEW_IDS.map(id => VIEW_LABELS[id])),
@@ -889,7 +915,7 @@ async function main() {
         JSON.stringify({role: info.panelRole, labelledBy: info.panelLabelledBy}),
       );
       check(
-        'default /settings renders Profile only — Appearance, Signature, Password, Two-factor, App passwords, Agent tokens, Mail and Advanced are NOT in the DOM',
+        'default /settings renders Profile only — Appearance, Signature, Password, Two-factor, App passwords, Agent tokens, Mail, Advanced and Backup are NOT in the DOM',
         info.hasProfile === true &&
           info.hasAppearance === false &&
           info.hasIdentity === false &&
@@ -898,17 +924,18 @@ async function main() {
           info.hasAppPasswords === false &&
           info.hasAgentTokens === false &&
           info.hasAdvanced === false &&
+          info.hasBackup === false &&
           info.hasMail === false &&
           info.hasThemeCards === 0 &&
           info.hasAppearanceSave === false,
         JSON.stringify(info),
       );
       check(
-        'Profile shows the account email, role and the "Jump to" cards (Mail, Appearance, Signature, Change password highlighted) + More links',
+        'Profile shows the account email, role and the "Jump to" cards (Mail, Appearance, Signature, Change password highlighted, Two-factor, Backup) + More links',
         info.profileText.includes(OWNER_EMAIL) &&
           info.profileText.includes('owner') &&
           info.profileText.includes('Jump to') &&
-          ['mail', 'appearance', 'signature', 'password', 'app-passwords', 'agent-tokens', 'advanced'].every(
+          ['mail', 'appearance', 'signature', 'password', 'two-factor', 'backup', 'app-passwords', 'agent-tokens', 'advanced'].every(
             id => info.cards.includes(id),
           ) &&
           info.passwordCardHighlighted === true &&
@@ -2089,6 +2116,18 @@ async function main() {
         ],
         surfaces: ['.settings-nav', '#advanced'],
       },
+      {
+        view: 'backup',
+        label: 'dark Backup',
+        contrast: [
+          {selector: '#backup .settings-backup-card-head h3', min: 7},
+          {selector: '#backup .settings-backup-archive-name', min: 7},
+          {selector: '#backup .settings-cell-meta', min: 4.0},
+          {selector: '#backup .settings-backup-escrow', min: 4.0},
+          {selector: '#backup [data-backup-export]', min: 4.5},
+        ],
+        surfaces: ['.settings-nav', '#backup .settings-backup-card', '#backup .settings-data-row'],
+      },
     ];
     // Rows for the two table views: create one mobile fixture each so the
     // stacked-card checks later (and the dark row contrast checks here) have data.
@@ -2133,6 +2172,13 @@ async function main() {
         await cdp.waitForJs(
           'agent tokens loaded for the dark audit',
           `!!document.querySelector('#agent-tokens .settings-data-row')`,
+          10000,
+        );
+      }
+      if (spec.view === 'backup') {
+        await cdp.waitForJs(
+          'backup archives loaded for the dark audit',
+          `!!document.querySelector('#backup [data-backup-archive]')`,
           10000,
         );
       }
@@ -2208,9 +2254,9 @@ async function main() {
     };
 
     // =========================================================================
-    // 12. Tablet 768x900: no overflow on all 9 views, tabs scroll, stacks
+    // 12. Tablet 768x900: no overflow on all 10 views, tabs scroll, stacks
     // =========================================================================
-    console.log('\n[12] Tablet 768x900: no horizontal overflow on all 9 views, tabs scroll, forms/cards/tables stack');
+    console.log('\n[12] Tablet 768x900: no horizontal overflow on all 10 views, tabs scroll, forms/cards/tables stack');
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 768,
       height: 900,
@@ -2221,6 +2267,13 @@ async function main() {
     for (const view of VIEW_IDS) {
       await clickTab(cdp, view);
       await waitForPanel(cdp, view);
+      if (view === 'backup') {
+        await cdp.waitForJs(
+          'backup archives loaded at tablet width',
+          `!!document.querySelector('#backup [data-backup-archive]')`,
+          10000,
+        );
+      }
       await scrollAdminTop(cdp);
       await sleep(140);
       await overflowReport(`tablet 768px ${view}`);
@@ -2236,8 +2289,8 @@ async function main() {
         };
       })()`);
       check(
-        'tablet 768px: the 9-chip strip is wider than the pane and scrolls horizontally',
-        info.tabCount === 9 &&
+        'tablet 768px: the 10-chip strip is wider than the pane and scrolls horizontally',
+        info.tabCount === 10 &&
           info.overflowX === 'auto' &&
           info.scrollWidth > info.clientWidth + 20,
         JSON.stringify(info),
@@ -2357,8 +2410,8 @@ async function main() {
         };
       })()`);
       check(
-        'mobile: 9 tabs overflow the 390px strip and scroll horizontally (overflow-x auto, strip pinned under the header)',
-        info.tabCount === 9 &&
+        'mobile: 10 tabs overflow the 390px strip and scroll horizontally (overflow-x auto, strip pinned under the header)',
+        info.tabCount === 10 &&
           info.overflowX === 'auto' &&
           info.scrollWidth > info.clientWidth + 30 &&
           info.tabsScrollable === true &&
@@ -2743,8 +2796,9 @@ async function main() {
         };
       })()`);
       check(
-        'a member still sees all 9 views and the Delivery & booking / Manage sections, but only Calendar + Booking page shortcuts with the admin-gating note',
+        'a member sees the 9 non-backup views (Backup tab hidden, owner-only) and the Delivery & booking / Manage sections, but only Calendar + Booking page shortcuts with the admin-gating note',
         info.tabs.length === 9 &&
+          !info.tabs.includes('backup') &&
           info.hasDelivery &&
           info.hasManage &&
           info.gatingNote === true &&

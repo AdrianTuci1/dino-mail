@@ -2,6 +2,36 @@
 
 All notable changes to DinoMail. Dates are UTC.
 
+## [1.1.0] — 2026-12-16
+
+### Added
+
+- **Settings → Backup (owner-only)**: the host's encrypted daily backups are now
+  visible in the app — schedule/retention, latest archive with age and size,
+  archive list with streaming downloads, **Create backup now** with live status
+  polling (host cron trigger, 30 s rate limit, no overwrite of a queued request),
+  key-path + escrow reminder, warnings for missing/stale backups, and the
+  portable NDJSON export (`GET /api/admin/backup`) with a restore hint. Hidden
+  from non-owners (owner-only notice on deep link); reports `available:false` on
+  Workers where the export still works.
+  API: `GET /api/admin/backup/status`, `GET /api/admin/backup/archives/:name`,
+  `POST /api/admin/backup/run` (all `backup.manage`; archive names validated;
+  key contents never read; see `docs/storage.md#settings--backup`).
+- **On-demand backup trigger**: `deploy/controlpanel/backup-trigger.sh` (prod,
+  cron every minute, `/var/lib/morrow-backup-control`) and
+  `deploy/vps/backup-trigger.sh` (installer, `/var/lib/dino-mail-backup-control`);
+  the Swarm/Compose stacks mount the encrypted archive dir read-only and the
+  control dir read-write. Daily and on-demand runs share a `flock` lock.
+- **First-login documentation**: README + `docs/deploy.md` now explain the
+  `/setup` owner flow (first account = owner, no invite/mail needed), 2FA
+  step-up, invite/reset links, lost-password break-glass, and Apple Mail app
+  passwords.
+- Installer/compose wiring for `BACKUP_DIR`, `BACKUP_KEY_PATH`,
+  `BACKUP_SCHEDULE`, `BACKUP_ARCHIVES_KEEP`, the read-only archive mount and the
+  on-demand control dir; `docs/screens/settings-backup.png` + `backup-view-smoke`
+  (51 checks) and `backup-ui-smoke` (30 checks); `settings-views-smoke` now
+  covers 10 owner tabs / 9 member tabs.
+
 ## [1.0.0] — 2026-12-16
 
 First public DinoMail release (the codebase was previously released as Morrow

@@ -73,6 +73,12 @@ services:
       SUBMISSION_TLS_PORT: "465"
       SUBMISSION_TLS_KEY: /letsencrypt/live/mail.staticlabs.ro/privkey.pem
       SUBMISSION_TLS_CERT: /letsencrypt/live/mail.staticlabs.ro/fullchain.pem
+      # Settings -> Backup reads the host's encrypted daily archives (read-only)
+      # and writes on-demand requests to the trigger dir (host cron every minute).
+      BACKUP_DIR: /var/backups/morrow
+      BACKUP_KEY_PATH: /etc/morrow/backup.key
+      BACKUP_SCHEDULE: "daily at 03:17 server time"
+      BACKUP_ARCHIVES_KEEP: "14"
     # Least privilege: the app only needs to bind the low mail ports; drop every
     # other capability. (The process still runs as root because it writes the
     # root-owned data volume and reads the TLS key; a non-root image user is a
@@ -102,6 +108,8 @@ services:
     volumes:
       - morrow-data:/app/data
       - /etc/morrow/letsencrypt:/letsencrypt:ro
+      - /var/backups/morrow:/var/backups/morrow:ro
+      - /var/lib/morrow-backup-control:/run/morrow-backup
     ports:
       - target: 25
         published: 25

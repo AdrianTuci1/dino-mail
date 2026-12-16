@@ -12,6 +12,13 @@
  *   Workers (there is no PEM file to read).
  */
 
+/**
+ * Access-mode bits used by `accessSync`; mirror the POSIX values from
+ * `node:fs.constants` so `Settings → Backup` builds on Workers even though it
+ * never calls the filesystem there.
+ */
+export const constants = {F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1} as const;
+
 /** No-op: the store's directory setup has no meaning in a Worker. */
 export function mkdirSync(_path?: unknown, _options?: unknown): void {}
 
@@ -47,6 +54,18 @@ export function statSync(_path?: unknown): never {
   return fileSystemUnavailable('statSync');
 }
 
+export function lstatSync(_path?: unknown): never {
+  return fileSystemUnavailable('lstatSync');
+}
+
+export function accessSync(_path?: unknown, _mode?: unknown): never {
+  return fileSystemUnavailable('accessSync');
+}
+
+export function renameSync(_oldPath?: unknown, _newPath?: unknown): never {
+  return fileSystemUnavailable('renameSync');
+}
+
 export function readdirSync(_path?: unknown, _options?: unknown): never {
   return fileSystemUnavailable('readdirSync');
 }
@@ -60,6 +79,7 @@ export function createWriteStream(_path?: unknown, _options?: unknown): never {
 }
 
 const fs = {
+  constants,
   mkdirSync,
   existsSync,
   readFileSync,
@@ -67,6 +87,9 @@ const fs = {
   appendFileSync,
   unlinkSync,
   statSync,
+  lstatSync,
+  accessSync,
+  renameSync,
   readdirSync,
   createReadStream,
   createWriteStream,

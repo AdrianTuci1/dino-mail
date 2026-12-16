@@ -13,6 +13,9 @@
 # Restore: see deploy/controlpanel/README.md "Backups".
 set -euo pipefail
 umask 077
+# Serialize daily cron and on-demand trigger backups.
+exec 9>/var/lock/morrow-backup.lock
+flock -w 120 9 || { echo "ERROR: another backup is running" >&2; exit 1; }
 
 BACKUP_DIR=${BACKUP_DIR:-/var/backups/morrow}
 KEY_FILE=${BACKUP_KEY_FILE:-/etc/morrow/backup.key}

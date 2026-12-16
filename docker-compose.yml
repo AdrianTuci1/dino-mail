@@ -15,6 +15,12 @@ services:
       SUBMISSION_PORT: "587"
       IMAP_TLS_MODE: "both"
       SUBMISSION_TLS_MODE: "both"
+      # Settings -> Backup: read-only encrypted archives + on-demand trigger dir
+      # (created by scripts/install.sh; see deploy/vps/backup{,-trigger}.sh).
+      BACKUP_DIR: /var/backups/dino-mail
+      BACKUP_KEY_PATH: /etc/dino-mail/backup.key
+      BACKUP_SCHEDULE: "daily at 03:17 server time"
+      BACKUP_ARCHIVES_KEEP: "14"
     ports:
       - "25:25" # inbound SMTP (MX)
       - "143:143" # IMAP STARTTLS (set IMAP_TLS_MODE=both for this + 993)
@@ -24,6 +30,8 @@ services:
       - "127.0.0.1:3000:3000" # app: loopback only; reach it through Caddy
     volumes:
       - mail-data:/app/data
+      - /var/backups/dino-mail:/var/backups/dino-mail:ro
+      - /var/lib/dino-mail-backup-control:/run/morrow-backup
 
   caddy:
     image: caddy:2
