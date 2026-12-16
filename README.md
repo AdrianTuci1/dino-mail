@@ -94,6 +94,7 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
 [mobile mail](docs/screens/mobile-mail-list.png) · [mobile reader](docs/screens/mobile-mail-reader.png) ·
 [mobile compose](docs/screens/mobile-compose.png) · [resizable compose](docs/screens/compose-resize.png) · [mobile drawer](docs/screens/mobile-drawer.png) ·
 [empty trash](docs/screens/trash-empty-list.png) · [empty trash confirm](docs/screens/trash-empty-confirm.png) ·
+[classic split layout](docs/screens/mail-split.png) ·
 [calendar](docs/screens/calendar.png) · [week view](docs/screens/calendar-week.png) ·
 [day view](docs/screens/calendar-day.png) · [availability picker](docs/screens/calendar-availability.png) ·
 [content templates](docs/screens/calendar-templates.png) · [booking](docs/screens/booking.png) ·

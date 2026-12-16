@@ -38,6 +38,7 @@ Screenshots (in `docs/screens/`):
 | [`mobile-mail-reader.png`](screens/mobile-mail-reader.png) | Mobile content-area reader (topbar kept): **Back** first in the toolbar, wrapped actions, HTML iframe, attachment chip. |
 | [`mobile-drawer.png`](screens/mobile-drawer.png) | Off-canvas sidebar drawer (Compose, folders, categories, workspace, close button, backdrop). |
 | [`compose-resize.png`](screens/compose-resize.png) | Desktop compose/reply window resized from its top-left accent outer curve (bottom-right anchored, fields + footer pinned). |
+| [`mail-split.png`](screens/mail-split.png) | Classic **split** layout (list + reading pane) with two rows selected: row select boxes are vertically centred in their cards, like Gmail rows. |
 | [`trash-empty-list.png`](screens/trash-empty-list.png) | Trash list (Gmail layout): the Empty Trash bar sits under the list header so Trash can be emptied without opening a message. |
 | [`trash-empty-confirm.png`](screens/trash-empty-confirm.png) | In-app Empty Trash confirmation: count + mailbox, irreversibility warning, danger confirm and Cancel. |
 | [`mobile-compose.png`](screens/mobile-compose.png) | Full-window compose with usable To/Cc/Bcc/Subject/body and pinned Send/attachments footer (resize curve hidden). |
@@ -177,6 +178,12 @@ PUT /api/settings/mail        {layout: 'gmail' | 'split'}   (session, acting acc
   auto-opens the newest conversation, row click opens it in the pane, Back is
   not shown. Gmail-only extras (row star, row icons, category chips in rows,
   flat rows) are not rendered.
+- **Selection boxes are vertically centred**: split rows top-align avatar + text
+  (the classic card), so the row checkbox uses `align-self: center` — it sits in
+  the vertical middle of the card (also for 3-line rows and on mobile split),
+  matching the Gmail rows (`align-items: center`). The header select-all stays
+  centred in the 48px list header; the checkbox keeps its slot so hovering /
+  entering selection mode never shifts the row text.
 - On phones/tablets (`≤900px`) split still uses the single-column list and the
   content-area master/detail reader with Back (topbar kept) — both layouts have
   the same mobile navigation.
@@ -517,7 +524,7 @@ the reader/auto-select logic agrees with the styles.
 | --- | --- |
 | `app/scripts/mail-batch-smoke.mjs` | `POST /api/mail/batch`: validation/cap/dupes, permissions (read-only, folder-scoped read/write, ungranted destination, no partial write), cross-account/acting-account isolation, idempotency, mixed folders, CONDSTORE + QRESYNC on flags/moves. |
 | `app/scripts/mail-list-prefs-smoke.mjs` | `GET /api/mail/list` pagination (limit/offset/total/hasMore, tiebreaker, tag/Starred/folder totals, folder-scoped totals, invalid values, list MIME flags) and `GET/PUT /api/settings/mail` (defaults, validation, persistence, per-account/acting-account, read-only 403, folder-scoped write). |
-| `app/scripts/mail-select-mobile-smoke.mjs` | Headless Chrome (1440×900, 390×844 touch @2x, 768×1024): Gmail default layout, Gmail rows/icons/star/reader+Back, Load more + thread merge + footer, full multi-select (Shift ranges on checkbox and row, select-all/indeterminate, all bulk actions, Clear, Esc, category/search/folder resets), split layout (event switch, PUT+reload, pagination, bulk, reader pane), per-account layouts via topbar switcher, **desktop compose resize** (accent outer-curve handle geometry, drag grow/shrink with bottom-right anchored, 380×360 min, viewport-gutter max, localStorage persistence, double-click reset, keyboard arrows/Home, Reply uses the same window), **Empty Trash from the Trash list** (bar + in-app confirm modal: cancel keeps, confirm empties + counts reset, reader entry, 390px mobile), mobile Gmail (list, Load more, reader+Back state preservation, multi-select, search, drawer, compose full-window + handle hidden + send, dark contrast, split still content-area), 390px overflow audit for calendar/admin/forms/accounts/domains/settings/booking, tablet Gmail + split. Generates the 15 screenshots above (`compose-resize.png`, `trash-empty-list.png`, `trash-empty-confirm.png` included). |
+| `app/scripts/mail-select-mobile-smoke.mjs` | Headless Chrome (1440×900, 390×844 touch @2x, 768×1024): Gmail default layout, Gmail rows/icons/star/reader+Back, Load more + thread merge + footer, full multi-select (Shift ranges on checkbox and row, select-all/indeterminate, all bulk actions, Clear, Esc, category/search/folder resets), split layout (event switch, PUT+reload, pagination, bulk, reader pane), per-account layouts via topbar switcher, **desktop compose resize** (accent outer-curve handle geometry, drag grow/shrink with bottom-right anchored, 380×360 min, viewport-gutter max, localStorage persistence, double-click reset, keyboard arrows/Home, Reply uses the same window), **Empty Trash from the Trash list** (bar + in-app confirm modal: cancel keeps, confirm empties + counts reset, reader entry, 390px mobile), **split checkbox centring** (row select box centre == card centre on desktop + mobile split, header select-all centred), mobile Gmail (list, Load more, reader+Back state preservation, multi-select, search, drawer, compose full-window + handle hidden + send, dark contrast, split still content-area), 390px overflow audit for calendar/admin/forms/accounts/domains/settings/booking, tablet Gmail + split. Generates the 16 screenshots above (`compose-resize.png`, `mail-split.png`, `trash-empty-list.png`, `trash-empty-confirm.png` included). |
 
 Run from `app/` after `pnpm build`:
 

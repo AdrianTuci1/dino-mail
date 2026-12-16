@@ -97,6 +97,7 @@ const SHOTS = {
   mobileDrawer: path.join(SCREENSHOT_DIR, 'mobile-drawer.png'),
   mobileCompose: path.join(SCREENSHOT_DIR, 'mobile-compose.png'),
   composeResize: path.join(SCREENSHOT_DIR, 'compose-resize.png'),
+  mailSplit: path.join(SCREENSHOT_DIR, 'mail-split.png'),
   trashEmpty: path.join(SCREENSHOT_DIR, 'trash-empty-list.png'),
   trashEmptyConfirm: path.join(SCREENSHOT_DIR, 'trash-empty-confirm.png'),
   mobileDark: path.join(SCREENSHOT_DIR, 'mobile-mail-dark.png'),
@@ -603,6 +604,26 @@ const PAGE_HELPERS = `
       })(),
       overflow: window.__overflow(),
       drawerOpen: document.querySelector('.side')?.classList.contains('open') ?? false,
+    };
+  };
+  window.__checkCenterOffsets = (limit = 8) => {
+    const centerY = el => {
+      const r = el.getBoundingClientRect();
+      return (r.top + r.bottom) / 2;
+    };
+    const rows = [...document.querySelectorAll('.mailcard')].slice(0, limit);
+    return {
+      rows: rows.length,
+      offsets: rows.map(row => {
+        const box = row.querySelector('.selbox');
+        if (!box) return null;
+        return Math.round((centerY(box) - centerY(row)) * 10) / 10;
+      }),
+      heights: rows.map(row => Math.round(row.getBoundingClientRect().height)),
+      visible: rows.map(row => {
+        const wrap = row.querySelector('.rowcheck');
+        return wrap ? getComputedStyle(wrap).opacity : null;
+      }),
     };
   };
   window.__trashLayout = () => {
@@ -1594,6 +1615,20 @@ async function main() {
     await cdp.evaluate(`window.__toggleRow(${JSON.stringify(splitBulkRows[0])})`);
     await cdp.evaluate(`window.__toggleRow(${JSON.stringify(splitBulkRows[1])})`);
     await cdp.waitForJs('split: 2 rows selected', `window.__pickedSubjects().length === 2`, 5000);
+    // Let the 0.12s hover/selection fade-in finish before reading opacity.
+    await sleep(260);
+    const splitCheckCenter = await cdp.evaluate('window.__checkCenterOffsets(10)');
+    await sleep(200);
+    await cdp.screenshot(SHOTS.mailSplit);
+    check('screenshot mail-split.png written (classic layout with centred row select boxes)', existsSync(SHOTS.mailSplit), SHOTS.mailSplit);
+    check(
+      'split: row select boxes are vertically centred in their cards (header select-all stays centred too)',
+      splitCheckCenter.rows >= 5 &&
+        splitCheckCenter.offsets.every(offset => offset !== null && Math.abs(offset) <= 2) &&
+        splitCheckCenter.visible.length > 0 &&
+        splitCheckCenter.visible.every(opacity => opacity === '1'),
+      JSON.stringify(splitCheckCenter),
+    );
     await cdp.evaluate(`window.__clickSelButton('Mark read')`);
     await cdp.waitForJs(
       'split: bulk Mark read clears selection and marks the rows read',
@@ -2319,6 +2354,14 @@ async function main() {
       'mobile split: full-width list, reader hidden until opened, no Gmail rows',
       `(() => { const info = window.__layoutInfo(); return info.listGmail === false && info.gmailRows === 0 && info.list?.left === 0 && Math.abs(info.list?.width - 390) < 2 && info.reader?.display === 'none' && info.backDisplay === 'none'; })()`,
       12000,
+    );
+    const mobileSplitCenter = await cdp.evaluate('window.__checkCenterOffsets(6)');
+    check(
+      'mobile split: row select boxes are vertically centred in their cards too',
+      mobileSplitCenter.rows >= 4 &&
+        mobileSplitCenter.offsets.every(offset => offset !== null && Math.abs(offset) <= 2) &&
+        mobileSplitCenter.visible.every(opacity => opacity === '1'),
+      JSON.stringify(mobileSplitCenter),
     );
     await cdp.evaluate(`window.__clickRow(${JSON.stringify(HTML_SUBJECT)})`);
     await cdp.waitForJs(
