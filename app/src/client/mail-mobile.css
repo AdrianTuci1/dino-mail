@@ -4,14 +4,14 @@
  *
  * Imported from screens/Mail.tsx after mail-view.css. Uses only the shell's
  * theme tokens (--surface, --ink, --accent, --on-accent, --active, --info…),
- * so selection, the action bar and the full-window reader stay readable in
+ * so selection, the action bar and the content-area reader stay readable in
  * Light, Dark, Sand, Ocean, Midnight and with a workspace background.
  *
  * Breakpoint: 900px — the same one styles.css uses for the off-canvas sidebar
  * and the full-screen composer. Above it the three-pane layout is unchanged
  * (the reader is always visible, checkboxes appear on hover/focus/selection).
  * At or below it the list is full-width and a tapped conversation opens the
- * reader as a fixed full-window view with a prominent Back button.
+ * reader in the content area (shell topbar kept) with a prominent Back button.
  * ------------------------------------------------------------------------- */
 
 /* ---------- selection checkboxes (row + select-all) ---------- */
@@ -175,7 +175,7 @@
 /* ---------- Gmail layout: single full-width list + Gmail-like rows ----------
  * Default layout (Settings → Mail, API /api/settings/mail). On desktop the
  * sidebar stays; the list takes the whole content width and the reader is a
- * full-window view (`.reader.open`) with Back. `split` keeps the list + reading
+ * content-area view (`.reader.open`) with Back. `split` keeps the list + reading
  * pane and never adds these classes. */
 
 .list.gmail {
@@ -364,10 +364,11 @@
   font-size: 11.5px;
 }
 
-/* ---------- full-window reader (Gmail layout on any viewport + single-pane
+/* ---------- content-area reader (Gmail layout on any viewport + single-pane
  * mobile/tablet in either layout) ------------------------------------------
- * Fixed over the whole viewport (including the shell topbar) with its own
- * scroll; the list stays mounted underneath so folder, search, scroll position,
+ * The reader replaces the list inside the app content area: the shell topbar
+ * and the sidebar stay visible/usable, the reader scrolls on its own, and the
+ * list stays mounted (hidden) underneath so folder, search, scroll position,
  * loaded pages and selection are preserved for Back. Split desktop never gets
  * `.open`, so its reading pane is untouched. */
 
@@ -379,13 +380,19 @@
   display: none;
 }
 
+.list.reader-open {
+  display: none;
+}
+
 .reader.open {
   display: flex;
-  position: fixed;
-  inset: 0;
-  z-index: 30;
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1 1 auto;
   width: auto;
   min-width: 0;
+  min-height: 0;
   background: var(--surface);
   padding: 0 20px calc(24px + env(safe-area-inset-bottom));
   gap: 10px;

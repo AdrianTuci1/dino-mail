@@ -21,7 +21,7 @@ Delivered as one coherent list experience:
 3. **Pagination / Load more** — 50-message pages with `total`, `hasMore`, a
    "Showing X of Y messages" footer and a Load more button.
 4. **Mobile / tablet master/detail** — off-canvas sidebar drawer, condensed
-   topbar, full-width list, full-window reader with a prominent Back, full-screen
+   topbar, full-width list, content-area reader (topbar/sidebar kept) with a prominent Back, full-screen
    compose, usable actions and no horizontal overflow at 390px.
 
 Screenshots (in `docs/screens/`):
@@ -30,16 +30,16 @@ Screenshots (in `docs/screens/`):
 | --- | --- |
 | [`mail-gmail.png`](screens/mail-gmail.png) | Default Gmail layout at 1440×900: single full-width list, Gmail-like rows (checkbox slot, star, avatar, sender, subject, preview, time, category chips), sidebar kept, 50 of 55 loaded. |
 | [`mail-load-more.png`](screens/mail-load-more.png) | The list footer: "Showing 50 of 55 messages" + **Load more**, calendar/paperclip row icons. |
-| [`mail-gmail-reader.png`](screens/mail-gmail-reader.png) | Gmail layout: a conversation opened as a full-window reader with a prominent **Back** button (no reading-pane column). |
+| [`mail-gmail-reader.png`](screens/mail-gmail-reader.png) | Gmail layout: a conversation opened in the content area (topbar + sidebar kept) with a prominent **Back** button (no reading-pane column). |
 | [`mail-multiselect.png`](screens/mail-multiselect.png) | Multi-select: indeterminate select-all, "5 selected", action bar (Mark read / Mark unread / Star / Unstar / Move to / Delete / Clear), highlighted picked rows. |
 | [`mobile-mail-list.png`](screens/mobile-mail-list.png) | 390×844 Gmail list: hamburger, condensed topbar, full-width search, always-visible checkboxes + stars, full-width rows. |
 | [`mobile-mail-loadmore.png`](screens/mobile-mail-loadmore.png) | Mobile list footer + Load more. |
 | [`mobile-mail-select.png`](screens/mobile-mail-select.png) | Mobile multi-select: selected row, "1 selected" bar fitting the viewport. |
-| [`mobile-mail-reader.png`](screens/mobile-mail-reader.png) | Mobile full-window reader: **Back** first in the toolbar, wrapped actions, HTML iframe, attachment chip. |
+| [`mobile-mail-reader.png`](screens/mobile-mail-reader.png) | Mobile content-area reader (topbar kept): **Back** first in the toolbar, wrapped actions, HTML iframe, attachment chip. |
 | [`mobile-drawer.png`](screens/mobile-drawer.png) | Off-canvas sidebar drawer (Compose, folders, categories, workspace, close button, backdrop). |
 | [`mobile-compose.png`](screens/mobile-compose.png) | Full-window compose with usable To/Cc/Bcc/Subject/body and pinned Send/attachments footer. |
 | [`mobile-mail-dark.png`](screens/mobile-mail-dark.png) | Dark theme: Back/action buttons and plain-text reader body readable on dark surfaces. |
-| [`tablet-mail.png`](screens/tablet-mail.png) | 768×1024 tablet: single-pane Gmail list with hamburger; opening a mail uses the same full-window reader. |
+| [`tablet-mail.png`](screens/tablet-mail.png) | 768×1024 tablet: single-pane Gmail list with hamburger; opening a mail uses the same content-area reader. |
 
 The older split-layout screenshots ([`mail-html.png`](screens/mail-html.png),
 [`mail-avatars.png`](screens/mail-avatars.png), [`dark-mail.png`](screens/dark-mail.png),
@@ -127,10 +127,11 @@ PUT /api/settings/mail        {layout: 'gmail' | 'split'}   (session, acting acc
   In selection mode the title area switches to "N selected" (+ "M messages"
   when a thread has several loaded copies), a spacer and **Clear**.
 - **Opening a conversation**: clicking any row (or pressing its checkbox then
-  the row) opens the reader as a **full-window view** (fixed over the whole
-  viewport, including the topbar) with a prominent accent **Back** button as the
-  first reader action. Back (or Escape) closes it; the list stays mounted
-  underneath, so folder, search, loaded pages, scroll position and multi-select
+  the row) replaces the list with the reader **inside the app content area** —
+  the shell topbar and sidebar stay visible and usable, the list is hidden
+  (still mounted), and the reader fills the remaining space with a prominent
+  accent **Back** button as the first reader action. Back (or Escape) restores
+  the list; folder, search, loaded pages, scroll position and multi-select
   selection are all preserved. The reader keeps every existing feature: HTML
   iframe, sender avatars, attachment chips, Reply/Forward prefill, star,
   mark-unread, archive/trash, move menu, category add/remove, Empty Trash.
@@ -144,8 +145,8 @@ PUT /api/settings/mail        {layout: 'gmail' | 'split'}   (session, acting acc
   not shown. Gmail-only extras (row star, row icons, category chips in rows,
   flat rows) are not rendered.
 - On phones/tablets (`≤900px`) split still uses the single-column list and the
-  full-window master/detail reader with Back — both layouts have the same
-  mobile navigation.
+  content-area master/detail reader with Back (topbar kept) — both layouts have
+  the same mobile navigation.
 
 ---
 
@@ -180,7 +181,7 @@ PUT /api/settings/mail        {layout: 'gmail' | 'split'}   (session, acting acc
   independently.
 - Selection is cleared on: folder / category / search / account / layout change,
   any list reload (refresh / reloadKey / version), after a bulk action succeeds,
-  Clear button, and **Escape** when no full-window reader is open and no text
+  Clear button, and **Escape** when no content-area reader is open and no text
   field, select, overlay/palette/modal owns the key. Escape in the reader closes
   the reader first. A failed bulk action keeps the selection (so it can be
   retried) and shows the error in the list.
@@ -214,7 +215,7 @@ After **flag** actions (read/unread/star/unstar) the list and open thread are
 updated in place and counts/tags are refreshed (`onFoldersChanged`), so the
 loaded pages and scroll position are preserved and an open thread is not
 re-opened. After **move/delete** the loaded window is re-read (see §3), rows
-that left disappear, and on mobile/Gmail the full-window reader is closed.
+that left disappear, and on mobile/Gmail the content-area reader is closed.
 
 Row-star (Gmail rows) uses the same batch endpoint with `star`/`unstar` on the
 row's loaded messages and updates the row/sidebar in place; in the Starred view
@@ -407,10 +408,12 @@ the reader/auto-select logic agrees with the styles.
   radius 18), Gmail rows flat and full-bleed; checkboxes and row stars always
   visible and ≥24px/34px hit targets; category chips wrap. Toolbar wraps; the
   acting-account pill is hidden; refresh stays right-aligned.
-- **Row tap → full-window reader**: `.reader.open` is `position: fixed; inset:
-  0; z-index: 30` (covers topbar and sidebar), background `--surface` (nearly
-  opaque over a workspace background), own vertical scroll, sticky reader
-  toolbar, **Back** as the first action (accent-filled, 34px tall), actions wrap
+- **Row tap → content-area reader**: `.list.reader-open` is hidden and
+  `.reader.open` is an in-flow flex child (`position: relative`) inside the
+  shell, so the **topbar stays visible** and on desktop the **sidebar stays
+  visible**; background `--surface` (nearly opaque over a workspace background),
+  own vertical scroll below the topbar, sticky reader toolbar, **Back** as the
+  first action (accent-filled, 34px tall), actions wrap
   (`Mark unread`, star, archive, trash, Move select, Reply, Forward, Empty
   Trash), meta rows wrap, subject 17px, plain body full width, HTML iframe full
   width and auto-height (`max-height: none`, no nested scroll), attachments
@@ -423,9 +426,10 @@ the reader/auto-select logic agrees with the styles.
 - **Reader actions**: on phones the reader's Trash/Archive/Move actions close the
   reader and return to the list; Mark unread / star stay in the reader.
 - **Gmail vs split on mobile**: both use the same single-column list +
-  full-window reader with Back. On split mobile, Gmail-only row extras (row
-  star, row icons, category chips in rows) are absent; Mark read/unread, Move,
-  Delete, Load more and the reader all work in both.
+  content-area reader with Back (topbar kept, list hidden). On split mobile,
+  Gmail-only row extras (row star, row icons, category chips in rows) are
+  absent; Mark read/unread, Move, Delete, Load more and the reader all work in
+  both.
 - **Dark themes**: selection bar uses `--muted`/`--ink`, action buttons
   `--surface`/`--ink`, picked rows `--active` + `--info` edge, checkboxes
   `--accent`/`--on-accent`, Back `--accent`/`--on-accent`, reader `--surface`.
@@ -505,12 +509,12 @@ and event are covered by `mail-select-mobile-smoke.mjs`.
   `Content-Disposition: inline` parts do not count; a mail with an attachment
   part that omits `Content-Disposition: attachment` may not show the paperclip
   in the list (the reader's attachment chips remain authoritative).
-- **HTML mail in dark themes**: the iframe canvas now follows `--mv-surface`
-  (dark in dark themes), and the base typography/links follow the theme, but an
-  email that hard-codes dark inline colours remains dark-on-dark; the **Plain
-  text** toggle is the escape hatch (see `mail-view.md`). Our own branded
-  signature has the same caveat.
-- **Browser Back / history** does not close the full-window reader (the SPA
+- **HTML mail in dark themes**: the iframe keeps a **light email canvas**
+  (`#ffffff`, dark default text) regardless of the shell theme, and the email's
+  own `<style>`/body background is applied after the base sheet so authored
+  designs keep their background and colours (see `mail-view.md`). The **Plain
+  text** toggle stays available.
+- **Browser Back / history** does not close the content-area reader (the SPA
   router owns history); use the Back button or Escape. Deep-linking a message
   is not added.
 - **Refresh window cap**: refreshing a list with >200 loaded messages re-reads

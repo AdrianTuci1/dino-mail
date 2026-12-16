@@ -281,7 +281,8 @@ const MOBILE_QUERY = '(max-width: 900px)';
 
 /**
  * True on the single-pane layout (tablet/phone): the list is full-width and a
- * conversation opens as a full-window reader with Back. On desktop the
+ * conversation opens as a content-area reader with Back (topbar/sidebar kept).
+ * On desktop the
  * three-pane layout keeps the reader visible next to the list.
  */
 function useMobileViewport(): boolean {
@@ -543,43 +544,29 @@ const GLOBAL_EMAIL_ATTRS = new Set([
   'rowspan', 'scope', 'size', 'start', 'style', 'title', 'valign', 'width',
 ]);
 
-const MAIL_THEME_VARS = [
-  ['--bg', '--mv-bg'],
-  ['--surface', '--mv-surface'],
-  ['--muted', '--mv-muted'],
-  ['--line', '--mv-line'],
-  ['--line2', '--mv-line2'],
-  ['--ink', '--mv-ink'],
-  ['--ink2', '--mv-ink2'],
-  ['--ink3', '--mv-ink3'],
-  ['--ink4', '--mv-ink4'],
-  ['--accent', '--mv-accent'],
-  ['--on-accent', '--mv-on-accent'],
-  ['--info', '--mv-info'],
-  ['--success', '--mv-success'],
-  ['--warning', '--mv-warning'],
-  ['--error', '--mv-error'],
-] as const;
-
-/** Base styles inside the iframe: theme-driven, readable, no hard-coded white. */
+/**
+ * Base styles inside the iframe: a light email canvas with dark default text,
+ * like Gmail/Apple Mail render authored HTML. The shell's own dark/light theme
+ * never changes the email document, so senders that hard-code dark text (our own
+ * signature, most newsletters) stay readable, and their own backgrounds/CSS are
+ * applied after this base sheet instead of being overridden by theme tokens.
+ * The email's <body>/<html> background and text colour (attributes or inline
+ * style) are captured by the sanitizer and applied to the frame body as well.
+ */
 const MAIL_FRAME_BASE_CSS = [
-  // The frame's canvas follows the shell's surface token (`--mv-surface` is
-  // copied from the shell; `:root` theme values are injected after this base
-  // sheet), so dark themes render a dark email surface instead of a white
-  // canvas. Emails that hard-code dark text remain dark-on-dark (known
-  // limitation; the Plain text toggle is the escape hatch — see docs/mail-view.md).
-  'html,body{margin:0;padding:0;background:var(--mv-surface,transparent);}',
+  'html{color-scheme:light;}',
+  'html,body{margin:0;padding:0;background:#ffffff;color:#141414;}',
   // `display:flow-root` establishes a block formatting context, so child
   // margins cannot collapse out of the body: `scrollHeight` then measures the
   // real content height the auto-height observer relies on.
-  'body{display:flow-root;font-family:Figtree,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-size:13.5px;line-height:1.65;color:var(--mv-ink,#141414);overflow-wrap:anywhere;word-break:break-word;}',
+  'body{display:flow-root;font-family:Figtree,-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-size:13.5px;line-height:1.65;color:#141414;overflow-wrap:anywhere;word-break:break-word;}',
   '.mv-email-root{display:flow-root;}',
-  'a{color:var(--mv-info,#0074E2);}',
+  'a{color:#0b57d0;}',
   'img{max-width:100%;height:auto;}',
   'table{max-width:100%;}',
   'pre{white-space:pre-wrap;overflow-wrap:anywhere;}',
-  'blockquote{margin:8px 0;padding:0 0 0 10px;border-left:2px solid var(--mv-line,#E7E7E9);color:var(--mv-ink2,#5C5C5C);}',
-  'hr{border:0;border-top:1px solid var(--mv-line,#E7E7E9);margin:10px 0;}',
+  'blockquote{margin:8px 0;padding:0 0 0 10px;border-left:2px solid #E3E3E5;color:#555555;}',
+  'hr{border:0;border-top:1px solid #E7E7E9;margin:10px 0;}',
 ].join('\n');
 
 function isSafeInlineImageMime(mimeType: string): boolean {
@@ -711,8 +698,50 @@ interface SanitizedMail {
   html: string;
   /** Sanitized email `<style>` blocks kept for layout/typography. */
   styles: string;
+  /** Background/text presentation from the email's <html>/<body> (attrs or style). */
+  bodyStyle: string;
   /** True when anything visible survives (text, image, table or rule). */
   hasContent: boolean;
+}
+
+/** A conservative CSS colour value for <body bgcolor>/<font color> style attributes. */
+function safeCssColor(value: string): string | null {
+  const trimmed = value.trim();
+  if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(trimmed)) return trimmed;
+  if (/^(?:rgb|rgba|hsl|hsla)\([0-9.,%\s/]+\)$/i.test(trimmed)) return trimmed;
+  if (/^[a-z]{3,20}$/i.test(trimmed)) return trimmed;
+  return null;
+}
+
+/**
+ * Presentation carried by the email's <html>/<body> tags is normally dropped
+ * with the tags themselves; keep the background/text rules (validated) so a
+ * sender's page background survives in the frame. Inline `style` wins over
+ * attributes; <body> wins over <html>.
+ */
+function emailBodyPresentation(parsed: Document): string {
+  const parts: string[] = [];
+  for (const element of [parsed.documentElement, parsed.body]) {
+    if (!element) continue;
+    const bgcolor = element.getAttribute('bgcolor');
+    const safeBg = bgcolor ? safeCssColor(bgcolor) : null;
+    if (safeBg) parts.push(`background-color:${safeBg};`);
+    const background = element.getAttribute('background');
+    if (background) {
+      const safeUrl = safeLinkUrl(background);
+      if (safeUrl) parts.push(`background-image:url("${safeUrl}");background-repeat:repeat;`);
+    }
+    const color = element.getAttribute('text') ?? element.getAttribute('color');
+    const safeColor = color ? safeCssColor(color) : null;
+    if (safeColor) parts.push(`color:${safeColor};`);
+  }
+  for (const element of [parsed.documentElement, parsed.body]) {
+    const style = element?.getAttribute('style');
+    if (!style) continue;
+    const cleaned = sanitizeCss(style);
+    if (cleaned.trim().length > 0) parts.push(cleaned);
+  }
+  return parts.join('');
 }
 
 /**
@@ -732,6 +761,7 @@ function sanitizeMailHtml(
     .filter(css => css.trim().length > 0)
     .join('\n');
   const cidMap = buildCidMap(messageId, attachments);
+  const bodyStyle = emailBodyPresentation(parsed);
   const output = document.implementation.createHTMLDocument('');
   const container = output.createElement('div');
 
@@ -793,51 +823,28 @@ function sanitizeMailHtml(
   const safeHtml = container.innerHTML;
   const text = (container.textContent ?? '').trim();
   const hasContent = text.length > 0 || container.querySelector('img,table,hr') !== null;
-  return {html: safeHtml, styles, hasContent};
+  return {html: safeHtml, styles, bodyStyle, hasContent};
 }
 
-/**
- * Element whose computed style carries the shell's theme tokens.
- *
- * Theme tokens are scoped to `.app[data-theme=…]` (the login/setup shells have
- * no `.app` and stay on `:root` light defaults), so reading `documentElement`
- * alone would always yield the light palette. The reader lives inside `.app`.
- */
-function mailThemeSource(): Element {
-  return document.querySelector('.app') ?? document.documentElement;
+function escapeAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
-function readMailThemeCss(): string {
-  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') return '';
-  const computed = getComputedStyle(mailThemeSource());
-  const declarations = MAIL_THEME_VARS.map(([source, target]) => {
-    const value = computed.getPropertyValue(source).trim();
-    return value.length > 0 ? `${target}:${value};` : '';
-  }).join('');
-  return declarations.length > 0 ? `:root{${declarations}}` : '';
-}
-
-/** Copies the shell's current theme values into the iframe's `--mv-*` variables. */
-function applyMailThemeVars(doc: Document): void {
-  if (typeof getComputedStyle !== 'function') return;
-  const computed = getComputedStyle(mailThemeSource());
-  for (const [source, target] of MAIL_THEME_VARS) {
-    const value = computed.getPropertyValue(source).trim();
-    if (value.length > 0) doc.documentElement.style.setProperty(target, value);
-  }
-}
-
-function buildMailFrameDocument(body: string, styles: string, themeCss: string): string {
-  // Email CSS first, our base second (keeps base body/link typography on the
-  // theme), theme variables last (an email's own :root rules cannot override
-  // the shell's theme). `</style` inside a CSS string is escaped.
+function buildMailFrameDocument(body: string, styles: string, bodyStyle: string): string {
+  // Our base sheet first (light email canvas + baseline typography), then the
+  // email's own CSS so its backgrounds/colours win, then the captured <body>
+  // presentation as an inline style. `</style` inside a CSS string is escaped.
   const emailCss = styles.replace(/<\/style/gi, '<\\/style');
+  const bodyAttr = bodyStyle.trim().length > 0 ? ` style="${escapeAttr(bodyStyle)}"` : '';
   return (
     '<!doctype html><html><head><meta charset="utf-8">' +
-    `<style id="mv-email-css">${emailCss}</style>` +
     `<style id="mv-base-css">${MAIL_FRAME_BASE_CSS}</style>` +
-    `<style id="mv-theme-css">${themeCss}</style>` +
-    `</head><body><div class="mv-email-root">${body}</div></body></html>`
+    `<style id="mv-email-css">${emailCss}</style>` +
+    `</head><body${bodyAttr}><div class="mv-email-root">${body}</div></body></html>`
   );
 }
 
@@ -870,7 +877,7 @@ function MailBody({message}: {message: MailThreadMessageView}) {
   const srcDoc = useMemo(
     () =>
       showHtml && sanitized
-        ? buildMailFrameDocument(sanitized.html, sanitized.styles, readMailThemeCss())
+        ? buildMailFrameDocument(sanitized.html, sanitized.styles, sanitized.bodyStyle)
         : '',
     [showHtml, sanitized],
   );
@@ -879,9 +886,9 @@ function MailBody({message}: {message: MailThreadMessageView}) {
     setFrameReady(value => value + 1);
   }, []);
 
-  // Auto-height + live theme: the frame is same-origin (no allow-scripts), so
-  // the parent can measure its content, follow image loads and copy theme vars
-  // into it when the shell's theme changes.
+  // Auto-height: the frame is same-origin (no allow-scripts), so the parent can
+  // measure its content and follow image loads. The email document keeps its
+  // own light canvas, so a shell theme switch needs no iframe style sync.
   useEffect(() => {
     if (!showHtml) return;
     const frame = iframeRef.current;
@@ -905,7 +912,6 @@ function MailBody({message}: {message: MailThreadMessageView}) {
       setFrameHeight(current => (Math.abs(next - current) <= 2 ? current : next));
     };
 
-    applyMailThemeVars(doc);
     syncHeight();
 
     for (const image of Array.from(doc.images)) {
@@ -927,42 +933,10 @@ function MailBody({message}: {message: MailThreadMessageView}) {
     const fonts = (doc as Document & {fonts?: FontFaceSet}).fonts;
     void fonts?.ready?.then(() => syncHeight()).catch(() => undefined);
 
-    const themeObserver =
-      typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            if (!cancelled) applyMailThemeVars(doc);
-          })
-        : null;
-    themeObserver?.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme', 'data-has-bg'],
-    });
-    themeObserver?.observe(document.body, {
-      attributes: true,
-      attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme', 'data-has-bg'],
-    });
-    // The theme itself lives on `.app[data-theme]` (plus its inline `--app-bg-*`
-    // style); watch it too so a theme switch refreshes the iframe tokens.
-    const appRoot = document.querySelector('.app');
-    if (appRoot) {
-      themeObserver?.observe(appRoot, {
-        attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'data-color-scheme', 'data-has-bg'],
-      });
-    }
-    const media =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: dark)')
-        : null;
-    const onMediaChange = (): void => applyMailThemeVars(doc);
-    media?.addEventListener?.('change', onMediaChange);
-
     return () => {
       cancelled = true;
       window.clearTimeout(settleTimer);
       resizeObserver?.disconnect();
-      themeObserver?.disconnect();
-      media?.removeEventListener?.('change', onMediaChange);
       for (const cleanup of imageCleanups) cleanup();
     };
   }, [showHtml, srcDoc, frameReady]);
@@ -1314,7 +1288,7 @@ export function MailScreen({
   const [anchorThreadId, setAnchorThreadId] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
   /**
-   * Mobile master/detail: true while the full-window reader covers the list.
+   * Mobile master/detail: true while the content-area reader replaces the list.
    * Ignored on desktop, where the reader is always part of the three-pane
    * layout; on phones/tablets it is what makes a tapped row open full-window
    * and Back return to the preserved list.
@@ -1866,7 +1840,7 @@ export function MailScreen({
     }
     setSelectedId(item.id);
     // Gmail layout (all viewports) and the single-pane mobile/tablet layout show
-    // the full-window reader over the preserved list. Split desktop keeps the
+    // the content-area reader over the preserved list. Split desktop keeps the
     // reading pane always visible, so the state stays false there (Escape then
     // clears selection instead of closing an invisible reader).
     if (mobileRef.current || gmailRef.current) setReaderOpen(true);
@@ -2049,7 +2023,7 @@ export function MailScreen({
     // In the Starred view an unstared conversation has to leave the list.
     refreshAll();
     // On the single-pane layout, unstaring from the Starred view returns to the
-    // list instead of leaving a full-window reader whose row just disappeared.
+    // list instead of leaving a content-area reader whose row just disappeared.
     if (folder === 'starred' && activeFlagged) setReaderOpen(false);
   }
 
@@ -2200,7 +2174,10 @@ export function MailScreen({
 
   return (
     <>
-      <section className={`list${gmailMode ? ' gmail' : ''}${someSelected ? ' selmode' : ''}`}>
+      <section
+        className={`list${gmailMode ? ' gmail' : ''}${someSelected ? ' selmode' : ''}${
+          readerOpen ? ' reader-open' : ''
+        }`}>
         <div className="listhead">
           <SelectBox
             className="headcheck"

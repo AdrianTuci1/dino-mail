@@ -107,8 +107,15 @@ and the result is rendered in a sandboxed, auto-height iframe (`MailBody`).
 - Plain-text fallback: a message with no HTML (or an HTML body that sanitizes to
   nothing visible) renders the original `.rbody` plain-text view. An HTML
   message gets a small "Plain text" / "HTML" toggle: HTML with images is the
-  default, the plain view is always one click away (also useful in dark themes
-  for emails with hard-coded dark text).
+  default, the plain view is always one click away.
+- Canvas & dark mode: the email document always renders on a **light canvas**
+  (`#ffffff`, default text `#141414`, links `#0b57d0`, `color-scheme: light`),
+  independent of the shell's light/dark theme. Base styles come first and the
+  email's own `<style>` blocks after them, so sender backgrounds/colours win; the
+  sanitizer also captures the email's `<html>`/`<body>` background, text colour
+  and inline `style` (validated) and applies them to the frame body. Dark shell +
+  light email HTML = readable text, no lost page background; the shell chrome
+  (topbar, sidebar, reader header) stays in the active theme.
 
 **Sandbox and isolation**
 
@@ -384,19 +391,21 @@ CREATE TABLE IF NOT EXISTS sender_avatar_cache (
   there is no per-message "block images" switch yet (a "show images" toggle was
   not added because the default must show the logo; a block mode would be the
   natural next step).
-- **Dark themes vs. emails' hard-coded colours.** The iframe base typography and
-  links follow the shell theme, and the plain-text fallback is fully themed, but
-  an email that hard-codes `color:#141414` on a transparent background remains
-  dark-on-dark in a dark theme (many light-designed emails do this). Keeping the
-  email's own CSS preserves brand fidelity; the Plain text toggle is the escape
-  hatch. Our own signature block hard-codes `#141414`/`#5C5C5E` for mail-client
-  compatibility (Gmail/Apple Mail), so it has the same caveat in dark themes.
-- **Body-level HTML attributes are not honoured.** `<body bgcolor>`, `background`
-  attributes, `<html>`/`<head>` attributes and `<link>` stylesheets are dropped
-  (email `<style>` blocks and inline styles are kept). Emails relying only on
-  `<link rel=stylesheet>` or body attributes lose that styling, but remain
-  readable. `<style>` blocks are feature-limited CSS (no `@import`, restricted
-  `url()`); exotic CSS is ignored.
+- **Dark themes vs. email colours.** The email document is deliberately kept on
+  a light canvas regardless of the shell theme (like Apple Mail / Gmail's
+  "keep light" behaviour): dark default text stays readable, the sender's own
+  page background, `<style>` blocks and inline colours are applied after the
+  base sheet, and `<html>`/`<body>` `bgcolor`/`background`/`text`/`color`/`style`
+  presentation is captured and applied to the frame body (validated; `url()`
+  restricted to http(s)/raster data). An email authored for dark backgrounds
+  keeps its dark background; one with no background gets the white canvas. The
+  Shell keeps its own theme around the frame; the plain-text fallback is fully
+  themed.
+- **Older/link-only styling**: `<html>`/`<head>` attributes other than the
+  presentation above are dropped, and `<link rel=stylesheet>` is dropped (email
+  `<style>` blocks and inline styles are kept). Emails relying only on
+  `<link rel=stylesheet>` lose that styling; `<style>` blocks are
+  feature-limited CSS (no `@import`, restricted `url()`); exotic CSS is ignored.
 - **Sandbox trade-off.** `allow-same-origin` is needed for `cid:` images with
   the session cookie and for auto-height/tests; with `allow-scripts` absent the
   sanitized email cannot read app data or run code. The sanitizer plus the

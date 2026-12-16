@@ -16,8 +16,10 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   reading pane** (Settings → Mail, per mailbox), **multi-select** (checkboxes,
   Shift-click ranges, select-all, bulk read/star/move/delete), **Load more**
   pagination (50/page, "Showing X of Y") and a mobile master/detail layout
-  (full-window reader with Back, sidebar drawer, full-screen compose). The
-  topbar mailbox switcher shows each mailbox's profile image (or initials).
+  (opening a conversation swaps the list for the reader inside the content area —
+  the shell topbar and sidebar stay visible — with Back; sidebar drawer and
+  full-screen compose on phones). The topbar mailbox switcher shows each
+  mailbox's profile image (or initials).
 - **Postbox, not just a client** — real SMTP inbound (+STARTTLS), IMAP4rev1
   (STARTTLS/TLS, QRESYNC, SORT/THREAD, keywords), SMTP submission with
   STARTTLS/implicit TLS for Apple Mail, DKIM, aliases and catch-all.
@@ -35,9 +37,11 @@ The same codebase deploys to a VPS (Docker) or to Cloudflare Workers.
   [`docs/appearance.md`](docs/appearance.md).
 - **Mail view** — the reader renders safe HTML email (signature logos, inline
   `cid:` images, styled layouts) in a sandboxed iframe with a Plain text/HTML
-  toggle, and shows sender avatars in the inbox list and reader: uploaded
-  profile image for internal accounts, Gravatar and domain icon best-effort for
-  external senders, initials as fallback. See [`docs/mail-view.md`](docs/mail-view.md).
+  toggle; HTML emails always keep a **light email canvas** in dark themes (their
+  own page background/CSS is preserved, default text stays dark and readable),
+  and sender avatars appear in the inbox list and reader: uploaded profile image
+  for internal accounts, Gravatar and domain icon best-effort for external
+  senders, initials as fallback. See [`docs/mail-view.md`](docs/mail-view.md).
 - **Calendar + booking** — **Month / Week / Day** views, recurrence with
   exceptions and per-occurrence overrides, **event content templates**
   (title/description/location/duration/invitation note; save & reuse) and a

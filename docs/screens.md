@@ -30,7 +30,7 @@ full-width with a Back button) or **Split** (list + reading pane) — via
 `GET/PUT /api/settings/mail`. Rows support multi-select (checkboxes, Shift-click
 ranges, select-all/indeterminate, bulk Mark read/unread, Star/Unstar, Move,
 Delete, Clear/Esc), folders paginate with "Showing X of Y messages" + **Load
-more**, and phones/tablets get an off-canvas sidebar drawer plus a full-window
+more**, and phones/tablets get an off-canvas sidebar drawer plus a content-area
 reader with Back and a full-screen composer. See [`mail-ui.md`](mail-ui.md);
 screenshots [`mail-gmail.png`](screens/mail-gmail.png),
 [`mail-load-more.png`](screens/mail-load-more.png),

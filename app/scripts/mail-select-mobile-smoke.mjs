@@ -15,7 +15,7 @@
  *     calendar icons, category chips, unread bold + tint. Toolbar select-all /
  *     count / refresh. "Showing 50 of 55 messages" footer + Load more appends
  *     page 2 (thread split across the boundary merges, no duplicate rows);
- *     reader opens as a full-window view with Back preserving list state; row
+ *     reader opens in the content area (shell topbar/sidebar kept) with Back preserving list state; row
  *     star; multi-select (checkbox, Shift range on checkbox and row, header
  *     select-all/indeterminate, Mark read/unread, Star/Unstar, Move to, Delete,
  *     Clear, Esc, clears on folder/category/search change); category filter +
@@ -35,9 +35,9 @@
  *   mobile (390×844, touch, DPR 2) + tablet (768×1024)
  *     off-canvas drawer (hamburger, backdrop/Esc/navigation close), condensed
  *     topbar with full-width search, full-width Gmail rows, always-visible
- *     checkboxes/star, Load more, full-window reader with prominent Back
+ *     checkboxes/star, Load more, content-area reader (topbar kept) with prominent Back
  *     preserving selection/scroll/loaded pages, drawer, full-window compose that
- *     sends, search, dark theme readability, split layout still full-window
+ *     sends, search, dark theme readability, split layout still list + pane
  *     reader on mobile/tablet. Screenshots: mobile-mail-list.png,
  *     mobile-mail-loadmore.png, mobile-mail-select.png, mobile-mail-reader.png,
  *     mobile-drawer.png, mobile-compose.png, mobile-mail-dark.png,
@@ -512,6 +512,11 @@ const PAGE_HELPERS = `
       position: style.position,
       background: style.backgroundColor,
       rect: R(reader),
+      topbar: R(document.querySelector('.topbar')),
+      side: R(document.querySelector('.side')),
+      sideDisplay: (() => { const el = document.querySelector('.side'); return el ? getComputedStyle(el).display : null; })(),
+      list: R(document.querySelector('.list')),
+      listDisplay: (() => { const el = document.querySelector('.list'); return el ? getComputedStyle(el).display : null; })(),
       scrollWidth: reader.scrollWidth,
       clientWidth: reader.clientWidth,
       scrollTop: reader.scrollTop,
@@ -894,7 +899,7 @@ async function main() {
         '<div style="font-family:Arial,sans-serif;color:#141414;">' +
         '<h2 style="margin:0 0 8px;font-size:17px;">Welcome to the new reader</h2>' +
         '<p style="margin:0 0 10px;">Select several conversations and use the action bar to mark them read, star them, move them or delete them.</p>' +
-        '<p style="margin:0 0 10px;">This message is intentionally a little longer so the full-window reader has real content on a phone: the formatted body renders inside a sandboxed iframe, attachments stay below it, and Back returns you to the list with your selection and scroll position intact.</p>' +
+        '<p style="margin:0 0 10px;">This message is intentionally a little longer so the content-area reader has real content on a phone: the formatted body renders inside a sandboxed iframe, attachments stay below it, and Back returns you to the list with your selection and scroll position intact.</p>' +
         '<ul style="margin:0 0 10px;padding-left:20px;">' +
         '<li>Checkbox + Shift-click ranges, select-all</li>' +
         '<li>Mark read / unread, star, move, delete</li>' +
@@ -1147,30 +1152,34 @@ async function main() {
       10000,
     );
 
-    // ---- Gmail full-window reader + Back preserving list state ----------------
+    // ---- Gmail content-area reader (shell kept) + Back preserving list state ---
     await cdp.evaluate(`window.__scrollCards(160)`);
     const readerScrollBefore = await cdp.evaluate('window.__cardsScroll()');
     await cdp.evaluate(`window.__toggleRow('Lunch tomorrow?')`);
     await cdp.waitForJs('row selected before opening the reader', `window.__pickedSubjects().length === 1`, 5000);
     await cdp.evaluate(`window.__clickRow(${JSON.stringify(HTML_SUBJECT)})`);
     await cdp.waitForJs(
-      'gmail reader opens as a full-window view with Back',
-      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position === 'fixed' && !!back && getComputedStyle(back).display !== 'none' && window.__iframeText().includes('Select several conversations'); })()`,
+      'gmail reader opens inside the content area with Back',
+      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position !== 'fixed' && !!back && getComputedStyle(back).display !== 'none' && window.__iframeText().includes('Select several conversations'); })()`,
       20000,
     );
     const gmailReader = await cdp.evaluate('window.__readerInfo()');
     check(
-      'gmail reader covers the whole viewport (fixed 1440×900) with a prominent Back button',
-      gmailReader.position === 'fixed' &&
-        gmailReader.rect.left === 0 &&
-        gmailReader.rect.top === 0 &&
-        Math.abs(gmailReader.rect.width - 1440) < 2 &&
-        Math.abs(gmailReader.rect.height - 900) < 2 &&
+      'gmail reader keeps the shell topbar + sidebar visible and fills the content area with Back',
+      gmailReader.position !== 'fixed' &&
+        gmailReader.rect.left >= gmailReader.side.right - 1 &&
+        gmailReader.rect.top >= gmailReader.topbar.bottom - 1 &&
+        Math.abs(gmailReader.rect.right - 1440) < 2 &&
+        Math.abs(gmailReader.rect.bottom - 900) < 2 &&
+        gmailReader.topbar.height > 30 &&
+        gmailReader.side.width > 150 &&
+        gmailReader.sideDisplay !== 'none' &&
+        gmailReader.listDisplay === 'none' &&
         gmailReader.back?.display !== 'none' &&
         gmailReader.back?.rect.width >= 60 &&
         gmailReader.back?.rect.height >= 32 &&
         gmailReader.back?.rect.left <= gmailReader.tools[1]?.rect.left,
-      JSON.stringify({rect: gmailReader.rect, back: gmailReader.back, subject: gmailReader.subject}),
+      JSON.stringify({rect: gmailReader.rect, topbar: gmailReader.topbar, side: gmailReader.side, listDisplay: gmailReader.listDisplay, back: gmailReader.back}),
     );
     check(
       'gmail reader keeps HTML iframe, attachment chip, sender avatar and readable width',
@@ -1498,7 +1507,7 @@ async function main() {
     );
     check('split: bulk actions work in the list pane without disturbing the reading pane', true);
 
-    // Reader opens in the pane (not full-window) + reader star works.
+    // Reader opens in the pane (split desktop) + reader star works.
     await cdp.evaluate(`window.__clickRow('Lunch tomorrow?')`);
     await cdp.waitForJs(
       'split: clicking a row opens it in the reading pane (list still visible)',
@@ -1694,20 +1703,23 @@ async function main() {
 
     await cdp.evaluate(`window.__clickRow(${JSON.stringify(HTML_SUBJECT)})`);
     await cdp.waitForJs(
-      'mobile: tapping a row opens the full-window reader with HTML',
-      `(() => { const r = document.querySelector('.reader'); return !!r && r.classList.contains('open') && getComputedStyle(r).position === 'fixed' && window.__iframeText().includes('Select several conversations'); })()`,
+      'mobile: tapping a row opens the content-area reader with HTML',
+      `(() => { const r = document.querySelector('.reader'); return !!r && r.classList.contains('open') && getComputedStyle(r).position !== 'fixed' && window.__iframeText().includes('Select several conversations'); })()`,
       20000,
     );
     const mobileReader = await cdp.evaluate(
       `(() => { const r = document.querySelector('.reader'); if (r) r.scrollTop = 0; return window.__readerInfo(); })()`,
     );
     check(
-      'mobile: reader is a full-window view (fixed 390×844) with a prominent Back first in the toolbar',
-      mobileReader.position === 'fixed' &&
+      'mobile: reader fills the content area below the topbar (topbar kept, list hidden) with Back first in the toolbar',
+      mobileReader.position !== 'fixed' &&
         mobileReader.rect.left === 0 &&
-        mobileReader.rect.top === 0 &&
+        mobileReader.rect.top >= mobileReader.topbar.bottom - 1 &&
         Math.abs(mobileReader.rect.width - 390) < 2 &&
-        Math.abs(mobileReader.rect.height - 844) < 2 &&
+        Math.abs(mobileReader.rect.bottom - 844) < 2 &&
+        mobileReader.topbar.height > 30 &&
+        mobileReader.listDisplay === 'none' &&
+        (mobileReader.sideDisplay === 'none' || mobileReader.side.left < 0) &&
         mobileReader.back?.display !== 'none' &&
         mobileReader.back?.rects > 0 &&
         mobileReader.back?.rect.width >= 60 &&
@@ -2024,7 +2036,7 @@ async function main() {
     );
     await api('/api/settings/appearance', {method: 'PUT', cookie: ownerCookie, body: {theme: 'light'}});
 
-    // ---- mobile in SPLIT layout: still full-window reader with Back -----------
+    // ---- mobile in SPLIT layout: still content-area reader with Back ----------
     await putLayout(ownerCookie, 'split');
     await goto(
       cdp,
@@ -2038,20 +2050,22 @@ async function main() {
     );
     await cdp.evaluate(`window.__clickRow(${JSON.stringify(HTML_SUBJECT)})`);
     await cdp.waitForJs(
-      'mobile split: tapping a row opens the full-window reader with Back',
-      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position === 'fixed' && !!back && getComputedStyle(back).display !== 'none' && window.__iframeText().includes('Select several conversations'); })()`,
+      'mobile split: tapping a row opens the content-area reader with Back',
+      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position !== 'fixed' && !!back && getComputedStyle(back).display !== 'none' && window.__iframeText().includes('Select several conversations'); })()`,
       20000,
     );
     const mobileSplitReader = await cdp.evaluate('window.__readerInfo()');
     check(
-      'mobile split: reader is still the full-window master/detail view (390×844 fixed + Back)',
-      mobileSplitReader.position === 'fixed' &&
+      'mobile split: reader fills the content area below the topbar (topbar kept, list hidden) with Back',
+      mobileSplitReader.position !== 'fixed' &&
         Math.abs(mobileSplitReader.rect.width - 390) < 2 &&
-        Math.abs(mobileSplitReader.rect.height - 844) < 2 &&
+        Math.abs(mobileSplitReader.rect.bottom - 844) < 2 &&
+        mobileSplitReader.topbar.height > 30 &&
+        mobileSplitReader.listDisplay === 'none' &&
         mobileSplitReader.back?.display !== 'none' &&
         mobileSplitReader.back?.rect.width >= 60 &&
         mobileSplitReader.scrollWidth <= mobileSplitReader.clientWidth + 1,
-      JSON.stringify({rect: mobileSplitReader.rect, back: mobileSplitReader.back}),
+      JSON.stringify({rect: mobileSplitReader.rect, topbar: mobileSplitReader.topbar, listDisplay: mobileSplitReader.listDisplay, back: mobileSplitReader.back}),
     );
     await cdp.evaluate(`document.querySelector('.mback')?.click()`);
     await cdp.waitForJs(
@@ -2063,7 +2077,7 @@ async function main() {
     await putLayout(ownerCookie, 'gmail');
 
     // =========================================================================
-    // 5. TABLET (768×1024): Gmail and split both use the full-window reader
+    // 5. TABLET (768×1024): Gmail and split both use the content-area reader
     // =========================================================================
     console.log('\n[tablet 768x1024]');
     await setViewport(cdp, {width: 768, height: 1024, mobile: true, scale: 2});
@@ -2090,19 +2104,22 @@ async function main() {
     check('screenshot tablet-mail.png written', existsSync(SHOTS.tablet), SHOTS.tablet);
     await cdp.evaluate(`window.__clickRow(${JSON.stringify(HTML_SUBJECT)})`);
     await cdp.waitForJs(
-      'tablet: row opens the full-window reader with Back',
-      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position === 'fixed' && !!back && getComputedStyle(back).display !== 'none' && window.__iframeText().includes('Select several conversations'); })()`,
+      'tablet: row opens the content-area reader with Back',
+      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position !== 'fixed' && !!back && getComputedStyle(back).display !== 'none' && window.__iframeText().includes('Select several conversations'); })()`,
       20000,
     );
     const tabletReader = await cdp.evaluate('window.__readerInfo()');
     check(
-      'tablet: reader covers 768×1024 with Back and fits the viewport',
-      Math.abs(tabletReader.rect.width - 768) < 2 &&
-        Math.abs(tabletReader.rect.height - 1024) < 2 &&
+      'tablet: reader fills the 768×1024 content area below the topbar with Back',
+      tabletReader.position !== 'fixed' &&
+        Math.abs(tabletReader.rect.width - 768) < 2 &&
+        Math.abs(tabletReader.rect.bottom - 1024) < 2 &&
+        tabletReader.topbar.height > 30 &&
+        tabletReader.listDisplay === 'none' &&
         tabletReader.back?.rect.right <= 768 &&
         tabletReader.back?.rect.width >= 60 &&
         tabletReader.scrollWidth <= tabletReader.clientWidth + 1,
-      JSON.stringify({rect: tabletReader.rect, back: tabletReader.back}),
+      JSON.stringify({rect: tabletReader.rect, topbar: tabletReader.topbar, back: tabletReader.back}),
     );
     await cdp.evaluate(`document.querySelector('.mback')?.click()`);
     await cdp.waitForJs(
@@ -2123,11 +2140,11 @@ async function main() {
     );
     await cdp.evaluate(`window.__clickRow(${JSON.stringify(HTML_SUBJECT)})`);
     await cdp.waitForJs(
-      'tablet split: row still opens the full-window reader with Back',
-      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position === 'fixed' && Math.abs(r.getBoundingClientRect().width - 768) < 2 && !!back && getComputedStyle(back).display !== 'none'; })()`,
+      'tablet split: row still opens the content-area reader with Back',
+      `(() => { const r = document.querySelector('.reader'); const back = document.querySelector('.mback'); return !!r && r.classList.contains('open') && getComputedStyle(r).position !== 'fixed' && Math.abs(r.getBoundingClientRect().width - 768) < 2 && !!back && getComputedStyle(back).display !== 'none'; })()`,
       20000,
     );
-    check('tablet split: still single-pane with the full-window reader + Back', true);
+    check('tablet split: still single-pane with the content-area reader + Back', true);
     await cdp.evaluate(`document.querySelector('.mback')?.click()`);
     await cdp.waitForJs('tablet split: Back returns to the list', `document.querySelector('.reader')?.classList.contains('open') === false`, 8000);
     await putLayout(ownerCookie, 'gmail');

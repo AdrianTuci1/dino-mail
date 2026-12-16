@@ -23,8 +23,8 @@
  *             svg, @import/javascript: CSS) is sanitized: nothing executes,
  *             no script/onerror/form/iframe survives, sandbox has no
  *             allow-scripts/allow-forms/allow-top-navigation.
- *   theme     the iframe follows the shell's theme tokens live (data-theme
- *             switched to dark and back) and uses the same computed body colour
+ *   theme     the email canvas stays light in dark mode (dark default text,
+ *             sender background preserved) while the shell switches dark/light
  *             as the rest of the app.
  *
  * Screenshots (default ../docs/screens): mail-html.png, mail-avatars.png.
@@ -779,7 +779,7 @@ async function main() {
       '.mv-card{background:#F7F7F8;border-radius:14px;padding:18px 20px;}' +
       '.mv-card h1{font-size:18px;margin:0 0 8px;color:#141414;}' +
       '.mv-card p{margin:0 0 10px;line-height:1.6;}' +
-      '</style></head><body>' +
+      '</style></head><body style="background-color:#FAF7F2;color:#141414;">' +
       '<div style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Helvetica,Arial,sans-serif;font-size:14px;line-height:1.6;color:#141414;">' +
       '<div class="mv-card">' +
       '<h1>HTML mail now renders in DinoMail</h1>' +
@@ -1020,8 +1020,8 @@ async function main() {
             (a.getAttribute('rel') ?? '').includes('noopener') &&
             /^(https?:|mailto:|tel:)/i.test(a.getAttribute('href') ?? '')),
           bodyColor: getComputedStyle(doc.body).color,
-          parentColor: getComputedStyle(document.querySelector('.app') ?? document.body).color,
-          themeInk: getComputedStyle(doc.documentElement).getPropertyValue('--mv-ink').trim(),
+          bodyBackground: getComputedStyle(doc.body).backgroundColor,
+          emailRootBackground: getComputedStyle(doc.querySelector('.mv-email-root')).backgroundColor,
         };
       })()`,
       20000,
@@ -1062,9 +1062,11 @@ async function main() {
       JSON.stringify({bodyHeight: frameInfo.bodyHeight, frameHeight: frameInfo.frameHeight}),
     );
     check(
-      'iframe base styles follow the shell theme tokens (body colour matches the app)',
-      frameInfo.bodyColor === frameInfo.parentColor && frameInfo.themeInk.length > 0,
-      JSON.stringify({bodyColor: frameInfo.bodyColor, parentColor: frameInfo.parentColor, themeInk: frameInfo.themeInk}),
+      'sender page background and dark default text survive in the HTML frame (light email canvas)',
+      frameInfo.bodyBackground === 'rgb(250, 247, 242)' &&
+        frameInfo.bodyColor === 'rgb(20, 20, 20)' &&
+        frameInfo.emailRootBackground === 'rgba(0, 0, 0, 0)',
+      JSON.stringify({bodyBackground: frameInfo.bodyBackground, bodyColor: frameInfo.bodyColor, emailRootBackground: frameInfo.emailRootBackground}),
     );
     const readerAvatars = await cdp.waitForJs(
       'thread summary + message header avatars show the owner image',
@@ -1153,25 +1155,27 @@ async function main() {
     })()`);
     requireCondition(originalTheme !== null, 'app root .app missing for the theme test');
     const darkCheck = await cdp.waitForJs(
-      'iframe follows the shell into the dark theme',
+      'dark shell: email iframe keeps its light canvas and sender background',
       `(() => {
         const app = document.querySelector('.app');
         const doc = window.__mvFrameDoc();
-        if (!app || !doc) return null;
-        const frameColor = getComputedStyle(doc.body).color;
-        const parentColor = getComputedStyle(app).color;
-        const frameInk = getComputedStyle(doc.documentElement).getPropertyValue('--mv-ink').trim();
-        if (frameColor !== parentColor) return null;
-        return {frameColor, parentColor, frameInk, lightInk: 'rgb(20, 20, 20)', appTheme: app.getAttribute('data-theme')};
+        if (!app || !doc || app.getAttribute('data-theme') !== 'dark') return null;
+        const body = getComputedStyle(doc.body);
+        return {
+          appTheme: app.getAttribute('data-theme'),
+          appBackground: getComputedStyle(app).backgroundColor,
+          bodyBackground: body.backgroundColor,
+          bodyColor: body.color,
+        };
       })()`,
       8000,
     );
     check(
-      'HTML iframe follows the shell theme live (dark theme tokens applied, body colour = app --ink)',
+      'dark theme: email HTML stays on its light canvas (dark text readable, sender background preserved)',
       darkCheck.appTheme === 'dark' &&
-        darkCheck.frameColor === darkCheck.parentColor &&
-        darkCheck.frameColor !== darkCheck.lightInk &&
-        darkCheck.frameInk.length > 0,
+        darkCheck.appBackground !== 'rgb(250, 247, 242)' &&
+        darkCheck.bodyBackground === 'rgb(250, 247, 242)' &&
+        darkCheck.bodyColor === 'rgb(20, 20, 20)',
       JSON.stringify(darkCheck),
     );
     await cdp.evaluate(`(() => {
@@ -1181,12 +1185,12 @@ async function main() {
       else app.setAttribute('data-theme', ${JSON.stringify(originalTheme)});
     })()`);
     await cdp.waitForJs(
-      'iframe returns to the light theme tokens',
+      'light shell restored: email frame unchanged',
       `(() => {
         const app = document.querySelector('.app');
         const doc = window.__mvFrameDoc();
         if (!app || !doc) return false;
-        return getComputedStyle(doc.body).color === getComputedStyle(app).color;
+        return getComputedStyle(doc.body).backgroundColor === 'rgb(250, 247, 242)' && app.getAttribute('data-theme') !== 'dark';
       })()`,
       8000,
     );
@@ -1286,6 +1290,8 @@ async function main() {
           avatarSrc: img.getAttribute('src'),
           plain: !!document.querySelector('.mv-plain'),
           frame: !!window.__mvFrame(),
+          bodyBackground: getComputedStyle(doc.body).backgroundColor,
+          bodyColor: getComputedStyle(doc.body).color,
         };
       })()`,
       12000,
@@ -1296,7 +1302,9 @@ async function main() {
         (acmeFrame.linkRel ?? '').includes('noopener') &&
         acmeFrame.avatarSrc === '/api/mail/sender-avatar?email=support%40acme.example' &&
         acmeFrame.frame === true &&
-        acmeFrame.plain === false,
+        acmeFrame.plain === false &&
+        acmeFrame.bodyBackground === 'rgb(255, 255, 255)' &&
+        acmeFrame.bodyColor === 'rgb(20, 20, 20)',
       JSON.stringify(acmeFrame),
     );
 
