@@ -1451,7 +1451,21 @@ class ImapConnection {
   private onData(chunk: Buffer | string): void {
     if (this.closed) return;
     const buffer = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+    if (process.env.IMAP_DEBUG === '2' || process.env.IMAP_DEBUG === 'raw') {
+      const text = buffer
+        .toString('utf8')
+        .replace(/(AUTHENTICATE PLAIN )[A-Za-z0-9+/=]+/gi, '$1<b64>')
+        .replace(/(LOGIN )[^\r\n]+/gi, '$1<redacted>');
+      console.log(
+        `[imap] raw-in ${this.remote} ${buffer.length}b parsed=${0} ${JSON.stringify(text.slice(0, 2000))}`,
+      );
+    }
     const result = this.reader.feed(buffer);
+    if (process.env.IMAP_DEBUG === '2' || process.env.IMAP_DEBUG === 'raw') {
+      console.log(
+        `[imap] fed ${this.remote} ${buffer.length}b -> ${result.commands.length} cmd(s), ${result.continuations} literal(s)`,
+      );
+    }
     for (let i = 0; i < result.continuations; i++) {
       this.write('+ Ready for literal data\r\n');
     }
