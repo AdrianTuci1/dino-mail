@@ -130,6 +130,22 @@ export function inboxMailboxId(accountId: string): string {
   return id;
 }
 
+/** Returns the account's spam/junk mailbox id, creating it if missing. */
+export function spamMailboxId(accountId: string): string {
+  const row = db
+    .prepare("SELECT id FROM mailboxes WHERE account_id = ? AND role = 'spam'")
+    .get(accountId) as {id: string} | undefined;
+  if (row) return row.id;
+  const id = randomUUID();
+  db.prepare('INSERT INTO mailboxes (id, account_id, name, role) VALUES (?, ?, ?, ?)').run(
+    id,
+    accountId,
+    'Spam',
+    'spam',
+  );
+  return id;
+}
+
 /** Next IMAP UID for a mailbox (1-based, monotonic). */
 /**
  * Reserves the next UID for a mailbox. The counter survives expunges and is

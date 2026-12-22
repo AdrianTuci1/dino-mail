@@ -22,11 +22,13 @@
  * Resource limits: total and per-IP concurrent connections are bounded and each
  * remote IP gets a sliding message budget (default 60 messages / 10 min); over
  * budget messages get a temporary `451` so a legitimate MTA retries instead of
- * losing mail. No SPF/DKIM/DMARC verification is done here.
+ * losing mail. External mail is checked with SPF/DKIM/DMARC via `inbound-auth.ts`.
  */
 
 import {SMTPServer, type SMTPServerSession} from 'smtp-server';
 import {authDisabled} from '../auth/session.js';
+import {spamMailboxId} from './db.js';
+import {verifyInboundAuth} from './inbound-auth.js';
 import {ingestForTargets} from './ingest.js';
 import {resolveRecipient, resolveRecipients, type ResolvedTarget} from './routing.js';
 import {loadListenerTls} from './listener-tls.js';
@@ -226,20 +228,46 @@ export function startSmtpIn({port, host = '0.0.0.0', maxSize = 25 * 1024 * 1024}
       stream.on('data', chunk => chunks.push(Buffer.from(chunk)));
       stream.on('end', () => {
         const raw = Buffer.concat(chunks);
-        ingestForTargets(raw, recipients, targets)
-          .then(ids => {
-            const stored = ids
-              .map((id, index) => {
-                const target = targets[index];
-                return target
-                  ? `${id} in ${target.accountId}/${target.mailboxId} via ${target.via} for ${
-                      target.address
-                    }${tagNote(target.tags)}`
-                  : `${id} in the default account`;
-              })
-              .join('; ');
-            console.log(`[smtp] stored ${raw.length} bytes: ${stored}`);
-            callback(null, 'Message stored');
+        const mailFrom =
+          session.envelope.mailFrom && typeof session.envelope.mailFrom === 'object'
+            ? session.envelope.mailFrom.address
+            : undefined;
+        verifyInboundAuth(raw, {
+          ip: session.remoteAddress,
+          helo: session.hostNameAppearsAs,
+          mailFrom,
+        })
+          .then(outcome => {
+            if (outcome.action === 'reject') {
+              console.warn(
+                `[smtp] reject ${mailFrom ?? '(empty)'} from ${session.remoteAddress} (${outcome.summary})`,
+              );
+              callback(smtpError(outcome.code, outcome.message));
+              return;
+            }
+            const effectiveTargets =
+              outcome.action === 'spam'
+                ? targets.map(target => ({...target, mailboxId: spamMailboxId(target.accountId)}))
+                : targets;
+            const payload = outcome.authHeaders
+              ? Buffer.concat([Buffer.from(outcome.authHeaders, 'utf8'), raw])
+              : raw;
+            return ingestForTargets(payload, recipients, effectiveTargets).then(ids => {
+              const stored = ids
+                .map((id, index) => {
+                  const target = effectiveTargets[index];
+                  return target
+                    ? `${id} in ${target.accountId}/${target.mailboxId} via ${target.via} for ${
+                        target.address
+                      }${tagNote(target.tags)}`
+                    : `${id} in the default account`;
+                })
+                .join('; ');
+              console.log(
+                `[smtp] stored ${payload.length} bytes (${outcome.action}; ${outcome.summary}): ${stored}`,
+              );
+              callback(null, 'Message stored');
+            });
           })
           .catch(error => {
             console.error('[smtp] ingest failed', error);

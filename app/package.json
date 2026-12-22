@@ -24,6 +24,7 @@
     "@stylexjs/stylex": "^0.19.0",
     "hono": "^4.9.0",
     "lucide-react": "^1.91.0",
+    "mailauth": "^8.2.2",
     "nodemailer": "^10.6.4",
     "postal-mime": "^4.2.1",
     "qrcode": "^1.5.4",
